@@ -347,11 +347,74 @@ private func testDialectAndStreamState() throws {
     try check(TraeDialect.finishReason("function_call") == "tool_calls", "function_call finish reason changed")
 }
 
+private func testSafeRefusalMessages() throws {
+    let privateValue = "PRIVATE-CREDENTIAL-DO-NOT-DISPLAY"
+    func payload(_ root: [String: Any]) throws -> String {
+        String(data: try JSONSerialization.data(withJSONObject: root), encoding: .utf8)!
+    }
+    func stateMessage(_ root: [String: Any], event: String = "error") throws -> String {
+        var state = TraeStreamState()
+        do {
+            _ = try emit(&state, event: event, payload: payload(root))
+        } catch LLMError.providerError(let message) {
+            return message
+        }
+        throw TestFailure(message: "A refusal was accepted as normal output")
+    }
+    func directMessage(_ root: [String: Any], event: String = "error") throws -> String {
+        let chunks = TraeDialect.translate(event: event, payload: try payload(root))
+        try check(chunks.count == 1, "A direct refusal must return one error chunk")
+        let frame = try frameObject(chunks[0])
+        guard let error = frame["error"] as? [String: Any], let message = error["message"] as? String else {
+            throw TestFailure(message: "Direct refusal lost its safe error message")
+        }
+        return message
+    }
+    func checkBoth(_ root: [String: Any], contains expected: String, event: String = "error") throws {
+        let state = try stateMessage(root, event: event)
+        let direct = try directMessage(root, event: event)
+        try check(state == direct, "Direct and stateful paths must classify errors identically")
+        try check(state.contains(expected), "Missing safe refusal classification: \(expected)")
+        try check(!state.contains(privateValue), "Refusal leaked account data")
+        try check(!state.contains("Cloud-IDE-JWT") && !state.contains("Request id:"), "Refusal echoed raw request details")
+    }
+
+    // The observed HTTP-200/SSE-error response wraps a downstream HTTP 400
+    // inside message. No reasoning options were present in that request.
+    let nested = #"{"error":{"code":"InvalidParameter","message":"Invalid combination of reasoning_effort and thinking type: high + disabled Request id: PRIVATE-CREDENTIAL-DO-NOT-DISPLAY"}}"#
+    try checkBoth([
+        "code": 3003,
+        "message": "model service is unavailable\nerror, status code: 400, message: Unknown error: \(nested)",
+        "extra": ["Authorization": "Cloud-IDE-JWT \(privateValue)"],
+    ], contains: "reasoning_effort=high is incompatible with thinking=disabled")
+    let conflict = try stateMessage(["code": 3003, "message": "Invalid combination of reasoning_effort and thinking type: high + disabled"])
+    try check(conflict.contains("code 3003"), "Safe numeric business code was lost")
+    try check(!conflict.contains("HTTP 3003"), "Business codes must not be labelled HTTP statuses")
+
+    try checkBoth(["code": 400, "message": privateValue], contains: "request parameters")
+    try checkBoth(["code": 503, "message": privateValue], contains: "model service is unavailable")
+    try checkBoth(["code": 401, "message": privateValue], contains: "authentication was rejected")
+    let wrapped = ["statusCodeValue": 200, "error": ["status": 403, "message": privateValue]] as [String: Any]
+    try checkBoth(wrapped, contains: "HTTP 403", event: "output")
+    let wrappedMessage = try stateMessage(wrapped, event: "output")
+    try check(!wrappedMessage.contains("HTTP 200"), "A successful wrapper must not hide the nested refusal status")
+    try checkBoth(["code": 403, "message": privateValue], contains: "denied access")
+    try checkBoth(["code": 429, "message": privateValue], contains: "rate limit reached")
+    try checkBoth(["error": ["code": "InvalidParameter", "message": privateValue]], contains: "request parameters", event: "output")
+    try checkBoth(["statusCodeValue": 429, "body": "Authorization: Cloud-IDE-JWT \(privateValue)"], contains: "HTTP 429", event: "output")
+    try checkBoth(["statusCodeValue": 503, "body": privateValue], contains: "model service is unavailable", event: "output")
+    try checkBoth(["code": privateValue, "message": privateValue, "body": privateValue], contains: "details were withheld")
+    try checkBoth(["code": 3003, "message": "model service is unavailable \(privateValue)"], contains: "model service is unavailable")
+    try checkBoth(["code": 3003, "message": "Invalid combination of reasoning_effort and thinking type: medium + auto \(privateValue)"], contains: "reasoning_effort and thinking are incompatible")
+    try checkBoth(["message": String(repeating: privateValue, count: 4096)], contains: "details were withheld")
+}
+
 private func runAll() async throws {
     try testSitesAndHeaders()
     try testMendedBody()
     try await testDirectoryRequestAndRoster()
     try testDialectAndStreamState()
+    try testSafeRefusalMessages()
 }
 
 do {

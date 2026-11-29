@@ -29,17 +29,13 @@ struct TraeDialect: TraeStreamTranslator {
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return []
         }
-        // A queue refusal arrives as a 200 frame carrying its own status.
-        if let status = root["statusCodeValue"] as? Int, status != 200 {
-            let body = String(describing: root["body"] ?? "")
-            return [errorChunk("Trae answered \(status): \(body.prefix(240))")]
+        // Refusals may arrive with HTTP 200. Keep the direct translator as
+        // safe as the stateful path: neither may echo an upstream error body.
+        if named == "error" || root["error"] != nil
+            || ((root["statusCodeValue"] as? Int).map { $0 != 200 } ?? false) {
+            return [errorChunk(TraeStreamError.message(root))]
         }
         switch named {
-        case "error":
-            let code = root["code"].map { String(describing: $0) } ?? ""
-            let message = root["message"] as? String ?? "unknown"
-            return [errorChunk("Trae \(code.isEmpty ? "error" : "code \(code)"): \(message)")]
-
         case "token_usage":
             func number(_ key: String) -> Int { (root[key] as? NSNumber)?.intValue ?? 0 }
             return [chunk([
@@ -123,6 +119,67 @@ struct TraeDialect: TraeStreamTranslator {
     }
 }
 
+/// Classifies upstream refusals without echoing their contents. Trae may nest
+/// an HTTP error (including request headers) inside a successful SSE response.
+/// Only fixed descriptions and bounded numeric codes may reach the UI.
+private enum TraeStreamError {
+    static func message(_ root: [String: Any]) -> String {
+        var markers: [String] = []
+        var statuses: [Int] = []
+        let fields: Set<String> = [
+            "error", "message", "msg", "detail", "details", "cause", "body",
+            "code", "error_code", "type", "status", "statuscodevalue",
+        ]
+        func inspect(_ value: Any, depth: Int) {
+            guard depth < 5, markers.count < 24 else { return }
+            if let text = value as? String {
+                markers.append(String(text.prefix(4096)).lowercased())
+            } else if let object = value as? [String: Any] {
+                for (key, child) in object where fields.contains(key.lowercased()) {
+                    if ["status", "statuscodevalue"].contains(key.lowercased()),
+                       let number = child as? Int, (100...599).contains(number) {
+                        statuses.append(number)
+                    }
+                    inspect(child, depth: depth + 1)
+                }
+            } else if let array = value as? [Any] {
+                for child in array.prefix(8) { inspect(child, depth: depth + 1) }
+            }
+        }
+        inspect(root, depth: 0)
+        let code = root["code"] as? Int
+        let text = markers.joined(separator: "\n")
+        let description: String
+        if text.contains("invalid combination of reasoning_effort and thinking type") {
+            if text.contains("high + disabled") {
+                description = "Trae reasoning configuration conflict: reasoning_effort=high is incompatible with thinking=disabled."
+            } else {
+                description = "Trae reasoning configuration conflict: reasoning_effort and thinking are incompatible."
+            }
+        } else if code == 429 || statuses.contains(429) || text.contains("rate limit") || text.contains("rate_limit") || text.contains("too many requests") {
+            description = "Trae rate limit reached. Please wait before trying again."
+        } else if code == 401 || statuses.contains(401) || text.contains("unauthorized") || text.contains("token expired") || text.contains("invalid token") || text.contains("invalid_api_key") {
+            description = "Trae authentication was rejected. Please check the saved sign-in."
+        } else if code == 403 || statuses.contains(403) || text.contains("permission denied") || text.contains("access denied") || text.contains("forbidden") {
+            description = "Trae denied access to this request. Check account permissions and the selected scene."
+        } else if code == 400 || text.contains("invalidparameter") || text.contains("invalid parameter") || text.contains("badrequest") || statuses.contains(400) {
+            description = "Trae rejected the request parameters. Check the selected scene and model settings."
+        } else if (code.map { (500...599).contains($0) } ?? false) || text.contains("model service is unavailable") || statuses.contains(where: { $0 >= 500 }) {
+            description = "Trae's upstream model service is unavailable."
+        } else {
+            description = "Trae rejected the streaming request. The upstream details were withheld to protect account credentials."
+        }
+        // Never append a vendor message, arbitrary string code, body or request
+        // id: any of them can contain credentials, prompts or account details.
+        var codes: [String] = []
+        if let code = root["code"] as? Int, (0...999_999).contains(code) {
+            codes.append("code \(code)")
+        }
+        if let status = statuses.first(where: { $0 != 200 }) { codes.append("HTTP \(status)") }
+        return codes.isEmpty ? description : description + " (" + codes.joined(separator: ", ") + ")"
+    }
+}
+
 /// Per-request normalizer shared by text completions and the agent transport.
 /// A finish reason closes the turn, not the transport: usage may follow it.
 struct TraeStreamState {
@@ -170,11 +227,11 @@ struct TraeStreamState {
         guard var json = (try? JSONSerialization.jsonObject(with: Data(payload.utf8))) as? [String: Any] else {
             throw LLMError.providerError(message: "Trae returned a malformed stream frame.")
         }
-        // Refusals can arrive with HTTP 200. Never expose the vendor's raw
-        // error body: it can contain account credentials.
+        // Refusals can arrive with HTTP 200. Preserve a useful classification,
+        // but never expose the vendor's raw message or body (even as an excerpt).
         if frameEvent == "error" || json["error"] != nil
             || ((json["statusCodeValue"] as? Int).map { $0 != 200 } ?? false) {
-            throw LLMError.providerError(message: "Trae refused the streaming request. Check the account and model.")
+            throw LLMError.providerError(message: TraeStreamError.message(json))
         }
         if let calls = json["tool_calls"] as? [[String: Any]], !calls.isEmpty {
             calledTools = true

@@ -84,6 +84,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          python3 scripts/test_trae_stream_error_safety.py
           mkdir -p build/trae-international-tests
           swiftc -O \
             -o build/trae-international-tests/trae-tests \

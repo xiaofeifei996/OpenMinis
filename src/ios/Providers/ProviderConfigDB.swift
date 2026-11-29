@@ -110,6 +110,8 @@ actor ProviderConfigDB {
         // [T-thinking-rules-phase2] Same unconditional placement and same reason: a DB
         // already at the current user_version must still gain this table.
         Self.ensureThinkingRulesTable(db: db)
+        // Local-only sidecar; existing installs need it without a synced-schema bump.
+        Self.ensureTraeEntryAbsenceTable(db: db)
 
         if current >= schemaVersion {
             logger.info("[v3] schema up-to-date at version \(current)")
@@ -741,6 +743,8 @@ actor ProviderConfigDB {
             }
         }
 
+        // Run after all row-level fast paths, even when no synced entry changed.
+        replaceTraeEntryAbsences(from: config)
         Self.exec(db: db, "COMMIT")
         for note in groupRewriteNotes { GroupOrderLog.emit(note) }
         let c = counts()
@@ -801,6 +805,7 @@ actor ProviderConfigDB {
         let instanceRows = loadAllInstanceRows()
         let entryRows = loadAllEntryRows()
         let groupRows = loadAllGroupRows()
+        let traeEntryAbsences = loadTraeEntryAbsences()
 
         var instances: [ProviderInstance] = []
         for row in instanceRows {
@@ -899,7 +904,8 @@ actor ProviderConfigDB {
                 overrides: overrides,
                 isCustom: (row["is_custom"] as? Bool) ?? false,
                 isHidden: (row["is_hidden"] as? Bool) ?? false,
-                userModifiedAt: userModAt
+                userModifiedAt: userModAt,
+                absentSince: traeEntryAbsences[id]?[instanceId]
             )
             entries.append(entry)
         }
@@ -1559,6 +1565,84 @@ actor ProviderConfigDB {
                 PRIMARY KEY (kind, target_id)
             )
         """)
+    }
+
+    /// Per-device Trae roster observations, deliberately outside the synced rows/extras.
+    /// No foreign keys: INSERT OR REPLACE of an instance or entry during sync must
+    /// not cascade-delete these observations before dumpProviderConfig reads them.
+    private static func ensureTraeEntryAbsenceTable(db: OpaquePointer) {
+        exec(db: db, """
+            CREATE TABLE IF NOT EXISTS provider_trae_entry_absence (
+                entry_id     TEXT NOT NULL,
+                instance_id  TEXT NOT NULL,
+                absent_since REAL NOT NULL,
+                PRIMARY KEY (entry_id, instance_id)
+            )
+        """)
+    }
+
+    /// The local snapshot is authoritative (V3 inbound refreshes read it via
+    /// dumpProviderConfig). Rebuilding only this sidecar removes orphaned pairs,
+    /// non-Trae observations and recovered entries without touching updated_at or
+    /// emitting synced deletes. This runs inside bulkReplace's transaction.
+    private func replaceTraeEntryAbsences(from config: ProviderConfig) {
+        guard let db else { return }
+        let traeInstanceIds = Set(config.instances.filter {
+            $0.providerType == .trae || $0.providerType == .traeInternational
+        }.map(\.id))
+        let sql = """
+            INSERT OR REPLACE INTO provider_trae_entry_absence
+            (entry_id, instance_id, absent_since) VALUES (?, ?, ?)
+        """
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            logger.error("[v3] Trae local absence write prepare failed: \(String(cString: sqlite3_errmsg(db)))")
+            return
+        }
+        Self.exec(db: db, "DELETE FROM provider_trae_entry_absence")
+        for entry in config.modelEntries where traeInstanceIds.contains(entry.providerInstanceId) {
+            guard let since = entry.absentSince else { continue }
+            sqlite3_reset(stmt)
+            sqlite3_clear_bindings(stmt)
+            sqlite3_bind_text(stmt, 1, entry.uuid, -1, Self.SQLITE_TRANSIENT)
+            sqlite3_bind_text(stmt, 2, entry.providerInstanceId, -1, Self.SQLITE_TRANSIENT)
+            sqlite3_bind_double(stmt, 3, since.timeIntervalSince1970)
+            if sqlite3_step(stmt) != SQLITE_DONE {
+                logger.error("[v3] Trae local absence write failed: \(String(cString: sqlite3_errmsg(db)))")
+            }
+        }
+    }
+
+    private func loadTraeEntryAbsences() -> [String: [String: Date]] {
+        guard let db else { return [:] }
+        // Match BOTH ids and the current instance type. Stale local rows must not
+        // mark a reassigned entry (or any other provider) unavailable.
+        let sql = """
+            SELECT a.entry_id, a.instance_id, a.absent_since
+            FROM provider_trae_entry_absence a
+            JOIN provider_model_entries e
+              ON e.id = a.entry_id AND e.provider_instance_id = a.instance_id
+            JOIN provider_instances i ON i.id = a.instance_id
+            WHERE i.provider_type IN ('trae', 'traeInternational')
+        """
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            logger.error("[v3] Trae local absence read prepare failed: \(String(cString: sqlite3_errmsg(db)))")
+            return [:]
+        }
+        var result: [String: [String: Date]] = [:]
+        var rc = sqlite3_step(stmt)
+        while rc == SQLITE_ROW {
+            result[Self.text(stmt, 0), default: [:]][Self.text(stmt, 1)] =
+                Date(timeIntervalSince1970: sqlite3_column_double(stmt, 2))
+            rc = sqlite3_step(stmt)
+        }
+        if rc != SQLITE_DONE {
+            logger.error("[v3] Trae local absence read failed: \(String(cString: sqlite3_errmsg(db)))")
+        }
+        return result
     }
 
     /// [T-thinking-rules-phase2] User-authored thinking rules, one row per rule.

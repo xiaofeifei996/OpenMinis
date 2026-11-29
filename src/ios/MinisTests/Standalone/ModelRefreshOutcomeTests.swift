@@ -188,7 +188,8 @@ check("a non-2xx says HTTP <code>: <provider message>; 401/403 stay invalidAPIKe
       api.contains("let reason = ModelListParsing.httpFailure(code: statusCode, body: data)")
       && api.contains("throw LLMError.invalidAPIKey(detail: reason)") && api.contains("throw ModelListFetchError(reason: reason)"))
 check("replaceEntries reports what it did (removed = really deleted, unlisted = kept for the grace window)",
-      store.contains("func replaceEntries(for instanceId: String, models rawModels: [LLMModel], caller: String = #function) -> ModelListDiff {")
+      store.contains("func replaceEntries(for instanceId: String, models rawModels: [LLMModel], caller: String = #function,")
+      && store.contains("authoritativeCatalog: Bool = false) -> ModelListDiff {")
       && store.contains("removed: expiredAbsent.count, unlisted: keptAbsent.count)"))
 let refresh = between(store, "func refreshModels(for instance: ProviderInstance, caller: String = \"refreshModels(manual)\") async -> ModelRefreshOutcome {",
                       "/// Why a refresh kept the old list") ?? ""

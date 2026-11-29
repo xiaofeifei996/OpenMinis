@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 import CryptoKit
 import Security
 
@@ -432,63 +433,96 @@ enum TraeAPI {
         return id == "sagitta" || id == "aquila"
     }
 
-    /// The live roster: the SOLO web directory first (one document, every chat
-    /// function), then `get_detail_param` for anything it did not list.
-    ///
-    /// The web directory is what the vendor's own picker renders, so it is the
-    /// authoritative "what can this account choose" answer; `get_detail_param`
-    /// supplies the per-function metadata (`max_tokens`, capability flags) the
-    /// directory does not publish. A failure costs only that source, never the
-    /// whole list.
-    static func roster(origin: String, headers: [String: String], session: URLSession = .shared) async -> [Entry] {
-        async let remote = remoteRoster(origin: origin, headers: headers, session: session)
-        async let detail = detailRoster(origin: origin, headers: headers, session: session)
-        let (fromRemote, fromDetail) = await (remote, detail)
-        if fromRemote.isEmpty { return fromDetail }
-        // Directory order wins; detail metadata refines a row it also lists.
-        var byID = Dictionary(fromDetail.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        var seen = Set<String>()
-        var out: [Entry] = []
-        for entry in fromRemote where seen.insert(entry.id).inserted {
-            if let detail = byID.removeValue(forKey: entry.id) {
-                var merged = entry
-                merged.maxTokens = detail.maxTokens
-                merged.reasoning = entry.reasoning || detail.reasoning
-                out.append(merged)
-            } else {
-                out.append(entry)
-            }
+    enum DirectoryError: LocalizedError {
+        case unavailable
+        var errorDescription: String? {
+            "Trae model directory is unavailable. The previous model list was kept; try refreshing again."
         }
-        // Rows only `get_detail_param` knows stay callable rather than vanish.
-        for entry in fromDetail where seen.insert(entry.id).inserted { out.append(entry) }
-        return out
+    }
+
+    /// A picker belongs to ONE agent scene, not a union of unrelated IDE modes.
+    /// CN's consumer Code picker uses solo_agent_remote; the international
+    /// Work picker uses solo_work_remote. The legacy function set is retained
+    /// for metadata only, never for adding selectable rows.
+    static func pickerFunctions(origin: String) -> [String] {
+        let lower = origin.lowercased()
+        return lower.contains("mchost.guru") || lower.contains("trae.cn")
+            ? ["solo_agent_remote"] : ["solo_work_remote"]
+    }
+
+    /// Routing cache callers tolerate failure; a UI refresh uses pickerRoster
+    /// instead so failure never masquerades as an authoritative empty catalog.
+    static func roster(origin: String, headers: [String: String], session: URLSession = .shared) async -> [Entry] {
+        do {
+            return try await pickerRoster(origin: origin, headers: headers, session: session)
+        } catch {
+            // This non-throwing entry point serves the named-model routing
+            // cache only. Never use its IDE fallback to refresh picker rows.
+            guard !Task.isCancelled else { return [] }
+            return await detailRoster(origin: origin, headers: headers, session: session)
+        }
+    }
+
+    /// Only the official Remote response defines membership, names and order.
+    /// The IDE endpoint may refine max output tokens of matching rows, but
+    /// cannot revive obsolete models, add other scenes, or override features.
+    static func pickerRoster(origin: String, headers: [String: String], session: URLSession = .shared) async throws -> [Entry] {
+        guard let remote = await remoteRoster(origin: origin, headers: headers, session: session) else {
+            throw DirectoryError.unavailable
+        }
+        try Task.checkCancellation()
+        if remote.isEmpty { return [] }
+        let detail = await detailRoster(origin: origin, headers: headers, session: session)
+        try Task.checkCancellation()
+        let byID = Dictionary(detail.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return remote.map { entry in
+            var merged = entry
+            if let metadata = byID[entry.id] {
+                merged.maxTokens = metadata.maxTokens
+                // Named models still use the IDE chat transport. Preserve its
+                // callable function independently of the Remote picker scene.
+                merged.function = metadata.function
+            }
+            return merged
+        }
     }
 
     /// `GET {origin}/api/remote/v1/models?functions=…`, grouped by function.
     static func remoteDirectoryRequest(origin: String, headers: [String: String]) -> URLRequest? {
-        guard let url = remoteDirectoryURL(origin: origin, functions: directoryFunctions) else {
+        guard let url = remoteDirectoryURL(origin: origin, functions: pickerFunctions(origin: origin)) else {
             return nil
         }
         var request = URLRequest(url: url, timeoutInterval: 20)
         request.httpMethod = "GET"
-        for (name, value) in headers where !value.isEmpty {
-            request.setValue(value, forHTTPHeaderField: name)
+        // Do not forward the IDE fingerprint: it makes this Remote gate return
+        // 403 even for a valid token. Copy only the account authorization.
+        if let authorization = headers.first(where: { $0.key.lowercased() == "authorization" })?.value {
+            request.setValue(authorization, forHTTPHeaderField: "Authorization")
         }
-        // The SOLO web portal's own dressing: the gateway accepts the plugin
-        // identity too, but these are what the picker request carries.
         let dressing = remoteDressing(chatOrigin: origin)
+        let root = dressing.referer.hasSuffix("/") ? String(dressing.referer.dropLast()) : dressing.referer
         request.setValue("web", forHTTPHeaderField: "x-trae-client-type")
         request.setValue(dressing.timezone, forHTTPHeaderField: "x-trae-user-timezone")
         request.setValue(dressing.language, forHTTPHeaderField: "x-preferenced-language")
+        request.setValue(dressing.language == "zh-cn" ? "CN" : "SG", forHTTPHeaderField: "x-user-region")
         request.setValue(dressing.referer, forHTTPHeaderField: "Referer")
-        request.setValue(dressing.referer, forHTTPHeaderField: "Origin")
+        request.setValue(root, forHTTPHeaderField: "Origin")
+        request.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36", forHTTPHeaderField: "User-Agent")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         return request
     }
 
     /// Parse `data.list[] → { function, models[] }`, preserving the declared
     /// chat-function priority and keeping models the picker can actually offer.
-    static func remoteEntries(in document: [String: Any]) -> [Entry] {
+    static func remoteFeatures(_ value: Any?) -> [String: Any] {
+        if let object = value as? [String: Any] { return object }
+        guard let text = value as? String, let data = text.data(using: .utf8),
+              let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return [:] }
+        return object
+    }
+
+    static func remoteEntries(in document: [String: Any], functions: [String] = directoryFunctions) -> [Entry] {
         let data = document["data"] as? [String: Any] ?? document
         let groups = data["list"] as? [[String: Any]] ?? []
         // A function can be sent more than once; bucket instead of overwriting.
@@ -502,12 +536,13 @@ enum TraeAPI {
         func append(_ function: String?, _ models: [[String: Any]]) {
             let attributed = function.flatMap { chatFunctions.contains($0) ? $0 : nil }
             for raw in models {
-                guard let id = raw["name"] as? String, !id.isEmpty, !isHidden(id) else { continue }
+                guard let id = raw["name"] as? String, !id.isEmpty, !isHidden(id),
+                      raw["is_invisible_to_user"] as? Bool != true else { continue }
                 guard seen.insert(id).inserted else { continue }
                 let display = (raw["display_name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? id
                 let context = raw["context_window_tokens"] as? [String: Any] ?? [:]
                 let window = (context["dev"] as? NSNumber)?.intValue ?? 0
-                let features = raw["features"] as? [String: Any] ?? [:]
+                let features = remoteFeatures(raw["features"])
                 let reasoning = (features["reasoning"] as? [String: Any])?["enable"] as? Bool == true
                 out.append(Entry(
                     id: id,
@@ -519,10 +554,12 @@ enum TraeAPI {
                 ))
             }
         }
-        for function in directoryFunctions {
-            for group in byFunction[function] ?? [] {
-                append(function, group["models"] as? [[String: Any]] ?? [])
-            }
+        for function in functions {
+            guard let groups = byFunction[function] else { continue }
+            for group in groups { append(function, group["models"] as? [[String: Any]] ?? []) }
+            // A real, empty scene is still authoritative. Do not union other
+            // modes or revive rows just because this scene has no models.
+            return out
         }
         // A model listed only under a helper roster (`code_review_summary`,
         // `fast_apply`, …) is not a chat model: `llm_utils_chat` would answer
@@ -530,19 +567,38 @@ enum TraeAPI {
         return out
     }
 
-    static func remoteRoster(origin: String, headers: [String: String], session: URLSession) async -> [Entry] {
-        // Mirror gateways serve the same roster; use the first usable answer.
+    /// nil means failure/unknown shape; [] means a verified empty catalog.
+    /// A 200 business error must never authorize removal of local models.
+    static func validatedRemoteEntries(in document: [String: Any], functions: [String]) -> [Entry]? {
+        guard let code = document["code"] as? NSNumber,
+              CFGetTypeID(code) != CFBooleanGetTypeID(), code.doubleValue == 0,
+              let data = document["data"] as? [String: Any],
+              let groups = data["list"] as? [[String: Any]] else { return nil }
+        guard groups.allSatisfy({ group in
+            guard let function = group["function"] as? String, !function.isEmpty,
+                  let models = group["models"] as? [[String: Any]] else { return false }
+            return models.allSatisfy { ($0["name"] as? String)?.isEmpty == false }
+        }) else { return nil }
+        guard groups.isEmpty || groups.contains(where: {
+            ($0["function"] as? String).map(functions.contains) == true
+        }) else { return nil }
+        return remoteEntries(in: document, functions: functions)
+    }
+
+    static func remoteRoster(origin: String, headers: [String: String], session: URLSession) async -> [Entry]? {
+        let functions = pickerFunctions(origin: origin)
         for directoryOrigin in remoteOrigins(chatOrigin: origin) {
+            guard !Task.isCancelled else { return nil }
             guard let request = remoteDirectoryRequest(origin: directoryOrigin, headers: headers),
                   let (data, response) = try? await session.data(for: request),
                   (response as? HTTPURLResponse)?.statusCode == 200,
-                  let document = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+                  let document = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  let entries = validatedRemoteEntries(in: document, functions: functions) else {
                 continue
             }
-            let entries = remoteEntries(in: document)
-            if !entries.isEmpty { return entries }
+            return entries
         }
-        return []
+        return nil
     }
 
     /// The per-function `get_detail_param` roster, asked concurrently. A failure

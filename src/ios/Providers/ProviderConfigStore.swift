@@ -1842,6 +1842,38 @@ final class ProviderConfigStore: ObservableObject {
         Task { await ChatStore.shared.markDirty(recordType: "ProviderModelEntryV3", recordId: entryId, operation: "delete") }
     }
 
+    // BEGIN AuthoritativeRefreshReferences
+    /// Read references without rewriting their spelling or order. Both halves of
+    /// a direct binding matter while legacy UUID/composite-key migration is in flight.
+    static func protectedEntryReferencesForRefresh(
+        _ config: ProviderConfig, legacyUuidToCompositeKey: [String: String]
+    ) -> Set<String> {
+        var references = Set(config.modelGroups.flatMap(\.memberEntryIds))
+        references.formUnion(config.agentLoopModelEntryIds)
+        func include(_ source: SessionModelSource) {
+            switch source {
+            case .directEntry(let modelEntryId, let compositeKey):
+                references.insert(modelEntryId)
+                if let compositeKey { references.insert(compositeKey) }
+            case .group(_, let resolvedEntryId):
+                references.insert(resolvedEntryId)
+            }
+        }
+        for binding in config.sessionBindings.values {
+            include(binding.primarySource)
+            if let sub = binding.subModelSource { include(sub) }
+        }
+        // A peer can reference a different legacy UUID for the same composite
+        // entry. Preserve it even when that UUID is not this device's entry.uuid.
+        for reference in Array(references) {
+            if let mapped = legacyUuidToCompositeKey[reference] {
+                references.insert(mapped)
+            }
+        }
+        return references
+    }
+    // END AuthoritativeRefreshReferences
+
     /// Replace model entries for an instance with fresh ones (e.g. after API fetch).
     /// Reuses existing entry UUIDs by model ID so that group memberEntryIds remain valid.
     /// Preserves user state across refreshes:
@@ -1849,11 +1881,16 @@ final class ProviderConfigStore: ObservableObject {
     ///   - `isHidden` carries forward
     /// When a built-in model matches a previously custom entry, the custom entry's UUID and
     /// overrides are preserved and the entry is converted to non-custom (so the user's
-    /// selected model keeps working after refresh).
+    /// selected model keeps working after refresh), except in authoritative mode,
+    /// which retains `isCustom` too. Authoritative mode is opt-in ONLY for a
+    /// successful account-scoped Trae API catalog: discard unreferenced,
+    /// untouched automatic entries immediately instead of applying the grace
+    /// window. User settings and references are never removed by that mode.
     /// - Returns: [T-ios-model-refresh-visible] what this call did to the
     ///   instance's list, for the Refresh row and the outcome log line.
     @discardableResult
-    func replaceEntries(for instanceId: String, models rawModels: [LLMModel], caller: String = #function) -> ModelListDiff {
+    func replaceEntries(for instanceId: String, models rawModels: [LLMModel], caller: String = #function,
+                        authoritativeCatalog: Bool = false) -> ModelListDiff {
         // [T-icloud-provider-sync-consistency] Deduplicate the incoming model
         // list by id BEFORE building entries. Some provider /v1/models
         // endpoints (notably the OpenAI-compatible OAuth path) can return the
@@ -1895,6 +1932,9 @@ final class ProviderConfigStore: ObservableObject {
             existingByModelId[entry.baseModel.id] = entry
         }
 
+        let protectedReferences: Set<String> = authoritativeCatalog
+            ? Self.protectedEntryReferencesForRefresh(config, legacyUuidToCompositeKey: legacyUuidToCompositeKey)
+            : []
         config.modelEntries.removeAll { $0.providerInstanceId == instanceId }
 
         let refreshedModelIds = Set(models.map(\.id))
@@ -1922,7 +1962,7 @@ final class ProviderConfigStore: ObservableObject {
                 providerInstanceId: instanceId,
                 model: resolved,
                 overrides: prior?.overrides ?? ModelOverrides(),
-                isCustom: false,
+                isCustom: authoritativeCatalog ? (prior?.isCustom ?? false) : false,
                 isHidden: prior?.isHidden ?? false,
                 userModifiedAt: prior?.userModifiedAt,
                 // [T-model-absence-grace] Listed again ⇒ clear any absence
@@ -1962,21 +2002,35 @@ final class ProviderConfigStore: ObservableObject {
         var expiredAbsent: [ModelEntry] = []
         for entry in absentCatalog {
             let since = entry.absentSince ?? now
-            if now.timeIntervalSince(since) > Self.modelAbsenceGracePeriod {
+            if authoritativeCatalog {
+                // An official account catalog replaces automatic discoveries,
+                // not user intent. Never expire a protected missing entry,
+                // even if an earlier absence already exceeded the grace window.
+                let isProtected = entry.isUserModified
+                    || protectedReferences.contains(entry.compositeKey)
+                    || protectedReferences.contains(entry.uuid)
+                    || protectedReferences.contains(entry.legacyColonCompositeKey)
+                if !isProtected {
+                    expiredAbsent.append(entry)
+                    continue
+                }
+            } else if now.timeIntervalSince(since) > Self.modelAbsenceGracePeriod {
                 expiredAbsent.append(entry)
-            } else {
-                var kept = entry
-                kept.absentSince = since   // first miss stamps the clock; later misses keep it
-                keptAbsent.append(kept)
+                continue
             }
+            var kept = entry
+            kept.absentSince = since   // first miss stamps the clock; later misses keep it
+            keptAbsent.append(kept)
         }
         config.modelEntries.append(contentsOf: keptAbsent)
         if !keptAbsent.isEmpty {
             let newlyAbsent = keptAbsent.filter { $0.absentSince == now }.count
-            logger.info("[ModelList] replaceEntries caller=\(caller) instance=\(instanceLabel)(\(instanceId.prefix(8))) kept \(keptAbsent.count) unlisted catalog entr(ies) within the \(Int(Self.modelAbsenceGracePeriod / 3600))h grace window (\(newlyAbsent) newly absent): [\(keptAbsent.map { $0.baseModel.id }.prefix(10).joined(separator: ","))]")
+            let retention = authoritativeCatalog ? "protected user settings/references" : "within the \(Int(Self.modelAbsenceGracePeriod / 3600))h grace window"
+            logger.info("[ModelList] replaceEntries caller=\(caller) instance=\(instanceLabel)(\(instanceId.prefix(8))) kept \(keptAbsent.count) unlisted catalog entr(ies) \(retention) (\(newlyAbsent) newly absent): [\(keptAbsent.map { $0.baseModel.id }.prefix(10).joined(separator: ","))]")
         }
         if !expiredAbsent.isEmpty {
-            logger.info("[ModelList] replaceEntries caller=\(caller) instance=\(instanceLabel)(\(instanceId.prefix(8))) dropped \(expiredAbsent.count) catalog entr(ies) absent for more than the grace window: [\(expiredAbsent.map { $0.baseModel.id }.prefix(10).joined(separator: ","))]")
+            let reason = authoritativeCatalog ? "unprotected entries absent from the authoritative catalog" : "catalog entries absent for more than the grace window"
+            logger.info("[ModelList] replaceEntries caller=\(caller) instance=\(instanceLabel)(\(instanceId.prefix(8))) dropped \(expiredAbsent.count) \(reason): [\(expiredAbsent.map { $0.baseModel.id }.prefix(10).joined(separator: ","))]")
         }
 
         // Keep custom entries whose model ID was NOT covered by the refreshed list — enrich them too
@@ -2011,7 +2065,8 @@ final class ProviderConfigStore: ObservableObject {
         // absent from the refreshed list, (b) audio-modality, and (c) a member of
         // this instance's voice template mockModels — so we only protect genuine
         // template seeds, not stray audio entries.
-        if let tpl = VoiceProviderTemplate.template(forBaseURL: config.instances.first(where: { $0.id == instanceId })?.effectiveCustomBaseURL) {
+        if !authoritativeCatalog,
+           let tpl = VoiceProviderTemplate.template(forBaseURL: config.instances.first(where: { $0.id == instanceId })?.effectiveCustomBaseURL) {
             let templateVoiceIds = Set(tpl.mockModels
                 .filter { ($0.modalityOverride ?? []).contains(.audioInput) || ($0.modalityOverride ?? []).contains(.audioOutput) }
                 .map { $0.id })
@@ -2066,7 +2121,10 @@ final class ProviderConfigStore: ObservableObject {
         let survivingEntryIds = Set(config.modelEntries.map(\.id))
         let prunedEntryIds = existingEntryIds.subtracting(survivingEntryIds)
         let suspiciousShrink = existing.count >= 4 && models.count * 2 < existing.count
-        if !prunedEntryIds.isEmpty {
+        // Authoritative refreshes only remove unprotected discoveries. Do not
+        // rewrite groups/AgentLoop, emit user-deletion tombstones, or reorder
+        // references as a side effect of catalog maintenance.
+        if !authoritativeCatalog && !prunedEntryIds.isEmpty {
             if suspiciousShrink {
                 logger.warning("[ModelList] replaceEntries caller=\(caller) instance=\(instanceLabel)(\(instanceId.prefix(8))) SUSPICIOUS SHRINK before=\(existing.count) after=\(models.count) — stale entries removed from modelEntries but group/agent-loop references PRESERVED as stale (user will see them as unavailable)")
             } else {
@@ -2951,7 +3009,10 @@ final class ProviderConfigStore: ObservableObject {
         let outcome: ModelRefreshOutcome
         do {
             let result = try await Self.fetchModelsWithFallback(instance, forceRefresh: true)
-            let diff = replaceEntries(for: instance.id, models: result.models, caller: caller)
+            let authoritativeCatalog = result.source == "api"
+                && (instance.providerType == .trae || instance.providerType == .traeInternational)
+            let diff = replaceEntries(for: instance.id, models: result.models, caller: caller,
+                                      authoritativeCatalog: authoritativeCatalog)
             for w in result.warnings { logger.warning("⚠️ \(w)") }
             outcome = ModelRefreshOutcome(source: ModelRefreshSource(fetchSource: result.source),
                                           diff: diff, vendorError: result.vendorError)
@@ -3343,8 +3404,9 @@ final class ProviderConfigStore: ObservableObject {
             }
             return try await RaccoonOAuthFlow.fetchModels(accessToken: token)
         case (.trae, _), (.traeInternational, _):
-            // The directory is a POST that names a roster function, and its
-            // entries are the only callable model ids.
+            // Read the validated Remote picker catalog, not the IDE roster.
+            // Keep the actual listed entries, including access-blocked models;
+            // the official picker shows those as locked rather than hiding them.
             let token: String
             if let manual = ProviderKeychainHelper.loadOAuthString(
                 instanceId: instance.id, account: "manual-oauth-token"
@@ -3362,8 +3424,10 @@ final class ProviderConfigStore: ObservableObject {
                 token: token, userID: ids.userID,
                 machineID: ids.machineID, deviceID: ids.deviceID
             )) { _, new in new }
-            let roster = await TraeAPI.roster(origin: origin, headers: headers)
-            guard !roster.isEmpty else { throw ModelRefreshError.noCredential }
+            // Only a validated Remote picker directory (including a legal
+            // empty list) succeeds. Transport/auth/schema errors must throw so
+            // refreshModels keeps the previous entries instead of replacing them.
+            let roster = try await TraeAPI.pickerRoster(origin: origin, headers: headers)
             var models = roster.map { entry in
                 var model = LLMModel(
                     id: entry.id,
@@ -3378,10 +3442,9 @@ final class ProviderConfigStore: ObservableObject {
                 model.limitsReportedByEndpoint = true
                 return model
             }
-            // Auto is a real picker entry in the vendor's client but is not a
-            // `config_name` in any roster, so the refresh alone would leave it
-            // marked "not listed by provider". It is served by the inline_chat
-            // scene instead — see `TraeAPI.mendedBody`.
+            // Auto is a picker choice, not an explicit named-model catalog
+            // entry. Supply it even when the validated Remote directory is
+            // empty; requests use the Remote session's auto strategy.
             if !models.contains(where: { TraeAPI.isAuto($0.id) }) {
                 models.insert(LLMModel(
                     id: TraeAPI.defaultModel,
@@ -3526,6 +3589,7 @@ final class ProviderConfigStore: ObservableObject {
     static func fetchModelsWithFallback(_ instance: ProviderInstance, forceRefresh: Bool = false) async throws -> ModelFetchResult {
         var warnings: [String] = []
         let isThirdParty = isThirdPartyOpenAICompat(instance)
+        let isTraeCatalog = instance.providerType == .trae || instance.providerType == .traeInternational
         // [T-ios-model-refresh-visible] Why the provider's own list is not
         // being used, in words the Refresh row can show.
         var vendorError: String?
@@ -3534,7 +3598,10 @@ final class ProviderConfigStore: ObservableObject {
         // Step 1: Try /v1/models API
         do {
             let models = try await fetchModelsForInstance(instance, forceRefresh: forceRefresh)
-            if !models.isEmpty {
+            // Trae's throwing picker API distinguishes a valid empty account
+            // directory from a failed fetch. Never replace either with public
+            // models.dev/built-in ids (Auto is normally added by the store).
+            if !models.isEmpty || isTraeCatalog {
                 return ModelFetchResult(models: models, source: "api", warnings: [])
             }
             vendorError = "the provider listed no models"
@@ -3544,6 +3611,7 @@ final class ProviderConfigStore: ObservableObject {
         } catch let error as ModelRefreshError {
             throw error  // No credential — don't attempt fallback
         } catch {
+            if isTraeCatalog { throw error }  // A failed account directory must keep the old list.
             vendorThrew = true
             vendorError = vendorErrorReason(error)
             let msg = "API fetch failed: \(error.localizedDescription)"
@@ -4159,10 +4227,10 @@ struct ModelListDiff: Equatable {
     var total = 0
     /// Ids that were not in the list before.
     var added = 0
-    /// Entries deleted now: unlisted for longer than the grace window.
+    /// Entries deleted now: expired grace, or unprotected authoritative misses.
     var removed = 0
     /// Entries the provider no longer lists, kept (marked "Not listed by
-    /// provider") until the grace window runs out.
+    /// provider") for the grace window or protected user intent/references.
     var unlisted = 0
 }
 

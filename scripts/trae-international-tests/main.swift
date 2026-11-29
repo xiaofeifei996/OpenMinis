@@ -213,7 +213,7 @@ private func testMendedBody() throws {
 }
 
 private func testDirectoryRequestAndRoster() async throws {
-    let headers = ["X-Test": "yes"]
+    let headers = ["X-Test": "yes", "Authorization": "Cloud-IDE-JWT fixture-token", "x-app-id": "ide-only", "X-Ide-Token": "must-not-leak", "User-Agent": "Trae/old"]
     let request = TraeAPI.directoryRequest(origin: "https://mock.trae.test", function: "solo_work_lite", headers: headers)!
     try check(request.httpMethod == "POST", "Directory request must be POST")
     try check(request.value(forHTTPHeaderField: "X-Test") == "yes", "Directory request dropped caller headers")
@@ -234,9 +234,13 @@ private func testDirectoryRequestAndRoster() async throws {
                     ["name": "shared", "display_name": "Lite shared"],
                 ]],
                 ["function": "solo_work_remote", "models": [
+                    ["name": "shared", "display_name": "Invisible duplicate", "is_invisible_to_user": true],
                     ["name": "shared", "display_name": "Remote shared"],
                     ["name": "remote-only", "display_name": "Remote only",
                      "context_window_tokens": ["dev": 9000]],
+                    ["name": "gpt-6.1-sol", "display_name": "Official label",
+                     "features": #"{"reasoning":{"enable":true}}"#],
+                    ["name": "ordinary-hidden-name", "is_invisible_to_user": true],
                     ["name": "search_agent_internal"],
                     ["name": "custom_model_hidden"],
                 ]],
@@ -253,7 +257,8 @@ private func testDirectoryRequestAndRoster() async throws {
         let function = body["function"] as? String ?? ""
         let entries: [[String: Any]] = function == "solo_work_remote" ? [
             ["config_name": "shared", "display_config": ["display_name": "Remote shared"], "model_detail_list": [["max_tokens": 111]]],
-            ["config_name": "remote-only", "display_config": ["model_capability": "reasoning_model"], "context_window_tokens": ["dev": 9000]],
+            ["config_name": "remote-only", "display_config": ["model_capability": "reasoning_model"], "context_window_tokens": ["dev": 8000]],
+            ["config_name": "obsolete-ide-only", "display_config": ["display_name": "Old model"]],
         ] : []
         let document: [String: Any] = ["config_info_list": entries]
         return (200, (try? jsonData(document)) ?? Data())
@@ -263,23 +268,85 @@ private func testDirectoryRequestAndRoster() async throws {
     let session = URLSession(configuration: configuration)
     defer { TraeMockURLProtocol.handler = nil }
 
-    let roster = await TraeAPI.roster(origin: "https://mock.trae.test", headers: headers, session: session)
-    // Declared function priority wins over response order, and the picker's
-    // models are present — not just whatever get_detail_param happened to list.
-    try check(roster.map(\.id) == ["shared", "remote-only", "gpt-6.1-sol", "Seed-2.1-Turbo"],
-              "Directory roster did not merge in declared precedence: \(roster.map(\.id))")
-    try check(roster.map(\.function) == ["solo_work_remote", "solo_work_remote", "solo_work_lite", "chat_v3"],
-              "Directory function provenance was lost: \(roster.map(\.function))")
-    try check(roster[1].reasoning && roster[1].contextWindow == 9000, "Directory capability metadata was lost")
-    try check(roster[0].maxTokens == 111, "get_detail_param metadata did not refine the directory row")
-    try check(roster[2].reasoning, "Reasoning capability was not read from the directory")
+    let remoteRequest = TraeAPI.remoteDirectoryRequest(origin: "https://mock.trae.test", headers: headers)!
+    try check(remoteRequest.httpMethod == "GET", "Remote directory must be GET")
+    try check(remoteRequest.value(forHTTPHeaderField: "Authorization") == headers["Authorization"], "Remote authorization lost")
+    for key in ["X-Test", "x-app-id", "X-Ide-Token"] {
+        try check(remoteRequest.value(forHTTPHeaderField: key) == nil, "IDE fingerprint leaked into Remote: \(key)")
+    }
+    try check(remoteRequest.value(forHTTPHeaderField: "Origin") == "https://work.trae.ai", "Origin must have no slash")
+    try check(remoteRequest.value(forHTTPHeaderField: "x-trae-client-type") == "web", "Remote client identity missing")
+    try check(TraeAPI.pickerFunctions(origin: TraeAPI.Site.china.apiOrigin) == ["solo_agent_remote"], "CN picker mixed scenes")
+    try check(TraeAPI.pickerFunctions(origin: TraeAPI.Site.international.apiOrigin) == ["solo_work_remote"], "International picker mixed scenes")
+
+    let roster = try await TraeAPI.pickerRoster(origin: "https://mock.trae.test", headers: headers, session: session)
+    try check(roster.map(\.id) == ["shared", "remote-only", "gpt-6.1-sol"],
+              "Picker mixed other scenes or obsolete IDE-only models: \(roster.map(\.id))")
+    try check(roster.map(\.function) == Array(repeating: "solo_work_remote", count: 3), "Directory route metadata lost")
+    try check(!roster[1].reasoning && roster[1].contextWindow == 9000, "IDE must not overwrite Remote features")
+    try check(roster[0].displayName == "Remote shared", "Invisible duplicate shadowed the visible model")
+    try check(roster[0].maxTokens == 111, "IDE token limit did not refine the matching Remote row")
+    try check(roster[2].reasoning && roster[2].displayName == "Official label", "String features or official label lost")
     let cache = TraeAPI.ModelFunctions()
     cache.store(roster, identity: "origin-a:account-a")
     try check(cache.function(for: "shared") == "solo_work_remote", "Model function precedence was not cached")
-    try check(cache.function(for: "gpt-6.1-sol") == "solo_work_lite", "Model function provenance was not cached")
+    try check(cache.function(for: "gpt-6.1-sol") == "solo_work_remote", "Model function provenance was not cached")
+    try await testAuthoritativeDirectoryFailureAndEmpty(session: session)
     try check(cache.function(for: "missing") == TraeAPI.defaultFunction, "Unknown models need the safe default function")
     try check(!cache.needsDirectory(identity: "origin-a:account-a"), "Matching directory identity should be cached")
     try check(cache.needsDirectory(identity: "origin-b:account-a"), "Origin must participate in directory cache identity")
+}
+
+private func testAuthoritativeDirectoryFailureAndEmpty(session: URLSession) async throws {
+    let scene = "solo_work_remote"
+    let empty: [String: Any] = ["code": 0, "data": ["list": [["function": scene, "models": []]]]]
+    try check(TraeAPI.validatedRemoteEntries(in: empty, functions: [scene])?.isEmpty == true, "Valid empty scene rejected")
+    let emptyList: [String: Any] = ["code": 0, "data": ["list": []]]
+    try check(TraeAPI.validatedRemoteEntries(in: emptyList, functions: [scene])?.isEmpty == true, "Valid empty list rejected")
+    let restricted: [String: Any] = ["code": 0, "data": ["list": [["function": scene, "models": [
+        ["name": "paid-but-visible", "features": #"{"access":{"enable":true,"data":{"identity_list":[1,2,3]}}}"#]
+    ]]]]]
+    try check(TraeAPI.validatedRemoteEntries(in: restricted, functions: [scene])?.map(\.id) == ["paid-but-visible"],
+              "Access restrictions must not be mistaken for a hide directive")
+    let invalid: [[String: Any]] = [
+        [:], ["code": 401, "data": ["list": []]],
+        ["code": false, "data": ["list": []]], ["code": 0.5, "data": ["list": []]],
+        ["code": 0, "data": [:]], ["code": 0, "data": ["list": "invalid"]],
+        ["code": 0, "data": ["list": [["function": scene]]]],
+        ["code": 0, "data": ["list": [["function": scene, "models": [["display_name": "missing id"]]]]]],
+        ["code": 0, "data": ["list": [["function": "unknown_scene", "models": []]]]],
+    ]
+    for document in invalid {
+        try check(TraeAPI.validatedRemoteEntries(in: document, functions: [scene]) == nil,
+                  "Malformed/business-error directory authorized cleanup")
+    }
+    // A zero-row success returns immediately; the old IDE roster is not queried.
+    TraeMockURLProtocol.handler = { request in
+        guard request.url?.path == TraeAPI.remoteDirectoryPath else {
+            return (500, Data("unexpected IDE fallback".utf8))
+        }
+        return (200, (try? jsonData(empty)) ?? Data())
+    }
+    let noModels = try await TraeAPI.pickerRoster(origin: "https://mock.trae.test", headers: [:], session: session)
+    try check(noModels.isEmpty, "Valid empty catalog was replaced by stale models")
+    for document in invalid {
+        TraeMockURLProtocol.handler = { _ in (200, (try? jsonData(document)) ?? Data()) }
+        var failed = false
+        do { _ = try await TraeAPI.pickerRoster(origin: "https://mock.trae.test", headers: [:], session: session) }
+        catch { failed = true }
+        try check(failed, "UI refresh swallowed directory failure")
+    }
+    // Routing alone may still use IDE metadata if Remote is unavailable.
+    TraeMockURLProtocol.handler = { request in
+        if request.url?.path == TraeAPI.remoteDirectoryPath { return (403, Data()) }
+        return (200, (try? jsonData(["config_info_list": [["config_name": "old-route"]]])) ?? Data())
+    }
+    let routes = await TraeAPI.roster(origin: "https://mock.trae.test", headers: [:], session: session)
+    try check(routes.map(\.id) == ["old-route"], "Named routing fallback regressed")
+    var failed = false
+    do { _ = try await TraeAPI.pickerRoster(origin: "https://mock.trae.test", headers: [:], session: session) }
+    catch { failed = true }
+    try check(failed, "Picker used the routing-only IDE fallback")
 }
 
 private func testDialectAndStreamState() throws {

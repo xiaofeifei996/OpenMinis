@@ -66,6 +66,7 @@ jobs:
             src/ios/Providers/ProviderMigration.swift \
             src/ios/NativeOffloads/ModelUseOffloadBridge.swift \
             src/ios/Providers/ProviderConfigStore.swift \
+            src/ios/Providers/ProviderConfigDB.swift \
             src/ios/Providers/Voice/VoiceProviderFactory.swift \
             src/ios/Providers/Quota/QuotaAdapters.swift \
             src/ios/Agent/Chat/AIChatViewModel+ProviderFactory.swift \
@@ -86,6 +87,8 @@ jobs:
           set -euo pipefail
           python3 scripts/test_trae_stream_error_safety.py
           python3 scripts/test_trae_remote_route.py
+          python3 scripts/test_trae_local_absence_db.py
+          python3 scripts/test_trae_store_refresh.py --require-runtime
           mkdir -p build/trae-international-tests
           swiftc -O \
             -o build/trae-international-tests/trae-tests \

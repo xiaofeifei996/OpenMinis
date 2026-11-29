@@ -460,6 +460,12 @@ private func testSafeRefusalMessages() throws {
     try check(conflict.contains("code 3003"), "Safe numeric business code was lost")
     try check(!conflict.contains("HTTP 3003"), "Business codes must not be labelled HTTP statuses")
 
+    try checkBoth(["code": 4007, "message": privateValue], contains: "request limit reached")
+    let premiumLimit = try stateMessage(["code": 4008, "message": privateValue])
+    try checkBoth(["code": 4008, "message": privateValue], contains: "premium-mode usage limit reached")
+    try check(premiumLimit.contains("code 4008"), "Quota code 4008 was lost")
+    try checkBoth(["code": 4009, "message": privateValue], contains: "standard-mode usage limit reached")
+
     try checkBoth(["code": 400, "message": privateValue], contains: "request parameters")
     try checkBoth(["code": 503, "message": privateValue], contains: "model service is unavailable")
     try checkBoth(["code": 401, "message": privateValue], contains: "authentication was rejected")

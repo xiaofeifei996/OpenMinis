@@ -680,6 +680,47 @@ func entries(_ count: Int, accounts: Int = 4) -> [ModelEntry] {
         assert(verifiedLeaf.result.error == "old failed probe" && verifiedLeaf.result.seconds == nil)
         print("PASS: text Quick Test clears exact failure, persists, preserves measured TTFT and supersedes older probe failures only")
 
+        // A failed text Quick Test must clear a stale success and publish the
+        // timeout state immediately; an already-running older success must not
+        // restore its latency when it completes later.
+        let quickFailed = ChatOptimizer()
+        let quickFailedEntry = ModelEntry(id: "quick-failed", providerInstanceId: "quick-failed-account")
+        quickFailed.catalog = [quickFailedEntry]
+        quickFailed.latencyState.cache.entries[quickFailedEntry.id] = 2.7
+        let quickFailedLeaf = quickFailed.latencyState.entry(id: quickFailedEntry.id)
+        quickFailed.recordFailedTextQuickTest(entry: quickFailedEntry,
+            error: NSError(domain: "quick-test", code: 1,
+                           userInfo: [NSLocalizedDescriptionKey: "Request timed out"]))
+        assert(quickFailedLeaf.result.seconds == nil && quickFailedLeaf.result.isTimeout)
+        assert(quickFailed.latencyState.cache.entries[quickFailedEntry.id] == nil)
+        assert(quickFailed.latencyState.cache.errors[quickFailedEntry.id] == "first-token timeout")
+        let quickFailedDurable = try JSONDecoder().decode(ModelLatencyCache.self,
+            from: quickFailed.userDefaults.data(forKey: ChatOptimizerSettings.latencyCacheKey)!)
+        assert(quickFailedDurable.entries[quickFailedEntry.id] == nil)
+        assert(quickFailedDurable.errors[quickFailedEntry.id] == "first-token timeout")
+
+        let racingQuickFailure = ChatOptimizer()
+        let racingEntry = ModelEntry(id: "racing-quick-failure", providerInstanceId: "racing-account")
+        racingQuickFailure.catalog = [racingEntry]
+        racingQuickFailure.latencyState.cache.entries[racingEntry.id] = 3.4
+        let racingLeaf = racingQuickFailure.latencyState.entry(id: racingEntry.id)
+        racingQuickFailure.holdRequests = true
+        let racingBatch = Task { @MainActor in
+            await racingQuickFailure.speedTestAll(sessionId: nil, includeAllAccounts: true)
+        }
+        for _ in 0..<1000 { if racingQuickFailure.held[racingEntry.id] != nil { break }; await Task.yield() }
+        assert(racingQuickFailure.held[racingEntry.id] != nil)
+        racingQuickFailure.recordFailedTextQuickTest(entry: racingEntry,
+            error: NSError(domain: "quick-test", code: 2,
+                           userInfo: [NSLocalizedDescriptionKey: "Request rejected"]))
+        assert(racingLeaf.result.seconds == nil && racingLeaf.result.error == "Quick Test failed")
+        racingQuickFailure.holdRequests = false
+        racingQuickFailure.releaseHeld()
+        await racingBatch.value
+        assert(racingLeaf.result.seconds == nil && racingLeaf.result.error == "Quick Test failed")
+        assert(racingQuickFailure.latencyState.cache.entries[racingEntry.id] == nil)
+        print("PASS: failed Quick Test clears stale latency immediately and supersedes older in-flight success")
+
         // A generic HTTP 429 exhausts that account for this run; the next
         // account completes and no hard-unavailable result is recorded.
         let delivered = ChatOptimizer()

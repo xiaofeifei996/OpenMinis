@@ -191,6 +191,9 @@ final class TestSession: ObservableObject {
                 } catch {
                     run.elapsed = Date().timeIntervalSince(start)
                     run.state = .failure(error.localizedDescription)
+                    if kind == .text, !Task.isCancelled, !(error is CancellationError) {
+                        ChatOptimizer.shared.recordFailedTextQuickTest(entry: entry, error: error)
+                    }
                     qtLog.error("[QuickTest] FAIL model=\(entry.model.id) kind=\(kind.rawValue): \(error.localizedDescription)")
                 }
             }
@@ -201,13 +204,20 @@ final class TestSession: ObservableObject {
 
     /// Exposed as `performTestStatic` for the debug server Quick Test endpoint.
     static func performTestStatic(_ kind: ModelQuickTestSheet.Kind, entry: ModelEntry) async throws -> TestRun.State {
-        let state = try await performTest(kind, entry: entry)
-        // Keep the debug endpoint's historical validation side effect, while the
-        // sheet's live path below also supplies the completed-response duration.
-        if case .text(let text) = state, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            ChatOptimizer.shared.recordSuccessfulTextQuickTest(entry: entry)
+        do {
+            let state = try await performTest(kind, entry: entry)
+            // Keep the debug endpoint's historical validation side effect, while the
+            // sheet's live path below also supplies the completed-response duration.
+            if case .text(let text) = state, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                ChatOptimizer.shared.recordSuccessfulTextQuickTest(entry: entry)
+            }
+            return state
+        } catch {
+            if kind == .text, !Task.isCancelled, !(error is CancellationError) {
+                ChatOptimizer.shared.recordFailedTextQuickTest(entry: entry, error: error)
+            }
+            throw error
         }
-        return state
     }
     /// [T-quicktest-opencode-session] A Quick Test belongs to no chat, so it
     /// used to build its provider with no session id. OpenCode Go routes by

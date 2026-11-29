@@ -534,6 +534,30 @@ final class ChatOptimizer {
             userInfo: info)
     }
 
+    /// A failed text Quick Test invalidates an older latency badge immediately.
+    /// Keep this a soft failure (never hard-exclude the model): a timeout or
+    /// transient account issue is not proof the provider has permanently
+    /// delisted it. Store only a safe status token, not upstream error text.
+    func recordFailedTextQuickTest(entry: ModelEntry, error: Error) {
+        let id = entry.id
+        textValidationRevisions[id, default: 0] &+= 1
+        let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        let normalized = detail.lowercased()
+        let isTimeout = ((error as? URLError)?.code == .timedOut)
+            || normalized.contains("timeout") || normalized.contains("timed out")
+            || detail.contains("超时")
+        let status = isTimeout ? "first-token timeout" : "Quick Test failed"
+        latencyState.cache.entries.removeValue(forKey: id)
+        latencyState.cache.errors[id] = status
+        latencyState.cache.unavailable.removeAll { $0 == id }
+        latencyState.publish(id: id)
+        ModelLatencyDiagnostics.shared.record("quick-test-failed", id: id,
+            source: isTimeout ? "timeout" : "failure")
+        if !speedTestStatus.running { writeLatencyCache(readLatencyCache()) }
+        NotificationCenter.default.post(name: Self.latencyUpdatedNotification, object: nil,
+            userInfo: [Self.latencyChangedIdsKey: [id], Self.latencyErrorKey: status])
+    }
+
     /// Measure response latency for one entry using a tiny prompt.
     /// Streaming providers measure time to first text token.
     /// An explicit timeout remains an override for callers and offline tests.
@@ -960,12 +984,19 @@ final class ChatOptimizer {
                 guard !Task.isCancelled else { group.cancelAll(); break }
 
                 if let lat = probe.seconds {
-                    latencyState.cache.entries[id] = lat
-                    latencyState.cache.unavailable.removeAll { $0 == id }   // recovered
-                    latencyState.cache.errors.removeValue(forKey: id)
+                    if validationAtStart[id] == textValidationRevisions[id, default: 0] {
+                        latencyState.cache.entries[id] = lat
+                        latencyState.cache.unavailable.removeAll { $0 == id }   // recovered
+                        latencyState.cache.errors.removeValue(forKey: id)
+                        publish(id: id, seconds: lat, error: nil)
+                    } else {
+                        // A newer text Quick Test completed while this probe
+                        // was in flight. Keep its result instead of letting an
+                        // older batch response overwrite the live row.
+                        latencyState.publish(id: id)
+                    }
                     complete(providerId)
                     reportProgress()
-                    publish(id: id, seconds: lat, error: nil)
                 } else if Self.isThrottle(probe) {
                     // Keep a known latency as historical data, but publish a
                     // normalized throttle status so the UI never presents it as

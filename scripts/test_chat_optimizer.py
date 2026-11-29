@@ -24,6 +24,7 @@ PBX = ROOT / "src/ios/Minis.xcodeproj/project.pbxproj"
 SEND = ROOT / "src/ios/Views/Chat/AIChatView/AIChatView+Send.swift"
 COMPOSER = ROOT / "src/ios/Views/Chat/AIChatView/AIChatView+ComposerControls.swift"
 PICKER = ROOT / "src/ios/Views/Providers/UnifiedModelPicker.swift"
+QUICK_TEST = ROOT / "src/ios/Views/Providers/ModelQuickTestSheet.swift"
 SETTINGS = ROOT / "src/ios/Views/Settings/SettingsSheet.swift"
 
 CHECKS = [
@@ -159,6 +160,25 @@ def main() -> int:
         ("chat identifies as the desktop client", '"X-Client-Platform"'),
     ]:
         found = not raccoon_mgr or needle in raccoon_mgr or needle in factory
+        print(("PASS" if found else "FAIL") + ": " + name)
+        ok &= found
+
+    # A failed text Quick Test must invalidate the old latency immediately;
+    # cancellation and non-text modality failures must not poison text health.
+    quick_test = QUICK_TEST.read_text()
+    opt = OPT.read_text()
+    failure_handler = opt.split("func recordFailedTextQuickTest", 1)[1].split("/// Measure response latency", 1)[0]
+    quick_test_checks = [
+        ("failed text Quick Test is recorded", "recordFailedTextQuickTest(entry: entry, error: error)" in quick_test),
+        ("cancelled and non-text Quick Tests do not invalidate latency", "kind == .text, !Task.isCancelled, !(error is CancellationError)" in quick_test),
+        ("failed Quick Test removes stale latency", "latencyState.cache.entries.removeValue(forKey: id)" in failure_handler),
+        ("failed Quick Test publishes its stable row immediately", "latencyState.publish(id: id)" in failure_handler),
+        ("failed Quick Test emits the changed-entry notification", "Self.latencyChangedIdsKey: [id]" in failure_handler),
+        ("timeout remains an explicit timeout state", '"first-token timeout"' in failure_handler),
+        ("failed Quick Test remains a soft availability signal", "cache.unavailable.removeAll { $0 == id }" in failure_handler),
+        ("older batch successes cannot overwrite a newer Quick Test", "validationAtStart[id] == textValidationRevisions[id, default: 0]" in opt.split("if let lat = probe.seconds", 1)[1].split("} else if Self.isThrottle", 1)[0]),
+    ]
+    for name, found in quick_test_checks:
         print(("PASS" if found else "FAIL") + ": " + name)
         ok &= found
 

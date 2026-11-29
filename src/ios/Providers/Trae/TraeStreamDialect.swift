@@ -150,7 +150,13 @@ private enum TraeStreamError {
         let code = root["code"] as? Int
         let text = markers.joined(separator: "\n")
         let description: String
-        if text.contains("invalid combination of reasoning_effort and thinking type") {
+        if code == 4007 {
+            description = "Trae request limit reached. Please wait before trying again."
+        } else if code == 4008 {
+            description = "Trae premium-mode usage limit reached. Check your remaining quota or reset time."
+        } else if code == 4009 {
+            description = "Trae standard-mode usage limit reached. Check your remaining quota or reset time."
+        } else if text.contains("invalid combination of reasoning_effort and thinking type") {
             if text.contains("high + disabled") {
                 description = "Trae reasoning configuration conflict: reasoning_effort=high is incompatible with thinking=disabled."
             } else {

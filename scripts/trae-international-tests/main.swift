@@ -234,8 +234,10 @@ private func testDirectoryRequestAndRoster() async throws {
                     ["name": "shared", "display_name": "Lite shared"],
                 ]],
                 ["function": "solo_work_remote", "models": [
+                    ["name": "shared", "display_name": "Inactive duplicate", "status": false],
                     ["name": "shared", "display_name": "Invisible duplicate", "is_invisible_to_user": true],
-                    ["name": "shared", "display_name": "Remote shared"],
+                    ["name": "shared", "display_name": "Remote shared", "status": true],
+                    ["name": "ordinary-inactive-name", "status": false],
                     ["name": "remote-only", "display_name": "Remote only",
                      "context_window_tokens": ["dev": 9000]],
                     ["name": "gpt-6.1-sol", "display_name": "Official label",

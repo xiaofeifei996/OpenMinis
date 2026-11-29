@@ -537,7 +537,8 @@ enum TraeAPI {
             let attributed = function.flatMap { chatFunctions.contains($0) ? $0 : nil }
             for raw in models {
                 guard let id = raw["name"] as? String, !id.isEmpty, !isHidden(id),
-                      raw["is_invisible_to_user"] as? Bool != true else { continue }
+                      raw["is_invisible_to_user"] as? Bool != true,
+                      raw["status"] as? Bool != false else { continue }
                 guard seen.insert(id).inserted else { continue }
                 let display = (raw["display_name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? id
                 let context = raw["context_window_tokens"] as? [String: Any] ?? [:]

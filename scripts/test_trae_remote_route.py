@@ -133,6 +133,13 @@ for source, label in ((agent, 'agent'), (provider, 'provider')):
 check('a failed create may add only a bounded business code' in
       text(ROOT / 'scripts/trae-remote-tests/main.swift'),
       'Swift runtime must prove only a bounded code is surfaced')
+check('TraeRemoteWire.isTransientCreateConflict(status: status, body: createData)' in agent,
+      'the chat transport must retry only the transient create conflict')
+check('isTransientCreateConflict' not in provider,
+      'the single-shot Quick Test path must not add a hidden retry')
+check('a transient create conflict is retried once, nothing else is' in
+      text(ROOT / 'scripts/trae-remote-tests/main.swift'),
+      'Swift runtime must pin the retry to that one code')
 check('events URL keeps the API prefix once even with a trailing-slash origin' in
       text(ROOT / 'scripts/trae-remote-tests/main.swift'),
       'Swift runtime must verify the exact events URL')

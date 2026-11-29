@@ -110,6 +110,30 @@ test("a failed create may add only a bounded business code") {
     try check(notJSON == plain, "non-JSON bodies fall back to the fixed sentence")
 }
 
+test("a transient create conflict is retried once, nothing else is") {
+    func body(_ object: [String: Any]) throws -> Data {
+        try JSONSerialization.data(withJSONObject: object)
+    }
+    let transient = try body(["code": 991210])
+    try check(TraeRemoteWire.isTransientCreateConflict(status: 409, body: transient),
+              "409 + 991210 is retryable")
+    try check(TraeRemoteWire.isTransientCreateConflict(
+                status: 409, body: try body(["error": ["code": 991210]])),
+              "a nested code counts too")
+    try check(!TraeRemoteWire.isTransientCreateConflict(status: 409, body: try body([:])),
+              "an unidentified 409 is not retried")
+    try check(!TraeRemoteWire.isTransientCreateConflict(
+                status: 409, body: try body(["code": 991502])),
+              "the parallel-limit code is not retried")
+    try check(!TraeRemoteWire.isTransientCreateConflict(status: 400, body: transient),
+              "only a 409 may retry")
+
+    let message = TraeRemoteWire.describeCreateFailure(status: 409, body: transient)
+    try check(message.contains("transient conflict"), "the code is explained")
+    try check(message.contains("991210"), "the code is shown")
+    try check(message.contains("while creating the session"), "stage kept")
+}
+
 test("no transport maps a failed request without naming its stage") {
     let sources = [TraeRemoteWire.describeHTTPFailure(status: 500, stage: .createSession),
                    TraeRemoteWire.describeHTTPFailure(status: 503, stage: .readEvents)]

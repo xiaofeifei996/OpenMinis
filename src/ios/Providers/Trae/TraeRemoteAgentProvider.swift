@@ -51,6 +51,15 @@ final class TraeRemoteAgentProvider: AgentProvider {
         )
     }
 
+    /// One create attempt. Returns the body even on a non-2xx answer so the
+    /// caller can read a bounded business code out of it.
+    private static func sendCreate(
+        _ request: URLRequest
+    ) async throws -> (Data, HTTPURLResponse?) {
+        let (data, response) = try await URLSession.shared.data(for: request)
+        return (data, response as? HTTPURLResponse)
+    }
+
     func streamAgentMessageClamped(
         messages: [AgentMessage],
         systemPrompt: String?,
@@ -77,8 +86,21 @@ final class TraeRemoteAgentProvider: AgentProvider {
         }
         request.httpBody = try? JSONSerialization.data(withJSONObject: body, options: [])
 
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
+        var createData: Data
+        var createHTTP: HTTPURLResponse?
+        (createData, createHTTP) = try await Self.sendCreate(request)
+
+        // One retry only, and only for the code the vendor's own client
+        // retries. A rejected create never produced a session, so repeating it
+        // cannot duplicate a turn; every other failure is reported as-is.
+        if let status = createHTTP?.statusCode,
+           TraeRemoteWire.isTransientCreateConflict(status: status, body: createData) {
+            remoteLogger.info("Trae remote session conflict \(TraeRemoteWire.transientConflictCode), retrying once")
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            (createData, createHTTP) = try await Self.sendCreate(request)
+        }
+        let data = createData
+        guard let http = createHTTP else {
             throw LLMError.networkError(underlying: URLError(.badServerResponse))
         }
         guard (200..<300).contains(http.statusCode) else {

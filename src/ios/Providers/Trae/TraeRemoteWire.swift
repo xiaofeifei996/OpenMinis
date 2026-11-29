@@ -435,23 +435,48 @@ enum TraeRemoteWire {
     /// reuse it instead of losing the reason — the text of the body stays out.
     static func describeCreateFailure(status: Int, body: Data) -> String {
         let base = describeHTTPFailure(status: status, stage: .createSession)
+        let codes = businessCodes(in: body)
+        guard !codes.isEmpty else { return base }
+        if codes.contains(transientConflictCode) {
+            return "Trae's session service reported a transient conflict "
+                + "(business code \(transientConflictCode)). Please send again in a moment. "
+                + "Failed " + Stage.createSession.rawValue + "."
+        }
+        return base + " (" + codes.joined(separator: ", ") + ")"
+    }
+
+    /// `991210` is the one code the vendor's own client retries: its send path
+    /// wraps the call in `maxAttempts: 2, delay: 1000` and retries only this
+    /// code, so it is a transient conflict rather than a rejected parameter.
+    static let transientConflictCode = 991_210
+
+    /// Bounded numeric business codes only. Top level or a nested `error`
+    /// object; anything out of range or non-numeric is dropped, and the body
+    /// text never reaches the caller.
+    static func businessCodes(in body: Data) -> [String] {
         guard let root = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
-        else { return base }
-        // Only the bounded numeric code is additive; the classifier's prose is
-        // already implied by the sentence above, and the body text stays out.
-        var codes: [String] = []
+        else { return [] }
         var candidates: [Any?] = [root["code"], root["error_code"]]
         if let error = root["error"] as? [String: Any] {
             candidates.append(error["code"])
             candidates.append(error["error_code"])
         }
+        var codes: [String] = []
         for candidate in candidates {
             guard let code = (candidate as? NSNumber)?.intValue else { continue }
-            guard (1...999_999).contains(code), !codes.contains("business code \(code)")
-            else { continue }
-            codes.append("business code \(code)")
+            guard (1...999_999).contains(code) else { continue }
+            let text = "business code \(code)"
+            if !codes.contains(text) { codes.append(text) }
         }
-        return codes.isEmpty ? base : base + " (" + codes.joined(separator: ", ") + ")"
+        return codes
+    }
+
+    /// True when a failed create should be attempted once more, the way the
+    /// vendor retries its own send after this code. Only an explicit 409 with
+    /// that code qualifies; everything else fails immediately.
+    static func isTransientCreateConflict(status: Int, body: Data) -> Bool {
+        guard status == 409 else { return false }
+        return businessCodes(in: body).contains("business code \(transientConflictCode)")
     }
 }
 

@@ -149,8 +149,11 @@ test("the create body matches the vendor's Remote shape") {
     // query is JSON.stringify(text), not the bare transcript.
     try check(initial["query"] as? String == "\"hi\"", "query is a JSON string")
     let tricky = TraeRemoteWire.encodeJSONString("a\"b\nc")
-    let decoded = try JSONSerialization.jsonObject(with: Data(tricky.utf8)) as? String
-    try check(decoded == "a\"b\nc", "quotes and newlines survive the round trip")
+    // A bare JSON string is a fragment, so wrap it back into an array to read
+    // it with the same parser the transport uses.
+    let decoded = try JSONSerialization.jsonObject(
+        with: Data(("[" + tricky + "]").utf8)) as? [String]
+    try check(decoded?.first == "a\"b\nc", "quotes and newlines survive the round trip")
 }
 
 test("no transport maps a failed request without naming its stage") {

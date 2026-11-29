@@ -90,15 +90,10 @@ final class TraeRemoteAgentProvider: AgentProvider {
         var createHTTP: HTTPURLResponse?
         (createData, createHTTP) = try await Self.sendCreate(request)
 
-        // One retry only, and only for the code the vendor's own client
-        // retries. A rejected create never produced a session, so repeating it
-        // cannot duplicate a turn; every other failure is reported as-is.
-        if let status = createHTTP?.statusCode,
-           TraeRemoteWire.isTransientCreateConflict(status: status, body: createData) {
-            remoteLogger.info("Trae remote session conflict \(TraeRemoteWire.transientConflictCode), retrying once")
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
-            (createData, createHTTP) = try await Self.sendCreate(request)
-        }
+        // No retry. A 409/991210 here means "operation_in_progress": the
+        // service has already created a session for this account and is still
+        // working on it. Repeating the create only adds another stuck row,
+        // which is what kept the conflict alive in the first place.
         let data = createData
         guard let http = createHTTP else {
             throw LLMError.networkError(underlying: URLError(.badServerResponse))

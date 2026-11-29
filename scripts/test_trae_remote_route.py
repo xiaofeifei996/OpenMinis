@@ -133,13 +133,22 @@ for source, label in ((agent, 'agent'), (provider, 'provider')):
 check('a failed create may add only a bounded business code' in
       text(ROOT / 'scripts/trae-remote-tests/main.swift'),
       'Swift runtime must prove only a bounded code is surfaced')
-check('TraeRemoteWire.isTransientCreateConflict(status: status, body: createData)' in agent,
-      'the chat transport must retry only the transient create conflict')
+check('isTransientCreateConflict' not in agent,
+      'the chat transport must not retry a create: it adds another stuck session')
 check('isTransientCreateConflict' not in provider,
       'the single-shot Quick Test path must not add a hidden retry')
-check('a transient create conflict is retried once, nothing else is' in
+check('an in-progress conflict is reported, never retried' in
       text(ROOT / 'scripts/trae-remote-tests/main.swift'),
-      'Swift runtime must pin the retry to that one code')
+      'Swift runtime must pin the in-progress conflict to reporting only')
+check('agentType: "solo_agent"' in wire,
+      'a Remote create must send SoloAgent, not the directory id')
+check('"agent_id"' not in wire.split('static func createBody')[1].split('// MARK: - Query flattening')[0],
+      'the vendor omits agent_id for Remote sessions')
+check('encodeJSONString(turn.query)' in wire,
+      'query must be JSON.stringify(text), not the bare transcript')
+check('the create body matches the vendor\'s Remote shape' in
+      text(ROOT / 'scripts/trae-remote-tests/main.swift'),
+      'Swift runtime must prove the corrected create body')
 check('events URL keeps the API prefix once even with a trailing-slash origin' in
       text(ROOT / 'scripts/trae-remote-tests/main.swift'),
       'Swift runtime must verify the exact events URL')

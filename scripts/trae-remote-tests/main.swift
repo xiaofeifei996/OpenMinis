@@ -110,28 +110,47 @@ test("a failed create may add only a bounded business code") {
     try check(notJSON == plain, "non-JSON bodies fall back to the fixed sentence")
 }
 
-test("a transient create conflict is retried once, nothing else is") {
+test("an in-progress conflict is reported, never retried") {
     func body(_ object: [String: Any]) throws -> Data {
         try JSONSerialization.data(withJSONObject: object)
     }
     let transient = try body(["code": 991210])
     try check(TraeRemoteWire.isTransientCreateConflict(status: 409, body: transient),
-              "409 + 991210 is retryable")
+              "409 + 991210 is recognised")
     try check(TraeRemoteWire.isTransientCreateConflict(
                 status: 409, body: try body(["error": ["code": 991210]])),
               "a nested code counts too")
     try check(!TraeRemoteWire.isTransientCreateConflict(status: 409, body: try body([:])),
-              "an unidentified 409 is not retried")
+              "an unidentified 409 is not this conflict")
     try check(!TraeRemoteWire.isTransientCreateConflict(
                 status: 409, body: try body(["code": 991502])),
-              "the parallel-limit code is not retried")
+              "the parallel-limit code is a different failure")
     try check(!TraeRemoteWire.isTransientCreateConflict(status: 400, body: transient),
-              "only a 409 may retry")
+              "only a 409 carries it")
 
     let message = TraeRemoteWire.describeCreateFailure(status: 409, body: transient)
-    try check(message.contains("transient conflict"), "the code is explained")
+    try check(message.contains("still working on an earlier session"), "the cause is explained")
     try check(message.contains("991210"), "the code is shown")
     try check(message.contains("while creating the session"), "stage kept")
+}
+
+test("the create body matches the vendor's Remote shape") {
+    let turn = TraeRemoteWire.turn(model: "auto", query: "hi")
+    let body = TraeRemoteWire.createBody(turn: turn)
+    guard let initial = body["initial_message"] as? [String: Any] else {
+        throw TestFailure(message: "initial_message missing")
+    }
+    // A Remote session takes SoloAgent; solo_agent_remote is the directory id
+    // and makes the service create a session it then fails.
+    try check(initial["agent_type"] as? String == "solo_agent", "remote agent type")
+    try check(initial["agent_id"] == nil, "the vendor omits agent_id for Remote")
+    try check(initial["chat_session_id"] == nil, "no empty session id is sent")
+    try check(body["auto_create_project"] == nil, "no project auto-create flag")
+    // query is JSON.stringify(text), not the bare transcript.
+    try check(initial["query"] as? String == "\"hi\"", "query is a JSON string")
+    let tricky = TraeRemoteWire.encodeJSONString("a\"b\nc")
+    let decoded = try JSONSerialization.jsonObject(with: Data(tricky.utf8)) as? String
+    try check(decoded == "a\"b\nc", "quotes and newlines survive the round trip")
 }
 
 test("no transport maps a failed request without naming its stage") {
@@ -146,7 +165,7 @@ test("auto names no model and asks the service to choose") {
     let turn = TraeRemoteWire.turn(model: "auto", query: "hi")
     try check(turn.strategy == "auto", "auto strategy")
     try check(turn.modelName.isEmpty, "auto must not name a model")
-    try check(turn.agentType == "solo_agent_remote", "agent type")
+    try check(turn.agentType == "solo_agent", "agent type")
     try check(TraeRemoteWire.turn(model: "", query: "x").strategy == "auto", "empty id is auto")
 }
 

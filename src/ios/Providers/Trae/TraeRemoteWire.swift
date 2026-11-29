@@ -117,7 +117,13 @@ enum TraeRemoteWire {
             // vendor's own client sends, and it is what keeps the roster
             // decision server-side.
             modelName: isAuto ? "" : trimmed,
-            agentType: "solo_agent_remote",
+            // The vendor's `buildSendMessageRequest` picks `SoloAgent` for a
+            // Remote session (`d = l ? Eo.SoloAgent : e.agentType`, where `l`
+            // is "remote and not a team session"). `solo_agent_remote` is the
+            // agent *directory* id, not the type this endpoint accepts: with
+            // it the service creates the session and then fails it, leaving a
+            // stuck row that makes every later create answer 409/991210.
+            agentType: "solo_agent",
             query: query
         )
     }
@@ -146,12 +152,14 @@ enum TraeRemoteWire {
     /// The whole `POST /chat_sessions` body.
     static func createBody(turn: Turn) -> [String: Any] {
         let initial: [String: Any] = [
-            "chat_session_id": "",
             "content": [Any](),
-            "query": turn.query,
+            // The vendor sends `query: JSON.stringify(w)` — a JSON string, not
+            // the bare transcript. Sending plain text is rejected downstream.
+            "query": encodeJSONString(turn.query),
             "model_name": turn.modelName,
             "agent_type": turn.agentType,
-            "agent_id": turn.agentType,
+            // No `agent_id`: the vendor omits it for Remote sessions
+            // (`...a || l ? {} : { agent_id: e.agentId }`).
             "model_selection_strategy": turn.strategy,
             "common_params": commonParams(mode: turn.mode),
         ]
@@ -159,10 +167,19 @@ enum TraeRemoteWire {
             "mode": turn.mode,
             "environment_id": "default",
             "env": "remote",
-            "auto_create_project": false,
             "origin": "web",
             "initial_message": initial,
         ]
+    }
+
+    /// `JSON.stringify(text)` equivalent. Falls back to an empty JSON string
+    /// rather than emitting invalid JSON if serialization ever fails.
+    static func encodeJSONString(_ text: String) -> String {
+        guard let data = try? JSONSerialization.data(
+                withJSONObject: [text], options: []),
+              let wrapped = String(data: data, encoding: .utf8),
+              wrapped.hasPrefix("["), wrapped.hasSuffix("]") else { return "\"\"" }
+        return String(wrapped.dropFirst().dropLast())
     }
 
     // MARK: - Query flattening
@@ -438,16 +455,16 @@ enum TraeRemoteWire {
         let codes = businessCodes(in: body)
         guard !codes.isEmpty else { return base }
         if codes.contains("business code \(transientConflictCode)") {
-            return "Trae's session service reported a transient conflict "
-                + "(business code \(transientConflictCode)). Please send again in a moment. "
+            return "Trae is still working on an earlier session for this account "
+                + "(business code \(transientConflictCode)). Wait a moment, then send again. "
                 + "Failed " + Stage.createSession.rawValue + "."
         }
         return base + " (" + codes.joined(separator: ", ") + ")"
     }
 
-    /// `991210` is the one code the vendor's own client retries: its send path
-    /// wraps the call in `maxAttempts: 2, delay: 1000` and retries only this
-    /// code, so it is a transient conflict rather than a rejected parameter.
+    /// `991210` answers `operation_in_progress`: the account already has a
+    /// session the service is still working on. It is not a rejected
+    /// parameter, and repeating the create only adds another stuck session.
     static let transientConflictCode = 991_210
 
     /// Bounded numeric business codes only. Top level or a nested `error`

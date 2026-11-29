@@ -134,6 +134,19 @@ test("an in-progress conflict is reported, never retried") {
     try check(message.contains("while creating the session"), "stage kept")
 }
 
+test("a finished turn deletes its account-side session") {
+    let base = "https://trae-api-cn.mchost.guru/api/remote/v1/chat_sessions"
+    try check(TraeRemoteWire.deleteURL(origin: "https://trae-api-cn.mchost.guru",
+                                       sessionId: "abc")?.absoluteString == base + "/abc",
+              "delete targets the session, not the collection")
+    try check(TraeRemoteWire.deleteURL(origin: "https://trae-api-cn.mchost.guru/",
+                                       sessionId: "abc")?.absoluteString == base + "/abc",
+              "a trailing-slash origin keeps one separator")
+    try check(TraeRemoteWire.deleteURL(origin: "https://trae-api-cn.mchost.guru",
+                                       sessionId: "") == nil,
+              "an empty id must never delete the whole collection")
+}
+
 test("the create body matches the vendor's Remote shape") {
     let turn = TraeRemoteWire.turn(model: "auto", query: "hi")
     let body = TraeRemoteWire.createBody(turn: turn)

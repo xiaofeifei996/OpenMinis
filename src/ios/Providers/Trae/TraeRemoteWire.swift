@@ -91,6 +91,17 @@ enum TraeRemoteWire {
         return headers
     }
 
+    /// `DELETE /chat_sessions/:id`. A Remote turn is a real session on the
+    /// account, so it shows up in the vendor's own app and can raise its task
+    /// notifications. Deleting it once the reply is complete keeps Minis'
+    /// traffic out of that list.
+    static func deleteURL(origin: String, sessionId: String) -> URL? {
+        guard !sessionId.isEmpty,
+              let url = URL(string: sessionRoot(origin) + sessionsPath + "/\(sessionId)")
+        else { return nil }
+        return url
+    }
+
     // MARK: - Session creation
 
     /// One Remote turn. `strategy` is `auto` when the model id means "let the

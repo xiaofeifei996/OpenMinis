@@ -126,6 +126,32 @@ final class TraeRemoteAgentProvider: AgentProvider {
         )
     }
 
+    /// Drop the Remote session once its reply is done. Minis keeps its own
+    /// transcript, so the account-side copy only duplicates history in the
+    /// vendor's app and triggers its task notifications. Best effort: a failed
+    /// delete must never turn a good reply into an error.
+    private func discardSession(token: String, sessionId: String) async {
+        guard let url = TraeRemoteWire.deleteURL(origin: origin, sessionId: sessionId)
+        else { return }
+        var request = URLRequest(url: url)
+        request.httpMethod = "DELETE"
+        request.timeoutInterval = 20
+        for (key, value) in baseHeaders(token: token) {
+            request.setValue(value, forHTTPHeaderField: key)
+        }
+        request.httpBody = try? JSONSerialization.data(
+            withJSONObject: ["env": "remote"], options: [])
+        do {
+            let (_, response) = try await URLSession.shared.data(for: request)
+            if let http = response as? HTTPURLResponse,
+               !(200..<300).contains(http.statusCode) {
+                remoteLogger.info("Trae remote session cleanup returned \(http.statusCode)")
+            }
+        } catch {
+            remoteLogger.info("Trae remote session cleanup failed")
+        }
+    }
+
     private func events(
         token: String,
         sessionId: String,
@@ -182,10 +208,13 @@ final class TraeRemoteAgentProvider: AgentProvider {
                         )
                     }
                     continuation.finish()
+                    await self.discardSession(token: token, sessionId: sessionId)
                 } catch is CancellationError {
                     continuation.finish()
+                    await self.discardSession(token: token, sessionId: sessionId)
                 } catch {
                     continuation.finish(throwing: error)
+                    await self.discardSession(token: token, sessionId: sessionId)
                 }
             }
             continuation.onTermination = { _ in task.cancel() }

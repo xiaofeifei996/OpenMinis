@@ -149,6 +149,14 @@ check('encodeJSONString(turn.query)' in wire,
 check('the create body matches the vendor\'s Remote shape' in
       text(ROOT / 'scripts/trae-remote-tests/main.swift'),
       'Swift runtime must prove the corrected create body')
+for source, label in ((agent, 'agent'), (provider, 'provider')):
+    check('await self.discardSession(token: token, sessionId: sessionId)' in source,
+          f'{label} must drop the account-side session when the turn ends')
+    check(source.count('await self.discardSession(token: token, sessionId: sessionId)') == 3,
+          f'{label} must clean up on success, cancellation and failure alike')
+check('a finished turn deletes its account-side session' in
+      text(ROOT / 'scripts/trae-remote-tests/main.swift'),
+      'Swift runtime must pin the delete URL and refuse an empty id')
 check('events URL keeps the API prefix once even with a trailing-slash origin' in
       text(ROOT / 'scripts/trae-remote-tests/main.swift'),
       'Swift runtime must verify the exact events URL')

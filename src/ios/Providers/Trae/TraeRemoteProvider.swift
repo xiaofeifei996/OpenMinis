@@ -143,14 +143,33 @@ final class TraeRemoteProvider: LLMProvider {
                         try Self.yield(event, to: continuation)
                     }
                     continuation.finish()
+                    await self.discardSession(token: token, sessionId: sessionId)
                 } catch is CancellationError {
                     continuation.finish()
+                    await self.discardSession(token: token, sessionId: sessionId)
                 } catch {
                     continuation.finish(throwing: error)
+                    await self.discardSession(token: token, sessionId: sessionId)
                 }
             }
             continuation.onTermination = { _ in task.cancel() }
         }
+    }
+
+    /// Same cleanup as the chat transport: a Quick Test also creates a real
+    /// session on the account, so drop it once the reply is complete.
+    private func discardSession(token: String, sessionId: String) async {
+        guard let url = TraeRemoteWire.deleteURL(origin: origin, sessionId: sessionId)
+        else { return }
+        var request = URLRequest(url: url)
+        request.httpMethod = "DELETE"
+        request.timeoutInterval = 20
+        for (key, value) in baseHeaders(token: token) {
+            request.setValue(value, forHTTPHeaderField: key)
+        }
+        request.httpBody = try? JSONSerialization.data(
+            withJSONObject: ["env": "remote"], options: [])
+        _ = try? await URLSession.shared.data(for: request)
     }
 
     private static func yield(

@@ -228,7 +228,7 @@ enum TraeRemoteWire {
                 // An unparsable frame is not a reason to fail the turn.
                 return []
             }
-            return handle(name: name, root: root)
+            return handle(name: name, root)
         }
 
         private mutating func handle(name: String, _ root: [String: Any]) -> [Event] {
@@ -240,8 +240,8 @@ enum TraeRemoteWire {
                 finished = true
                 return [.done(reason: root["finish_reason"] as? String)]
             case "token_usage", "usage":
-                let input = Self.int(root["prompt_tokens"]) ?? Self.int(root["input_tokens"]) ?? 0
-                let output = Self.int(root["completion_tokens"]) ?? Self.int(root["output_tokens"]) ?? 0
+                let input = TraeRemoteWire.int(root["prompt_tokens"]) ?? TraeRemoteWire.int(root["input_tokens"]) ?? 0
+                let output = TraeRemoteWire.int(root["completion_tokens"]) ?? TraeRemoteWire.int(root["output_tokens"]) ?? 0
                 return [.usage(input: input, output: output)]
             case "plan_item":
                 return planItem(root["plan_item"] as? [String: Any] ?? root)

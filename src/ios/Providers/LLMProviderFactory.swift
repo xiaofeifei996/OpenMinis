@@ -89,6 +89,14 @@ enum LLMProviderFactory {
         case .autoClaw:
             return openCode(makeAutoClawProvider(instance: instance, model: entry.model))
         case .trae, .traeInternational:
+            // Auto has no working IDE-wire request (see TraeRemoteWire); it
+            // goes over the Remote session wire the vendor's own client uses.
+            if TraeRoute.usesRemoteSession(modelId: entry.model.id) {
+                return TraeRemoteProvider(
+                    instance: instance,
+                    model: entry.model,
+                    origin: TraeAccountManager.resolvedOrigin(instance: instance))
+            }
             return openCode(makeTraeProvider(instance: instance, model: entry.model))
         case .unsupported:
             throw FactoryError.voiceOnlyProvider

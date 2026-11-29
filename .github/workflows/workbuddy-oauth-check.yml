@@ -84,6 +84,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          python3 scripts/test_trae_stream_error_safety.py
+          python3 scripts/test_trae_remote_route.py
           mkdir -p build/trae-international-tests
           swiftc -O \
             -o build/trae-international-tests/trae-tests \
@@ -92,6 +94,12 @@ jobs:
             scripts/trae-international-tests/Support.swift \
             scripts/trae-international-tests/main.swift
           ./build/trae-international-tests/trae-tests
+          mkdir -p build/trae-remote-tests
+          swiftc -O \
+            -o build/trae-remote-tests/remote-tests \
+            src/ios/Providers/Trae/TraeRemoteWire.swift \
+            scripts/trae-remote-tests/main.swift
+          ./build/trae-remote-tests/remote-tests
 
       - name: Check re-signed app startup migration
         run: |

@@ -139,6 +139,12 @@ extension AIChatViewModel {
         case .autoClaw:
             return OpenAIAgentProvider(provider: wrap(LLMProviderFactory.makeAutoClawProvider(instance: instance, model: entry.model)))
         case .trae, .traeInternational:
+            if TraeRoute.usesRemoteSession(modelId: entry.model.id) {
+                return TraeRemoteAgentProvider(
+                    instance: instance,
+                    model: entry.model,
+                    origin: TraeAccountManager.resolvedOrigin(instance: instance))
+            }
             return OpenAIAgentProvider(provider: wrap(LLMProviderFactory.makeTraeProvider(instance: instance, model: entry.model)))
         case .githubCopilot:
             // [T-copilot-no-chat-warning] No warning in the chat.

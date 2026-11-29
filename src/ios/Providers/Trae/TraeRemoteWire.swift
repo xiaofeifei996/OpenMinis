@@ -35,8 +35,29 @@ enum TraeRemoteWire {
 
     /// Shared by chat and Quick Test. sessionsPath already includes basePath.
     static func sessionURL(origin: String) -> URL? {
-        let root = origin.hasSuffix("/") ? String(origin.dropLast()) : origin
-        return URL(string: root + sessionsPath)
+        URL(string: sessionRoot(origin) + sessionsPath)
+    }
+
+    /// The event feed for one created session. Shares `sessionRoot` with
+    /// `sessionURL` so a custom origin with a trailing slash cannot produce a
+    /// doubled `//api/remote/v1` the way the old inline concatenation did.
+    static func eventsURL(
+        origin: String,
+        sessionId: String,
+        messageId: String
+    ) -> URL? {
+        guard var components = URLComponents(
+            string: sessionRoot(origin) + sessionsPath + "/\(sessionId)/events") else {
+            return nil
+        }
+        components.queryItems = [
+            URLQueryItem(name: "reply_to_message_id", value: messageId)
+        ]
+        return components.url
+    }
+
+    private static func sessionRoot(_ origin: String) -> String {
+        origin.hasSuffix("/") ? String(origin.dropLast()) : origin
     }
 
     /// Effort tiers are not sent on this wire: the service chooses per model.
@@ -382,6 +403,30 @@ enum TraeRemoteWire {
         if let number = value as? NSNumber { return number.intValue }
         if let text = value as? String { return Int(text) }
         return nil
+    }
+
+    // MARK: - Transport failures
+
+    /// Which request failed. Both requests used to answer with one identical
+    /// sentence, so a 409 could not be told apart from a failed create.
+    enum Stage: String {
+        case createSession = "while creating the session"
+        case readEvents = "while reading the reply stream"
+    }
+
+    /// Fixed text only: the upstream body is never echoed. The stage suffix is
+    /// what makes a create failure distinguishable from an events failure.
+    static func describeHTTPFailure(status: Int, stage: Stage) -> String {
+        let reason: String
+        switch status {
+        case 401: reason = "Trae authentication was rejected. Please check the saved sign-in."
+        case 403: reason = "Trae denied access to this request. Check account permissions."
+        case 409: reason = "Trae rejected this request as a conflict (HTTP 409)."
+        case 429: reason = "Trae rate limit reached. Please wait before trying again."
+        case 500...599: reason = "Trae's remote session service is unavailable (HTTP \(status))."
+        default: reason = "Trae's remote session request failed (HTTP \(status))."
+        }
+        return reason + " Failed " + stage.rawValue + "."
     }
 }
 

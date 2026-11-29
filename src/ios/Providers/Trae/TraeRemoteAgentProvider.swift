@@ -83,7 +83,8 @@ final class TraeRemoteAgentProvider: AgentProvider {
         }
         guard (200..<300).contains(http.statusCode) else {
             throw LLMError.providerError(
-                message: Self.describeHTTPFailure(status: http.statusCode))
+                message: TraeRemoteWire.describeHTTPFailure(
+                    status: http.statusCode, stage: .createSession))
         }
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw LLMError.decodingError(
@@ -120,15 +121,8 @@ final class TraeRemoteAgentProvider: AgentProvider {
                 var emittedTextStart = false
                 var calledTools = false
                 do {
-                    guard var components = URLComponents(
-                        string: origin + TraeRemoteWire.basePath
-                            + "/chat_sessions/\(sessionId)/events") else {
-                        throw LLMError.providerError(message: "Trae remote endpoint is invalid.")
-                    }
-                    components.queryItems = [
-                        URLQueryItem(name: "reply_to_message_id", value: messageId)
-                    ]
-                    guard let url = components.url else {
+                    guard let url = TraeRemoteWire.eventsURL(
+                        origin: origin, sessionId: sessionId, messageId: messageId) else {
                         throw LLMError.providerError(message: "Trae remote endpoint is invalid.")
                     }
                     var request = URLRequest(url: url)
@@ -147,7 +141,8 @@ final class TraeRemoteAgentProvider: AgentProvider {
                     }
                     guard (200..<300).contains(http.statusCode) else {
                         throw LLMError.providerError(
-                            message: Self.describeHTTPFailure(status: http.statusCode))
+                            message: TraeRemoteWire.describeHTTPFailure(
+                                status: http.statusCode, stage: .readEvents))
                     }
 
                     for try await line in bytes.lines {
@@ -217,16 +212,6 @@ final class TraeRemoteAgentProvider: AgentProvider {
         switch (raw ?? "").trimmingCharacters(in: .whitespaces).lowercased() {
         case "length", "max_tokens": return .maxTokens
         default: return .endTurn
-        }
-    }
-
-    private static func describeHTTPFailure(status: Int) -> String {
-        switch status {
-        case 401: return "Trae authentication was rejected. Please check the saved sign-in."
-        case 403: return "Trae denied access to this request. Check account permissions."
-        case 429: return "Trae rate limit reached. Please wait before trying again."
-        case 500...599: return "Trae's remote session service is unavailable (HTTP \(status))."
-        default: return "Trae's remote session request failed (HTTP \(status))."
         }
     }
 

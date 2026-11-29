@@ -112,15 +112,33 @@ for source, label in ((agent, 'agent'), (provider, 'provider')):
           f'{label} must use the shared, runtime-tested session URL')
     check('endpoint(TraeRemoteWire.sessionsPath)' not in source,
           f'{label} must not pass a fully prefixed path through another prefix helper')
-check('return URL(string: root + sessionsPath)' in wire,
+check('URL(string: sessionRoot(origin) + sessionsPath)' in wire,
       'shared session URL must append the fully prefixed path exactly once')
+check('origin.hasSuffix("/") ? String(origin.dropLast()) : origin' in wire,
+      'the one trailing-slash normalizer must be shared by both URLs')
 check('chat and Quick Test session URL contains the API prefix exactly once' in
       text(ROOT / 'scripts/trae-remote-tests/main.swift'),
       'Swift runtime must verify the exact session URL')
+
+# 10. Regression: a 409 used to be indistinguishable between create and events.
+for source, label in ((agent, 'agent'), (provider, 'provider')):
+    check('stage: .createSession' in source, f'{label} must label a failed create')
+    check('stage: .readEvents' in source, f'{label} must label a failed event stream')
+    check('TraeRemoteWire.eventsURL(' in source and 'origin: origin' in source,
+          f'{label} must build the events URL through the shared helper')
+check('events URL keeps the API prefix once even with a trailing-slash origin' in
+      text(ROOT / 'scripts/trae-remote-tests/main.swift'),
+      'Swift runtime must verify the exact events URL')
+check('create and events failures are distinguishable and name the HTTP status' in
+      text(ROOT / 'scripts/trae-remote-tests/main.swift'),
+      'Swift runtime must prove the two stages are not one sentence')
+for source, label in ((agent, 'agent'), (provider, 'provider')):
+    check("Trae's remote session request failed (HTTP \\(http.statusCode))." not in source,
+          f'{label} must not keep an unlabelled failure string')
 
 if failures:
     print('FAIL')
     for failure in failures:
         print(' -', failure)
     sys.exit(1)
-print(f'All {9} Trae remote static checks passed')
+print('All Trae remote static checks passed')

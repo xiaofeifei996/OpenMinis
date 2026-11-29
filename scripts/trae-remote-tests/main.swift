@@ -54,6 +54,40 @@ test("chat and Quick Test session URL contains the API prefix exactly once") {
     }
 }
 
+test("events URL keeps the API prefix once even with a trailing-slash origin") {
+    for origin in ["https://trae-api-cn.mchost.guru", "https://trae-api-cn.mchost.guru/"] {
+        let url = try value(
+            TraeRemoteWire.eventsURL(origin: origin, sessionId: "s1", messageId: "m1"),
+            "events URL")
+        try check(url.absoluteString
+            == "https://trae-api-cn.mchost.guru/api/remote/v1/chat_sessions/s1/events"
+                + "?reply_to_message_id=m1", "exact events URL: \(url.absoluteString)")
+        try check(!url.absoluteString.contains("//api"), "no doubled slash before the API prefix")
+    }
+}
+
+test("create and events failures are distinguishable and name the HTTP status") {
+    for origin in ["https://trae-api-cn.mchost.guru"] {
+        let create = TraeRemoteWire.describeHTTPFailure(status: 409, stage: .createSession)
+        let events = TraeRemoteWire.describeHTTPFailure(status: 409, stage: .readEvents)
+        try check(create.contains("409"), "create message shows the status")
+        try check(create.contains("while creating the session"), "create stage named")
+        try check(events.contains("while reading the reply stream"), "events stage named")
+        try check(create != events, "the two stages must not share one sentence")
+        let other = TraeRemoteWire.describeHTTPFailure(status: 401, stage: .createSession)
+        try check(other.contains("authentication"), "401 keeps its specific reason")
+        try check(!create.contains(origin), "no upstream detail is echoed")
+    }
+}
+
+test("no transport maps a failed request without naming its stage") {
+    let sources = [TraeRemoteWire.describeHTTPFailure(status: 500, stage: .createSession),
+                   TraeRemoteWire.describeHTTPFailure(status: 503, stage: .readEvents)]
+    for text in sources {
+        try check(text.contains(" Failed ") && text.hasSuffix("."), "stage suffix present")
+    }
+}
+
 test("auto names no model and asks the service to choose") {
     let turn = TraeRemoteWire.turn(model: "auto", query: "hi")
     try check(turn.strategy == "auto", "auto strategy")

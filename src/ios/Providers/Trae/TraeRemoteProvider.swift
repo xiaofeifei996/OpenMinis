@@ -92,7 +92,8 @@ final class TraeRemoteProvider: LLMProvider {
         }
         guard (200..<300).contains(http.statusCode) else {
             throw LLMError.providerError(
-                message: "Trae's remote session request failed (HTTP \(http.statusCode)).")
+                message: TraeRemoteWire.describeHTTPFailure(
+                    status: http.statusCode, stage: .createSession))
         }
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw LLMError.decodingError(underlying: URLError(.cannotParseResponse))
@@ -112,13 +113,8 @@ final class TraeRemoteProvider: LLMProvider {
                 var parser = TraeRemoteWire.Parser()
                 do {
                     continuation.yield(.started)
-                    var components = URLComponents(
-                        string: origin + TraeRemoteWire.basePath
-                            + "/chat_sessions/\(sessionId)/events")
-                    components?.queryItems = [
-                        URLQueryItem(name: "reply_to_message_id", value: messageId)
-                    ]
-                    guard let url = components?.url else {
+                    guard let url = TraeRemoteWire.eventsURL(
+                        origin: origin, sessionId: sessionId, messageId: messageId) else {
                         throw LLMError.providerError(
                             message: "Trae remote endpoint is invalid.")
                     }
@@ -134,7 +130,8 @@ final class TraeRemoteProvider: LLMProvider {
                     }
                     guard (200..<300).contains(http.statusCode) else {
                         throw LLMError.providerError(
-                            message: "Trae's remote session request failed (HTTP \(http.statusCode)).")
+                            message: TraeRemoteWire.describeHTTPFailure(
+                                status: http.statusCode, stage: .readEvents))
                     }
                     for try await line in bytes.lines {
                         for event in parser.consume(line) {

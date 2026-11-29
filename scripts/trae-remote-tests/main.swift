@@ -43,6 +43,16 @@ private func test(_ name: String, _ body: () throws -> Void) {
     }
 }
 
+test("Remote Auto is disabled to prevent account-side task sync") {
+    try check(!TraeRemoteWire.sessionsEnabled, "Remote sessions must stay disabled")
+    let chinese = TraeRemoteWire.unavailableMessage(isInternational: false)
+    let english = TraeRemoteWire.unavailableMessage(isInternational: true)
+    try check(chinese.contains("停用 Trae Auto") && chinese.contains("具体模型"),
+              "China account explains the local block and manual selection")
+    try check(english.contains("disabled") && english.contains("specific model"),
+              "international account explains the local block and manual selection")
+}
+
 test("chat and Quick Test session URL contains the API prefix exactly once") {
     for origin in ["https://trae-api-cn.mchost.guru", "https://coresg-normal.trae.ai",
                    "https://trae-api-cn.mchost.guru/", "https://example.com/proxy"] {

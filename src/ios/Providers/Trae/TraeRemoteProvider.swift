@@ -1,6 +1,7 @@
 import Foundation
 
-/// Plain `LLMProvider` over the same Remote session wire.
+/// Disabled compatibility transport. Auto requests fail locally before auth or
+/// network; creating and then deleting a Remote task cannot prevent syncing.
 ///
 /// The agent loop uses `TraeRemoteAgentProvider`; this exists because Quick
 /// Test, title generation and other one-shot paths ask for an `LLMProvider`.
@@ -62,6 +63,10 @@ final class TraeRemoteProvider: LLMProvider {
         maxTokens: Int,
         temperature: Double?
     ) async throws -> AsyncThrowingStream<LLMStreamChunk, Error> {
+        guard TraeRemoteWire.sessionsEnabled else {
+            throw LLMError.providerError(
+                message: TraeRemoteWire.unavailableMessage(isInternational: isInternational))
+        }
         let token = try await TraeAccountManager.shared.validAccessToken(
             instanceId: instanceId, expectedSite: expectedSite)
 

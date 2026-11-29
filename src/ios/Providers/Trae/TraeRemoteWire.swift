@@ -30,6 +30,17 @@ import Foundation
 ///     reported to the local tool loop as client calls. Only the `finish`
 ///     tool's summary is an answer.
 enum TraeRemoteWire {
+    /// Disabled deliberately: Remote creates account-side tasks visible in the
+    /// official app. Post-reply deletion is not a no-sync guarantee. Keep the
+    /// protocol code for offline research, but reject before tokens or network.
+    static let sessionsEnabled = false
+
+    static func unavailableMessage(isInternational: Bool) -> String {
+        isInternational
+            ? "Trae Auto is disabled to avoid creating tasks in the official app. Please select a specific model."
+            : "为避免在官方 App 中创建同步任务，已停用 Trae Auto。请手动选择具体模型。"
+    }
+
     static let basePath = "/api/remote/v1"
     static let sessionsPath = basePath + "/chat_sessions"
 

@@ -37,6 +37,27 @@ provider = text(PROVIDER)
 factory = text(FACTORY)
 agent_factory = text(AGENT_FACTORY)
 
+# 0. Privacy stop: no Remote Auto request may reach auth or the network.
+check('static let sessionsEnabled = false' in wire,
+      'Remote sessions must be disabled, not created and deleted later')
+for source, label, signature in (
+    (agent, 'agent', 'func streamAgentMessageClamped('),
+    (provider, 'provider', 'func streamMessage('),
+):
+    entry = source.split(signature, 1)[1]
+    body = entry.split('AsyncThrowingStream<', 1)[1].split('{', 1)[1].lstrip()
+    check(body.startswith('guard TraeRemoteWire.sessionsEnabled else {'),
+          f'{label} must block at the very start of its streaming entry point')
+    check(body.index('throw LLMError.providerError(') < body.index('validAccessToken('),
+          f'{label} must reject before credential access or refresh')
+    check('TraeRemoteWire.unavailableMessage(isInternational: isInternational)' in body,
+          f'{label} must explain the local block instead of retrying the remote path')
+check('for try await chunk in try await streamMessage(' in provider,
+      'one-shot calls must pass through the same blocked entry point')
+check('Remote Auto is disabled to prevent account-side task sync' in
+      text(ROOT / 'scripts/trae-remote-tests/main.swift'),
+      'Swift runtime must verify the disabled policy and both messages')
+
 # 1. The Auto route exists and is keyed on the Auto predicate, not a model list.
 check('enum TraeRoute' in provider, 'TraeRoute must exist')
 check('TraeAPI.isAuto(modelId)' in provider,

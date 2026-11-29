@@ -3,7 +3,9 @@ import os.log
 
 private let remoteLogger = AppLogger(category: "TraeRemoteAgent")
 
-/// Agent loop transport for Trae's Remote session wire.
+/// Disabled compatibility transport. Auto requests fail locally before auth or
+/// network because Remote tasks are visible in the official app. The protocol
+/// below is retained only for offline research, not as an active Auto route.
 ///
 /// The IDE wire (`llm_utils_chat` + `inline_chat`) cannot serve Auto: the gate
 /// pairs a fixed `high` reasoning effort with a roster entry that declares
@@ -67,6 +69,10 @@ final class TraeRemoteAgentProvider: AgentProvider {
         maxTokens: Int,
         thinkingLevel: ThinkingLevel
     ) async throws -> AsyncThrowingStream<AgentStreamEvent, Error> {
+        guard TraeRemoteWire.sessionsEnabled else {
+            throw LLMError.providerError(
+                message: TraeRemoteWire.unavailableMessage(isInternational: isInternational))
+        }
         let token = try await TraeAccountManager.shared.validAccessToken(
             instanceId: instanceId, expectedSite: expectedSite)
 

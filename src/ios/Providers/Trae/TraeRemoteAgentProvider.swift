@@ -51,10 +51,6 @@ final class TraeRemoteAgentProvider: AgentProvider {
         )
     }
 
-    private func endpoint(_ path: String) -> URL? {
-        URL(string: origin + TraeRemoteWire.basePath + path)
-    }
-
     func streamAgentMessageClamped(
         messages: [AgentMessage],
         systemPrompt: String?,
@@ -69,7 +65,7 @@ final class TraeRemoteAgentProvider: AgentProvider {
         let query = TraeRemoteWire.flattenQuery(history)
         let turn = TraeRemoteWire.turn(model: modelId, query: query)
         let body = TraeRemoteWire.createBody(turn: turn)
-        guard let createURL = endpoint(TraeRemoteWire.sessionsPath) else {
+        guard let createURL = TraeRemoteWire.sessionURL(origin: origin) else {
             throw LLMError.providerError(message: "Trae remote endpoint is invalid.")
         }
 

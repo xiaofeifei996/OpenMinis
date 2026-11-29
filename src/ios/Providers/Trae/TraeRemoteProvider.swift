@@ -74,7 +74,7 @@ final class TraeRemoteProvider: LLMProvider {
         }
         let turn = TraeRemoteWire.turn(
             model: model.id, query: TraeRemoteWire.flattenQuery(history))
-        guard let createURL = URL(string: origin + TraeRemoteWire.sessionsPath) else {
+        guard let createURL = TraeRemoteWire.sessionURL(origin: origin) else {
             throw LLMError.providerError(message: "Trae remote endpoint is invalid.")
         }
         var request = URLRequest(url: createURL)

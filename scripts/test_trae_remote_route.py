@@ -106,9 +106,21 @@ for source, label in ((agent, 'agent'), (provider, 'provider'), (wire, 'wire')):
     check(not re.search(r'logger\.(info|debug|error)\([^)]*token', source),
           f'{label} must not log the access token')
 
+# 9. Regression: chat previously prepended basePath to an already-prefixed path.
+for source, label in ((agent, 'agent'), (provider, 'provider')):
+    check('guard let createURL = TraeRemoteWire.sessionURL(origin: origin) else' in source,
+          f'{label} must use the shared, runtime-tested session URL')
+    check('endpoint(TraeRemoteWire.sessionsPath)' not in source,
+          f'{label} must not pass a fully prefixed path through another prefix helper')
+check('return URL(string: root + sessionsPath)' in wire,
+      'shared session URL must append the fully prefixed path exactly once')
+check('chat and Quick Test session URL contains the API prefix exactly once' in
+      text(ROOT / 'scripts/trae-remote-tests/main.swift'),
+      'Swift runtime must verify the exact session URL')
+
 if failures:
     print('FAIL')
     for failure in failures:
         print(' -', failure)
     sys.exit(1)
-print(f'All {8} Trae remote static checks passed')
+print(f'All {9} Trae remote static checks passed')

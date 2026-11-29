@@ -33,6 +33,12 @@ enum TraeRemoteWire {
     static let basePath = "/api/remote/v1"
     static let sessionsPath = basePath + "/chat_sessions"
 
+    /// Shared by chat and Quick Test. sessionsPath already includes basePath.
+    static func sessionURL(origin: String) -> URL? {
+        let root = origin.hasSuffix("/") ? String(origin.dropLast()) : origin
+        return URL(string: root + sessionsPath)
+    }
+
     /// Effort tiers are not sent on this wire: the service chooses per model.
     /// Sending one would repeat the failure this route exists to avoid.
 

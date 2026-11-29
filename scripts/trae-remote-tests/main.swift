@@ -43,6 +43,17 @@ private func test(_ name: String, _ body: () throws -> Void) {
     }
 }
 
+test("chat and Quick Test session URL contains the API prefix exactly once") {
+    for origin in ["https://trae-api-cn.mchost.guru", "https://coresg-normal.trae.ai",
+                   "https://trae-api-cn.mchost.guru/", "https://example.com/proxy"] {
+        let url = try value(TraeRemoteWire.sessionURL(origin: origin), "session URL")
+        let root = origin.hasSuffix("/") ? String(origin.dropLast()) : origin
+        try check(url.absoluteString == root + "/api/remote/v1/chat_sessions", "exact create URL")
+        try check(url.path.components(separatedBy: "/api/remote/v1").count == 2,
+                  "API prefix appears exactly once")
+    }
+}
+
 test("auto names no model and asks the service to choose") {
     let turn = TraeRemoteWire.turn(model: "auto", query: "hi")
     try check(turn.strategy == "auto", "auto strategy")

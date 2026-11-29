@@ -437,7 +437,7 @@ enum TraeRemoteWire {
         let base = describeHTTPFailure(status: status, stage: .createSession)
         let codes = businessCodes(in: body)
         guard !codes.isEmpty else { return base }
-        if codes.contains(transientConflictCode) {
+        if codes.contains("business code \(transientConflictCode)") {
             return "Trae's session service reported a transient conflict "
                 + "(business code \(transientConflictCode)). Please send again in a moment. "
                 + "Failed " + Stage.createSession.rawValue + "."

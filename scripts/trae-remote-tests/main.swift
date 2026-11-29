@@ -109,6 +109,8 @@ test("a failed create may add only a bounded business code") {
         status: 409, body: Data("<html>conflict</html>".utf8))
     try check(notJSON == plain, "non-JSON bodies fall back to the fixed sentence")
 }
+
+test("no transport maps a failed request without naming its stage") {
     let sources = [TraeRemoteWire.describeHTTPFailure(status: 500, stage: .createSession),
                    TraeRemoteWire.describeHTTPFailure(status: 503, stage: .readEvents)]
     for text in sources {

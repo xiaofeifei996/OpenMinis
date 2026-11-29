@@ -83,8 +83,8 @@ final class TraeRemoteAgentProvider: AgentProvider {
         }
         guard (200..<300).contains(http.statusCode) else {
             throw LLMError.providerError(
-                message: TraeRemoteWire.describeHTTPFailure(
-                    status: http.statusCode, stage: .createSession))
+                message: TraeRemoteWire.describeCreateFailure(
+                    status: http.statusCode, body: data))
         }
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw LLMError.decodingError(

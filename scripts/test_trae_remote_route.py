@@ -122,10 +122,17 @@ check('chat and Quick Test session URL contains the API prefix exactly once' in
 
 # 10. Regression: a 409 used to be indistinguishable between create and events.
 for source, label in ((agent, 'agent'), (provider, 'provider')):
-    check('stage: .createSession' in source, f'{label} must label a failed create')
+    check('TraeRemoteWire.describeCreateFailure(' in source,
+          f'{label} must label a failed create through the shared classifier')
     check('stage: .readEvents' in source, f'{label} must label a failed event stream')
     check('TraeRemoteWire.eventsURL(' in source and 'origin: origin' in source,
           f'{label} must build the events URL through the shared helper')
+for source, label in ((agent, 'agent'), (provider, 'provider')):
+    check('status: http.statusCode, body: data' in source,
+          f'{label} must pass the failed create body to the bounded-code parser')
+check('a failed create may add only a bounded business code' in
+      text(ROOT / 'scripts/trae-remote-tests/main.swift'),
+      'Swift runtime must prove only a bounded code is surfaced')
 check('events URL keeps the API prefix once even with a trailing-slash origin' in
       text(ROOT / 'scripts/trae-remote-tests/main.swift'),
       'Swift runtime must verify the exact events URL')

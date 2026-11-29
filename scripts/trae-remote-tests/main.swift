@@ -80,7 +80,35 @@ test("create and events failures are distinguishable and name the HTTP status") 
     }
 }
 
-test("no transport maps a failed request without naming its stage") {
+test("a failed create may add only a bounded business code") {
+    func body(_ object: [String: Any]) throws -> Data {
+        try JSONSerialization.data(withJSONObject: object)
+    }
+    let plain = TraeRemoteWire.describeCreateFailure(status: 409, body: try body([:]))
+    try check(plain.contains("HTTP 409"), "status kept")
+    try check(plain.contains("while creating the session"), "stage kept")
+    try check(!plain.contains("business code"), "no code invented")
+
+    let coded = TraeRemoteWire.describeCreateFailure(
+        status: 409, body: try body(["code": 991502]))
+    try check(coded.contains("business code 991502"), "bounded code surfaced")
+    try check(coded.contains("while creating the session"), "stage kept with a code")
+
+    let nested = TraeRemoteWire.describeCreateFailure(
+        status: 409, body: try body(["error": ["code": 40001]]))
+    try check(nested.contains("business code 40001"), "nested error code surfaced")
+
+    let privateText = "Authorization: Cloud-IDE-JWT secret-value"
+    let noisy = TraeRemoteWire.describeCreateFailure(
+        status: 409, body: try body(["message": privateText, "detail": privateText,
+                                     "code": 12345678901]))
+    try check(!noisy.contains("secret-value"), "upstream text is never echoed")
+    try check(!noisy.contains("12345678901"), "an out-of-range code is dropped")
+
+    let notJSON = TraeRemoteWire.describeCreateFailure(
+        status: 409, body: Data("<html>conflict</html>".utf8))
+    try check(notJSON == plain, "non-JSON bodies fall back to the fixed sentence")
+}
     let sources = [TraeRemoteWire.describeHTTPFailure(status: 500, stage: .createSession),
                    TraeRemoteWire.describeHTTPFailure(status: 503, stage: .readEvents)]
     for text in sources {

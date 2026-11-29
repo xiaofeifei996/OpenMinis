@@ -428,6 +428,31 @@ enum TraeRemoteWire {
         }
         return reason + " Failed " + stage.rawValue + "."
     }
+
+    /// A failed create can carry a business code in its JSON body (the service
+    /// answers 409 for more than one conflict). `TraeRemoteError.describe`
+    /// already reduces a body to a bounded numeric code plus fixed prose, so
+    /// reuse it instead of losing the reason — the text of the body stays out.
+    static func describeCreateFailure(status: Int, body: Data) -> String {
+        let base = describeHTTPFailure(status: status, stage: .createSession)
+        guard let root = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
+        else { return base }
+        // Only the bounded numeric code is additive; the classifier's prose is
+        // already implied by the sentence above, and the body text stays out.
+        var codes: [String] = []
+        var candidates: [Any?] = [root["code"], root["error_code"]]
+        if let error = root["error"] as? [String: Any] {
+            candidates.append(error["code"])
+            candidates.append(error["error_code"])
+        }
+        for candidate in candidates {
+            guard let code = (candidate as? NSNumber)?.intValue else { continue }
+            guard (1...999_999).contains(code), !codes.contains("business code \(code)")
+            else { continue }
+            codes.append("business code \(code)")
+        }
+        return codes.isEmpty ? base : base + " (" + codes.joined(separator: ", ") + ")"
+    }
 }
 
 /// Remote failures, classified without echoing the upstream body. The body can

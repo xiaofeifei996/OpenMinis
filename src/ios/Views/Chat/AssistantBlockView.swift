@@ -345,7 +345,7 @@ struct ToolCapsuleView: View {
         case .success:   statusStr = "success"
         case .failed:    statusStr = "failed"
         case .cancelled: statusStr = "cancelled"
-        case .running:   statusStr = "running"
+        case .running:   statusStr = block.isAwaitingToolDispatch ? "queued" : "running"
         case .streaming: statusStr = "streaming"
         case .none:      statusStr = "unknown"
         }
@@ -424,7 +424,11 @@ struct ToolCapsuleView: View {
                 // start time is surfaced inside the detail view's bottom bar
                 // (ToolLiveSheet.bottomBar) instead of here — the inline
                 // pill list stays clean.
-                if let dur = durationText {
+                if block.isAwaitingToolDispatch {
+                    Text(AppLocalized("Waiting to dispatch"))
+                        .font(.system(size: 11))
+                        .foregroundStyle(ChatColors.secondaryText)
+                } else if let dur = durationText {
                     Text(dur)
                         .font(.system(size: 11, weight: .regular, design: .monospaced))
                         .foregroundStyle(ChatColors.tertiaryText)

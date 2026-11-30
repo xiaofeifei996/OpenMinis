@@ -585,6 +585,13 @@ final class AssistantBlock: Identifiable, ObservableObject {
     }
     /// Status for tool blocks (nil for text blocks).
     @Published var toolStatus: ToolBlockStatus?
+    /// Ephemeral phase detail. Keep `.running` as the existing active/Stop
+    /// compatibility state, but never describe a completed argument stream as
+    /// dispatched until the tool handler actually starts. Not persisted/wired.
+    @Published var toolDispatchPending = false
+    var isAwaitingToolDispatch: Bool {
+        toolDispatchPending && toolStatus == .running
+    }
     /// Local file path for an image (e.g. browser screenshot).
     @Published var imageFilePath: String?
     /// URL associated with browser tool calls (for display in preview).

@@ -4,6 +4,30 @@ import os.log
 
 private let logger = AppLogger(category: "ISHCoordinator")
 
+/// Sparse lifecycle events, not output/frame logging. The toolID is the local
+/// AssistantBlock UUID, NEVER a provider-supplied ID, argument, or command.
+/// execID distinguishes bash bootstrap/retry commands within one tool handler.
+/// A terminal event means that scope returned, not that a guest process exited.
+enum ToolExecutionTrace {
+    @TaskLocal static var toolID: UUID?
+
+    enum Phase: String {
+        case queued, dispatched, spawn, pid, exit, timeout, terminal
+    }
+
+    static func record(_ phase: Phase, toolID explicitToolID: UUID? = nil,
+                       executionID: UUID? = nil, pid: Int32? = nil,
+                       exitCode: Int? = nil, executorError: Int? = nil) {
+        let tool = (explicitToolID ?? toolID)?.uuidString ?? "none"
+        let execution = executionID?.uuidString ?? "none"
+        let pidText = pid.map { String($0) } ?? "none"
+        let exitText = exitCode.map { String($0) } ?? "none"
+        let errorText = executorError.map { String($0) } ?? "none"
+        let uptimeMs = Int(ProcessInfo.processInfo.systemUptime * 1_000)
+        logger.info("[ToolPhase] toolID=\(tool) execID=\(execution) phase=\(phase.rawValue) pid=\(pidText) exitCode=\(exitText) executorError=\(errorText) uptimeMs=\(uptimeMs)")
+    }
+}
+
 /// Result of a coordinated shell command execution.
 struct ISHCommandResult {
     let output: String
@@ -82,10 +106,8 @@ actor ISHExecutionCoordinator {
         }
     }
 
-    /// Per-session ordered queue of in-flight execute() PIDs. The head is
-    /// the currently-running command for that session; the tail is the next
-    /// to run. A session can only have one shell at a time today; cross-
-    /// session commands run concurrently.
+    /// Per-session in-flight execute() entries for Stop/preempt bookkeeping.
+    /// Registration precedes spawn/PID; entries do not serialize execution.
     private struct InflightExec {
         let id: UUID
         /// [T-shell-stop-owner] The session that ISSUED the command. A sub
@@ -141,15 +163,8 @@ actor ISHExecutionCoordinator {
         let myId = UUID()
         let head = InflightExec(id: myId, ownerId: ownerId, startTime: Date())
         perSessionInflight[sessionId, default: []].append(head)
-        syncInflightPidSnapshot()
-
-        try Task.checkCancellation()
-
-        mountedSessionId = sessionId
-        ensureStaticMountsInitialized(for: sessionId)
-
-        let fsContext = MinisFsRouter.shared.context(for: sessionId)
-
+        // Install cleanup immediately after registration: a pre-cancelled
+        // task must not throw between append and defer. [T-tool-cancel-inflight]
         defer {
             // Dequeue self. No waiters to wake — concurrent dispatch.
             if var queue = perSessionInflight[sessionId],
@@ -158,7 +173,16 @@ actor ISHExecutionCoordinator {
                 perSessionInflight[sessionId] = queue.isEmpty ? nil : queue
                 syncInflightPidSnapshot()
             }
+            ToolExecutionTrace.record(.terminal, executionID: myId)
         }
+        syncInflightPidSnapshot()
+
+        try Task.checkCancellation()
+
+        mountedSessionId = sessionId
+        ensureStaticMountsInitialized(for: sessionId)
+
+        let fsContext = MinisFsRouter.shared.context(for: sessionId)
 
         return try await runCommand(
             sessionId: sessionId,
@@ -325,6 +349,8 @@ actor ISHExecutionCoordinator {
         pidCallback: @escaping (Int32) -> Void
     ) async throws -> ISHCommandResult {
         let effectiveTimeout = timeout ?? 300 // 5 minute default
+        // Dispatch callbacks do not inherit TaskLocal values; capture once.
+        let traceToolID = ToolExecutionTrace.toolID
 
         // Load user-defined env vars (nonisolated, reads from disk + Keychain)
         let customEnv = EnvVarStore.shared.allAsDict()
@@ -450,6 +476,9 @@ actor ISHExecutionCoordinator {
                 return (partialLines[partialHead...].joined(separator: "\n"), partialTruncated)
             }
 
+            // A spawn event without a matching PID localizes the pre-PID gap;
+            // the existing timeout is intentionally still armed AFTER PID.
+            ToolExecutionTrace.record(.spawn, toolID: traceToolID, executionID: myId)
             let pid = ISHShellExecutor.executeExecutable(
                 "/bin/sh",
                 arguments: nil,
@@ -464,6 +493,12 @@ actor ISHExecutionCoordinator {
                 recordPartial(line)
                 lineCallback(line)
             }, completion: { [weak self] result in
+                // Executor callback, not necessarily a guest exit notification:
+                // timeout/sweeper finalization synthesizes error=-3. It may
+                // arrive after terminal; retain that numeric distinction.
+                ToolExecutionTrace.record(.exit, toolID: traceToolID, executionID: myId,
+                                          pid: result.pid, exitCode: Int(result.exitCode),
+                                          executorError: Int(result.error.rawValue))
                 guard claimResume() else { return }
                 timeoutWork?.cancel()
                 Self.unregisterAbandon(myId)
@@ -488,6 +523,7 @@ actor ISHExecutionCoordinator {
                 continuation.resume(returning: ISHCommandResult(output: output, exitCode: Int(result.exitCode)))
             })
 
+            ToolExecutionTrace.record(.pid, toolID: traceToolID, executionID: myId, pid: pid)
             if pid < 0 {
                 guard claimResume() else { return }
                 let errorMsg: String
@@ -552,6 +588,7 @@ actor ISHExecutionCoordinator {
             // Timeout safety net
             let work = DispatchWorkItem { [weak self] in
                 guard claimResume() else { return }
+                ToolExecutionTrace.record(.timeout, toolID: traceToolID, executionID: myId, pid: pid)
                 Self.unregisterAbandon(myId)
                 // [T-shell-stop-abandon] The tool gets its result FIRST; the
                 // kill follows on killQueue. killProcessGroup takes the

@@ -933,7 +933,13 @@ extension AIChatViewModel {
                     guard blockIdx >= 0, blockIdx < messages[msgIdx].blocks.count else { return -1 }
 
                     messages[msgIdx].blocks[blockIdx].content = content
+                    // `.running` remains the compatibility active/Stop state.
+                    // The stream can continue (and batch capacity can wait)
+                    // before AgentLoop invokes the handler. [T-tool-queued-phase]
+                    messages[msgIdx].blocks[blockIdx].toolDispatchPending = true
                     messages[msgIdx].blocks[blockIdx].toolStatus = .running
+                    messages[msgIdx].blocks[blockIdx].toolStartTime = nil
+                    ToolExecutionTrace.record(.queued, toolID: messages[msgIdx].blocks[blockIdx].id)
                     messages[msgIdx].blocks[blockIdx].streamingFileContent = nil
                     switch name {
                     case "file_write":
@@ -979,25 +985,12 @@ extension AIChatViewModel {
                         messages[msgIdx].blocks[blockIdx].toolSummary = desc
                     }
                     if let sid = self.sessionId {
-                        let blk = messages[msgIdx].blocks[blockIdx]
-                        let snippet = blk.toolSummary ?? blk.toolDescription
-                        SessionActivityTracker.shared.updateToolInfo(sessionId: sid, toolName: name, toolStatus: snippet)
+                        SessionActivityTracker.shared.updateToolInfo(sessionId: sid, toolName: name, toolStatus: AppLocalized("Waiting to dispatch"))
                         logger.info("[ToolLifecycle] RENDERED_STATUSBAR toolId=\(id.prefix(20)) tool=\(name) sid=\(sid.prefix(8)) appState=\(UIApplication.shared.applicationState == .active ? "fg" : "bg") suspended=\(self.streamingUIUpdatesSuspended) isProcessing=\(self.isProcessing)")
                     }
-                    let speakDesc: String
-                    do {
-                        let blk = messages[msgIdx].blocks[blockIdx]
-                        speakDesc = blk.toolSummary ?? blk.toolDescription
-                        #if DEBUG
-                        logger.debug("[TOOL:RUNNING] \(name) id:\(id.prefix(8)) displayText=\"\(speakDesc)\" content=\"\(blk.content.prefix(120))\"")
-                        #endif
-                    }
                     if !remainingTextForTool.isEmpty { self.speakQueued(remainingTextForTool) }
-                    // Read a spoken announcement for the tool — e.g. "正在执行脚本:…"
-                    // — instead of the terse on-screen preview, so listeners get a
-                    // natural cue about what's running. Queued (ordered) so it
-                    // follows any preceding text and precedes the next text.
-                    self.speakQueued(Self.makeToolSpeech(name: name, args: args, title: messages[msgIdx].blocks[blockIdx].toolSummary))
+                    // The execution announcement is emitted at handler dispatch,
+                    // not while arguments merely wait for this stream to end.
                     scrollToBottomSignal.send()
 
                     // Flush the fresh snapshot + its freshly-parsed markdown

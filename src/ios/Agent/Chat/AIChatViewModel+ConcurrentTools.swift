@@ -144,6 +144,9 @@ extension AIChatViewModel {
         batchBudget: BatchImageBudget
     ) async -> ToolExecOutcome {
         let blockIdx = tu.blockIdx
+        // Includes pre-cancel/preflight returns. Terminal means the handler
+        // returned; a background delegate job may deliberately remain active.
+        defer { ToolExecutionTrace.record(.terminal) }
 
         // [T-perf-cpu-probe] Every tool call in the app funnels through this
         // function, so one pair of samples here covers them all — no per-tool
@@ -429,6 +432,23 @@ extension AIChatViewModel {
             }
             return "{}"
         }()
+
+        // Only now has the handler been dispatched. This excludes remaining
+        // SSE input, batch capacity/order waits, and rejected preflight calls.
+        // Shell permission/delay/spawn remain later stages, not PID evidence.
+        if messages.indices.contains(msgIdx), messages[msgIdx].blocks.indices.contains(blockIdx) {
+            let block = messages[msgIdx].blocks[blockIdx]
+            block.toolDispatchPending = false
+            block.toolStartTime = Date()
+            if let sid = sessionId {
+                SessionActivityTracker.shared.updateToolInfo(
+                    sessionId: sid, toolName: tu.name,
+                    toolStatus: block.toolSummary ?? block.toolDescription
+                )
+            }
+        }
+        ToolExecutionTrace.record(.dispatched)
+        self.speakQueued(Self.makeToolSpeech(name: tu.name, args: toolArgs, title: toolArgs["tool_title"] as? String))
 
         do {
         switch tu.name {

@@ -55377,6 +55377,29 @@
         }
       }
     },
+    "Waiting to dispatch" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Waiting to dispatch"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "等待派发"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "等待派發"
+          }
+        }
+      }
+    },
     "Waiting — iCloud rate limit until %@" : {
       "extractionState" : "manual",
       "localizations" : {

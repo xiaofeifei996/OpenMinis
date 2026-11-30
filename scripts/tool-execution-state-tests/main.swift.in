@@ -1,0 +1,223 @@
+// Generated in a temporary directory by test_tool_execution_state.py.
+// Production execute(), inflight types, PID snapshot, trace, and pending predicate
+// are inserted verbatim. ONLY kernel/router/mount/runCommand are harmless stubs.
+// This is not a production app build or a real iSH spawn/timeout test.
+import Foundation
+
+final class TestLogger {
+    private let lock = NSLock()
+    private var entries: [String] = []
+    func info(_ message: String) {
+        lock.lock(); defer { lock.unlock() }
+        entries.append(message)
+    }
+    var lines: [String] {
+        lock.lock(); defer { lock.unlock() }
+        return entries
+    }
+}
+private let logger = TestLogger()
+
+/* PRODUCTION_TRACE */
+/* PRODUCTION_RESULT */
+/* PRODUCTION_ERROR */
+/* PRODUCTION_STATUS */
+
+struct PhaseBlock {
+    var toolStatus: ToolBlockStatus?
+    var toolDispatchPending: Bool
+    /* PRODUCTION_PENDING_PREDICATE */
+}
+
+struct ISHKernel {
+    static let shared = ISHKernel()
+    let isBooted = true
+}
+struct MinisFsRouter {
+    static let shared = MinisFsRouter()
+    func context(for session: String) -> UInt64 { 1 }
+}
+actor Gate {
+    private var opened = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    func wait() async {
+        if opened { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+    func open() {
+        opened = true
+        let pending = waiters
+        waiters.removeAll()
+        for waiter in pending { waiter.resume() }
+    }
+}
+enum Injected: Error { case failure }
+
+actor CoordinatorUnderTest {
+    /* PRODUCTION_INFLIGHT */
+    /* PRODUCTION_SNAPSHOT */
+    /* PRODUCTION_EXECUTE */
+
+    enum Mode { case success, failure, cancelled, suspended }
+    private var mode: Mode = .success
+    private var gate: Gate?
+    private var mountedSessionId: String?
+    private var runCalls = 0
+    private var mounts = 0
+    func configure(_ mode: Mode, gate: Gate? = nil) {
+        self.mode = mode
+        self.gate = gate
+    }
+    func ensureStaticMountsInitialized(for session: String) { mounts += 1 }
+    struct Facts {
+        let entries: Int
+        let sessionKeys: Int
+        let snapshotPIDs: Int
+        let runs: Int
+        let mounts: Int
+    }
+    func facts() -> Facts {
+        Self.inflightPidLock.lock()
+        let pids = Self.inflightPidStorage.values.reduce(0) { $0 + $1.count }
+        Self.inflightPidLock.unlock()
+        return Facts(entries: perSessionInflight.values.reduce(0) { $0 + $1.count },
+                     sessionKeys: perSessionInflight.count, snapshotPIDs: pids,
+                     runs: runCalls, mounts: mounts)
+    }
+    private func runCommand(sessionId: String, myId: UUID, ownerId: String?,
+                            fsContext: UInt64, command: String, timeout: TimeInterval?,
+                            lineCallback: @escaping (String) -> Void,
+                            pidCallback: @escaping (Int32) -> Void) async throws -> ISHCommandResult {
+        runCalls += 1
+        // Stand in for PID observation only; never execute the command string.
+        if let idx = perSessionInflight[sessionId]?.firstIndex(where: { $0.id == myId }) {
+            perSessionInflight[sessionId]?[idx].pid = 42
+            syncInflightPidSnapshot()
+        }
+        switch mode {
+        case .failure: throw Injected.failure
+        case .cancelled: throw CancellationError()
+        case .suspended:
+            await gate?.wait()
+            try Task.checkCancellation()
+        case .success: break
+        }
+        return ISHCommandResult(output: "ok", exitCode: 0)
+    }
+}
+
+@main struct RuntimeChecks {
+    static func check(_ ok: Bool, _ label: String) {
+        precondition(ok, label)
+        print("PASS runtime: \(label)")
+    }
+    static func invoke(_ coordinator: CoordinatorUnderTest, session: String = "s") async throws -> ISHCommandResult {
+        try await coordinator.execute(sessionId: session, command: "PRIVATE-SENTINEL-NEVER-LOG",
+                                      timeout: nil, lineCallback: { _ in }, pidCallback: { _ in })
+    }
+    static func expectCancelled(_ task: Task<ISHCommandResult, Error>) async {
+        do {
+            _ = try await task.value
+            preconditionFailure("expected cancellation")
+        } catch is CancellationError {
+            check(true, "CancellationError propagates")
+        } catch {
+            preconditionFailure("unexpected error: \(error)")
+        }
+    }
+    static func waitForRuns(_ expected: Int, on coordinator: CoordinatorUnderTest) async {
+        for _ in 0..<10_000 {
+            if await coordinator.facts().runs >= expected { return }
+            await Task.yield()
+        }
+        preconditionFailure("stub did not enter runCommand")
+    }
+    static func checkEmpty(_ coordinator: CoordinatorUnderTest, _ label: String) async {
+        let facts = await coordinator.facts()
+        check(facts.entries == 0 && facts.sessionKeys == 0 && facts.snapshotPIDs == 0, label)
+    }
+    static func main() async throws {
+        let cancelled = CoordinatorUnderTest()
+        let start = Gate()
+        let preCancelled = Task { await start.wait(); return try await invoke(cancelled) }
+        preCancelled.cancel()
+        await start.open()
+        await expectCancelled(preCancelled)
+        let first = await cancelled.facts()
+        check(first.runs == 0 && first.mounts == 0, "pre-cancel never mounts or runs")
+        await checkEmpty(cancelled, "pre-cancel removes PID-zero entry and empty session key")
+
+        let normal = CoordinatorUnderTest()
+        let toolID = UUID()
+        let result = try await ToolExecutionTrace.$toolID.withValue(toolID) { try await invoke(normal) }
+        check(result.output == "ok" && result.exitCode == 0, "normal result unchanged")
+        await checkEmpty(normal, "normal return clears actual PID snapshot")
+        check(logger.lines.filter { $0.contains("toolID=\(toolID.uuidString)") && $0.contains("phase=terminal") }.count == 1,
+              "one correlated coordinator terminal event")
+
+        let failure = CoordinatorUnderTest()
+        await failure.configure(.failure)
+        do { _ = try await invoke(failure); preconditionFailure("expected failure") }
+        catch Injected.failure { check(true, "ordinary error propagates") }
+        await checkEmpty(failure, "ordinary error cleans registration and snapshot")
+
+        let innerCancellation = CoordinatorUnderTest()
+        await innerCancellation.configure(.cancelled)
+        await expectCancelled(Task { try await invoke(innerCancellation) })
+        await checkEmpty(innerCancellation, "cancellation after registration cleans snapshot")
+
+        let concurrent = CoordinatorUnderTest()
+        let release = Gate()
+        await concurrent.configure(.suspended, gate: release)
+        let survivor = Task { try await invoke(concurrent) }
+        await waitForRuns(1, on: concurrent)
+        let secondStart = Gate()
+        let sibling = Task { await secondStart.wait(); return try await invoke(concurrent) }
+        sibling.cancel()
+        await secondStart.open()
+        await expectCancelled(sibling)
+        let stillRunning = await concurrent.facts()
+        check(stillRunning.entries == 1 && stillRunning.snapshotPIDs == 1 && stillRunning.runs == 1,
+              "pre-cancel removes only itself; same-session sibling survives")
+        await concurrent.configure(.success)
+        _ = try await invoke(concurrent, session: "other-session")
+        let afterOther = await concurrent.facts()
+        check(afterOther.entries == 1 && afterOther.snapshotPIDs == 1,
+              "other-session completion preserves live sibling")
+        await release.open()
+        _ = try await survivor.value
+        await checkEmpty(concurrent, "all concurrent completions leave no registration")
+
+        let midRun = CoordinatorUnderTest()
+        let midGate = Gate()
+        await midRun.configure(.suspended, gate: midGate)
+        let active = Task { try await invoke(midRun) }
+        await waitForRuns(1, on: midRun)
+        active.cancel()
+        await midGate.open()
+        await expectCancelled(active)
+        await checkEmpty(midRun, "task cancellation while suspended cleans own entry")
+
+        let statuses: [ToolBlockStatus?] = [nil, .streaming(bytes: 12), .running, .success,
+                                          .failed(message: "blocked"), .cancelled]
+        for status in statuses {
+            for pending in [false, true] {
+                let block = PhaseBlock(toolStatus: status, toolDispatchPending: pending)
+                check(block.isAwaitingToolDispatch == (pending && status == .running),
+                      "pending predicate \(String(describing: status)) flag=\(pending)")
+            }
+        }
+        var queued = PhaseBlock(toolStatus: .running, toolDispatchPending: true)
+        check(queued.isAwaitingToolDispatch, "ready arguments stay queued during SSE/capacity/order wait")
+        queued.toolDispatchPending = false
+        check(!queued.isAwaitingToolDispatch && queued.toolStatus == .running,
+              "dispatch clears phase without changing active/Stop compatibility state")
+        queued.toolDispatchPending = true
+        queued.toolStatus = .cancelled
+        check(!queued.isAwaitingToolDispatch, "terminal status hides stale pending flag")
+
+        check(logger.lines.allSatisfy { !$0.contains("PRIVATE-SENTINEL-NEVER-LOG") },
+              "production trace never emits command sentinel")
+        print("All isolated Swift lifecycle checks passed (no real kernel/spawn).")
+    }
+}

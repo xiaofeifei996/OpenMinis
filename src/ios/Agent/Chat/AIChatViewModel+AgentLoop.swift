@@ -2084,7 +2084,11 @@ extension AIChatViewModel {
                         }
                         logger.info("[BatchOrder] \(tu.name) [\(idx)] waited \(String(format: "%.2f", Date().timeIntervalSince(waitStart)))s for writer(s) \(earlierWriters) in the same batch")
                     }
-                    logger.info("[ToolLifecycle] DISPATCHED toolId=\(tu.id.prefix(20)) tool=\(tu.name) sid=\(self.sessionId?.prefix(8) ?? "nil") appState=\(UIApplication.shared.applicationState == .active ? "fg" : "bg") suspended=\(self.streamingUIUpdatesSuspended) isProcessing=\(self.isProcessing)")
+                    // Correlate phases using the local block UUID, not any
+                    // model-supplied identifier or arguments. A scheduled child
+                    // is not dispatched until its handler passes preflight.
+                    let toolTraceID = (messages.indices.contains(msgIdx) && messages[msgIdx].blocks.indices.contains(tu.blockIdx))
+                        ? messages[msgIdx].blocks[tu.blockIdx].id : UUID()
                     group.addTask { [weak self] in
                         guard let self else {
                             // Self torn down mid-batch: synthesize a cancelled outcome
@@ -2095,9 +2099,11 @@ extension AIChatViewModel {
                                 snapshotEntry: nil, snapshotItem: nil, cancelled: true
                             ))
                         }
-                        let outcome = await self.executeSingleToolUse(
-                            tu: tu, msgIdx: msgIdx, tools: toolsSnapshot, batchBudget: imageBudgetActor
-                        )
+                        let outcome = await ToolExecutionTrace.$toolID.withValue(toolTraceID) {
+                            await self.executeSingleToolUse(
+                                tu: tu, msgIdx: msgIdx, tools: toolsSnapshot, batchBudget: imageBudgetActor
+                            )
+                        }
                         return (idx, outcome)
                     }
                     added += 1

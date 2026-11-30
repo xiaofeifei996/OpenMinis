@@ -2840,6 +2840,7 @@ struct ToolLiveSheet: View {
     }
 
     private var toolTitle: String {
+        if block.isAwaitingToolDispatch { return AppLocalized("Waiting to dispatch") }
         switch block.kind {
         case .shellTool: return "Minis is using Shell"
         case .fileReadTool: return "Minis is reading File"

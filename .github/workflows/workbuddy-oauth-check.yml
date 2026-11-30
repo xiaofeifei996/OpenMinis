@@ -113,6 +113,7 @@ jobs:
         run: |
           python3 scripts/test_model_wait.py
           python3 scripts/test_wait_presentation.py
+          python3 scripts/test_tool_execution_state.py --require-swift
           swift src/ios/MinisTests/Standalone/StreamStallWatchdogTests.swift
 
       - name: Test Quick Test agent-path fallback

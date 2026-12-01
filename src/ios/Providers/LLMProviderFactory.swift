@@ -53,6 +53,10 @@ enum LLMProviderFactory {
         // installs a per-request hook rather than a snapshot header — see
         // `OpenCodeChannel.attach`.
         func finish(_ p: OpenAIProvider) -> OpenAIProvider {
+            let reserved = Set(["authorization", "api-key", "x-api-key", "content-type"])
+            for (key, value) in instance.customHeaders where !reserved.contains(key.lowercased()) {
+                p.extraHeaders[key] = value
+            }
             if instance.isOpenCodeChannel {
                 OpenCodeChannel.attach(to: p, resolveSessionId: resolveSessionId)
             }

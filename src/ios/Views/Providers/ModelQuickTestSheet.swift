@@ -177,14 +177,21 @@ final class TestSession: ObservableObject {
                 do {
                     let state = try await Self.performTest(kind, entry: entry)
                     run.elapsed = Date().timeIntervalSince(start)
+                    // [T-probe-empty-reply] An EMPTY reply is not a success. It
+                    // used to take the "successful, just unmeasured" branch and
+                    // paint a green seal with no latency number — a badge that
+                    // said "fine" while the model had actually produced nothing.
+                    // The usual cause is a reasoning model spending the probe's
+                    // whole budget on hidden thinking (see
+                    // `LLMProviderFactory.makeProbeProvider`), so reporting it as
+                    // a failure with a clear reason is the honest signal.
                     if case .text(let text) = state,
-                       !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        // Any successful Quick Test duration is immediately
-                        // reflected by the model list badge and durable cache.
+                       text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        throw QuickTestError.emptyReply
+                    }
+                    if case .text(let text) = state {
                         ChatOptimizer.shared.recordSuccessfulTextQuickTest(
                             entry: entry, elapsed: run.elapsed)
-                    } else if case .text = state {
-                        ChatOptimizer.shared.recordSuccessfulTextQuickTest(entry: entry)
                     }
                     run.state = state
                     qtLog.info("[QuickTest] OK model=\(entry.model.id) kind=\(kind.rawValue) in \(String(format: "%.1f", run.elapsed))s")
@@ -231,7 +238,7 @@ final class TestSession: ObservableObject {
     static func quickTestSessionId() -> String { UUID().uuidString }
 
     static func quickTestProvider(for entry: ModelEntry) async throws -> any LLMProvider {
-        try await LLMProviderFactory.makeProvider(for: entry, sessionId: quickTestSessionId())
+        try await LLMProviderFactory.makeProbeProvider(for: entry, sessionId: quickTestSessionId())
     }
 
     private static func performTest(_ kind: ModelQuickTestSheet.Kind, entry: ModelEntry) async throws -> TestRun.State {
@@ -438,10 +445,16 @@ final class TestSession: ObservableObject {
     enum QuickTestError: LocalizedError {
         case unsupported(String)
         case noOutput(String)
+        /// [T-probe-empty-reply] The request completed but the model produced no
+        /// text. Usually a reasoning model that spent the probe budget on hidden
+        /// thinking, so say that instead of showing a green tick.
+        case emptyReply
         var errorDescription: String? {
             switch self {
             case .unsupported(let s): return s
             case .noOutput(let s): return s
+            case .emptyReply:
+                return AppLocalized("The model returned an empty reply — it may have spent the whole test budget on hidden reasoning. Quick Test turns thinking off; if this persists, try chatting with the model instead.")
             }
         }
     }

@@ -6,6 +6,7 @@ on:
       - feature/workbuddy-cn-oauth-port
       - fix/raccoon-429-diagnostics-20261201
       - fix/raccoon-200109-risk-control-20261201
+      - fix/probe-empty-reply-20261201
   pull_request:
     branches:
       - main
@@ -63,6 +64,22 @@ jobs:
             src/ios/Providers/LLMProviderFactory.swift \
             src/ios/Providers/OpenAI/OpenAIProvider.swift \
             src/ios/Agent/Chat/ChatOptimizer.swift
+          do
+            swiftc -frontend -parse "$file"
+          done
+
+      - name: Test probe empty-reply fix with actual Swift
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/probe-empty-reply
+          python3 scripts/test_probe_empty_reply.py --require-swift 2>&1 | tee build/probe-empty-reply/tests.log
+          for file in \
+            src/ios/Providers/OpenAI/OpenAIProvider.swift \
+            src/ios/Providers/LLMProviderFactory.swift \
+            src/ios/Agent/Chat/ChatOptimizer.swift \
+            src/ios/Views/Providers/ModelQuickTestSheet.swift \
+            src/ios/Views/Providers/UnifiedModelPicker.swift
           do
             swiftc -frontend -parse "$file"
           done

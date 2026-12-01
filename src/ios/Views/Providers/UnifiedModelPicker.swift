@@ -1695,6 +1695,13 @@ struct UnifiedModelPicker: View {
                 || error.contains("429") || error.contains("too many requests")
         }
 
+        /// [T-probe-empty-reply] A completed-but-empty probe. Shown as its own
+        /// orange badge rather than the red ✗, because the model is reachable —
+        /// only the probe's answer was empty.
+        private var isEmptyReply: Bool {
+            (state.result.error ?? "").contains(ChatOptimizer.emptyReplyStatus)
+        }
+
         private var rateLimitedBadge: some View {
             HStack(spacing: 2) {
                 Image(systemName: "exclamationmark.triangle.fill")
@@ -1716,6 +1723,17 @@ struct UnifiedModelPicker: View {
             return Group {
                 if isRateLimited {
                     rateLimitedBadge
+                } else if isEmptyReply, text == nil {
+                    HStack(spacing: 2) {
+                        Image(systemName: "text.bubble")
+                        Text("empty", tableName: "SpeedTest")
+                    }
+                    .font(.system(size: 9, weight: .medium))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                    .foregroundStyle(.orange)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text("The model answered with no text", tableName: "SpeedTest"))
                 } else if let text {
                     Text(text)
                         .font(.system(size: 9, weight: .medium))

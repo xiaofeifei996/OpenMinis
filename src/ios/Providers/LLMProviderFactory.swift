@@ -29,6 +29,22 @@ enum LLMProviderFactory {
         try await makeProvider(for: entry, resolveSessionId: { sessionId })
     }
 
+    /// [T-probe-thinking-off] Provider for a PROBE (speed test / Quick Test).
+    ///
+    /// Identical to `makeProvider` plus one flag: the request body must declare
+    /// "thinking off". Without it a reasoning-capable model spends the probe's
+    /// tiny `max_tokens` on hidden reasoning and returns empty `content`, so a
+    /// perfectly working model shows no latency number or an empty reply.
+    /// Deliberately a separate entry point — a real chat turn must keep the
+    /// user's own thinking setting, and that one goes through the agent path.
+    static func makeProbeProvider(for entry: ModelEntry, sessionId: String?) async throws -> any LLMProvider {
+        let provider = try await makeProvider(for: entry, sessionId: sessionId)
+        if let openAI = provider as? OpenAIProvider {
+            openAI.probeThinkingOffRequested = true
+        }
+        return provider
+    }
+
     /// Create an LLMProvider whose OpenCode session id is resolved **per
     /// request** rather than captured now.
     ///

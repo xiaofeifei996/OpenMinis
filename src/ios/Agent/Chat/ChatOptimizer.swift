@@ -623,7 +623,8 @@ final class ChatOptimizer {
         do {
             try Task.checkCancellation()
             ModelLatencyDiagnostics.shared.record("factory-begin", id: entry.id)
-            let provider = try await LLMProviderFactory.makeProvider(for: entry, sessionId: effectiveSessionId)
+            let provider = try await LLMProviderFactory.makeProbeProvider(
+                for: entry, sessionId: effectiveSessionId)
             ModelLatencyDiagnostics.shared.record("factory-end", id: entry.id)
             try Task.checkCancellation()
             // Use the streaming path so we can capture time-to-first-token.
@@ -705,6 +706,17 @@ final class ChatOptimizer {
             for try await event in stream {
                 if case .textDelta(let t) = event, !t.isEmpty {
                     ModelLatencyDiagnostics.shared.record("first-token", id: entry.id, source: "agent")
+                    return LatencyProbe(seconds: Date().timeIntervalSince(start), error: nil)
+                }
+                // [T-probe-thinking-off] A model that ALWAYS reasons (its catalog
+                // publishes ["low","high","max"], so there is no off tier to
+                // request) can still burn this probe's 256-token budget on
+                // hidden thinking. Reasoning is proof the request reached the
+                // model and it is producing tokens, which is exactly what a
+                // latency probe measures — so count it instead of reporting a
+                // working model as broken.
+                if case .thinkingDelta(let t) = event, !t.isEmpty {
+                    ModelLatencyDiagnostics.shared.record("first-reasoning", id: entry.id, source: "agent")
                     return LatencyProbe(seconds: Date().timeIntervalSince(start), error: nil)
                 }
             }
@@ -1033,7 +1045,14 @@ final class ChatOptimizer {
                     // `unavailable`.
                     if validationAtStart[id] == textValidationRevisions[id, default: 0] {
                         latencyState.cache.entries.removeValue(forKey: id)
-                        latencyState.cache.errors[id] = probe.error
+                        // [T-probe-empty-reply] Give the empty reply its own
+                        // status token instead of the opaque "no text returned".
+                        // It is the one failure the user can act on (turn
+                        // thinking off / lower the effort), and it used to be
+                        // indistinguishable from a network blip.
+                        latencyState.cache.errors[id] = probe.error == "no text returned"
+                            ? Self.emptyReplyStatus
+                            : probe.error
                         if probe.isTimeout { latencyState.cache.unavailable.removeAll { $0 == id } }
                     }
                     complete(providerId)
@@ -1076,6 +1095,12 @@ final class ChatOptimizer {
     /// for the named entry, so the picker never has to re-read the cache.
     static let latencySecondsKey = "seconds"
     static let latencyErrorKey = "error"
+
+    /// [T-probe-empty-reply] Status token for a probe that completed with no
+    /// text. Distinct from `no text returned` so the UI can explain it: the
+    /// actionable cause is hidden reasoning eating the probe budget, not a
+    /// transport failure.
+    static let emptyReplyStatus = "empty reply"
 
     /// Whether a probe failure means "the account is being throttled" rather
     /// than "this model is broken".

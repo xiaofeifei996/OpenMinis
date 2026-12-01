@@ -155,6 +155,10 @@ final class OpenAIProvider: LLMProvider {
     var appendV1Suffix: Bool
     /// Extra HTTP headers to include in every request (e.g. OpenRouter attribution).
     var extraHeaders: [String: String] = [:]
+    /// [T-probe-thinking-off] Set by a probe (speed test / Quick Test) so the
+    /// chat-completions body declares "thinking off". A real chat turn never
+    /// sets it — it carries the user's own setting through the agent path.
+    var probeThinkingOffRequested = false
 
     /// [T-copilot-per-request-headers] Headers that depend on the REQUEST, not
     /// the provider — given the outgoing body so they can be derived from it.
@@ -1315,6 +1319,47 @@ final class OpenAIProvider: LLMProvider {
         }
     }
 
+    /// [T-probe-thinking-off] Header value the probe path sets to ask the
+    /// request builder to declare "thinking off" explicitly.
+    ///
+    /// Why a flag instead of always injecting: `buildChatCompletionsRequest`
+    /// serves every chat turn, and a chat turn already carries the user's real
+    /// thinking setting through the agent path. Only the lightweight probes
+    /// (`ChatOptimizer.measureLatency`, Quick Test) build a body with NO
+    /// thinking declaration at all — so a reasoning-capable model falls back to
+    /// its own default effort, spends the probe's tiny `max_tokens` on
+    /// hidden reasoning, and returns an empty `content`. That is a probe defect,
+    /// not a model defect, and it is why models that chat perfectly showed no
+    /// latency number (or an empty reply) while their siblings measured fine.
+    ///
+    /// Named after the behaviour, not the caller: any future probe uses it.
+    static let probeThinkingOffHeader = "X-Minis-Probe-Thinking-Off"
+
+    /// Effort string to declare when a probe asks for "thinking off", or nil to
+    /// leave the body untouched.
+    ///
+    /// Deliberately permissive rather than the strict vendor allowlist in
+    /// `OpenAIAgentProvider.explicitOffEffort`: that allowlist exists to avoid
+    /// sending off tiers to endpoints whose semantics are unknown during a real
+    /// conversation, where an error is better than silent wrongness. A probe has
+    /// the opposite trade-off — omitting the field is precisely what breaks it,
+    /// and the probe already tolerates a 4xx by falling back to the agent path,
+    /// which applies the strict allowlist anyway. So: declare the weakest tier
+    /// the model actually publishes, else "none".
+    func probeOffEffort() -> String? {
+        let declared = model.reasoningEffortValues ?? []
+        if declared.contains("none") { return "none" }
+        if declared.contains("minimal") { return "minimal" }
+        // Nothing at or near "off" is published (e.g. ["low","high","max"]), so
+        // the model always reasons and no off tier exists to declare. Do NOT
+        // clamp UP to "low": that invents a budget the user did not ask for and
+        // is still not "off". Leave the body as it was — the probe then reports
+        // the empty reply honestly instead of guessing at an undocumented tier.
+        // A model that always reasons is covered by the agent-path probe, which
+        // counts its reasoning as proof of life.
+        return declared.isEmpty ? "none" : nil
+    }
+
     private func buildChatCompletionsRequest(
         systemPrompt: String?,
         messages: [[String: Any]],
@@ -1389,6 +1434,18 @@ final class OpenAIProvider: LLMProvider {
         // [T-model-custom-params] Before the chatExtraBody merge, so a
         // `model_use` passthrough still overrides a stored per-model value.
         applyModelOverrides(to: &body)
+        // [T-probe-thinking-off] A probe (speed test / Quick Test) declares
+        // thinking OFF explicitly instead of leaving the field out. Omitting it
+        // lets a reasoning-capable model spend the probe's entire tiny
+        // `max_tokens` on hidden reasoning and return empty `content` — which
+        // is exactly the "empty reply / no latency number" symptom on models
+        // that chat perfectly. Never applied to a real chat turn (those carry
+        // the user's own setting through the agent path).
+        if probeThinkingOffRequested, body["reasoning_effort"] == nil {
+            if let off = probeOffEffort() {
+                body["reasoning_effort"] = off
+            }
+        }
         if !chatExtraBody.isEmpty {
             for (k, v) in chatExtraBody { body[k] = v }
             body["model"] = model.id

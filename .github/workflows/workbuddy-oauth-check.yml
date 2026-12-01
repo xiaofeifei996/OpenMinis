@@ -255,7 +255,7 @@ jobs:
           /usr/libexec/PlistBuddy -c "Add :SpeedTestBuildCommit string $GITHUB_SHA" "$APP_PATH/Info.plist"
           /usr/libexec/PlistBuddy -c "Add :BuildCommit string $GITHUB_SHA" "$APP_PATH/Info.plist"
           /usr/libexec/PlistBuddy -c "Add :DiagnosticBaseCommit string 53b769786595bb15dde08656abd8606fa9da0364" "$APP_PATH/Info.plist"
-          /usr/bin/lipo -verify_arch arm64 "$APP_PATH/Minis"
+          /usr/bin/lipo "$APP_PATH/Minis" -verify_arch arm64
           mkdir -p "$GITHUB_WORKSPACE/build"
           # Xcode 26 rejects ad-hoc signing during the build phase. Build unsigned,
           # then ad-hoc sign the finished bundles with the App Group entitlement.

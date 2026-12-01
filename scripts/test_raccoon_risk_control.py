@@ -157,7 +157,7 @@ class RiskControlTests(unittest.TestCase):
             self.skipTest('swiftc not installed; no Swift compile/runtime claim')
         code = (
             'import Foundation\nimport CryptoKit\n'
-            + GATE.replace('@unchecked Sendable', '')
+            + GATE.replace(': @unchecked Sendable', '')
             + '\n' + IDENT + '\n'
             + 'let g = RaccoonAccountGate.shared\n'
             + 'precondition(g.remaining(instanceId: "a") == nil)\n'

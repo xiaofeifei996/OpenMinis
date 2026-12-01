@@ -165,7 +165,7 @@ class DiagnosticsTests(unittest.TestCase):
             self.skipTest('swiftc not installed; no Swift compile/runtime claim')
         cases = ',\n'.join('(' + json.dumps(b, ensure_ascii=False) + ', ' + ('nil' if c is None else str(c)) + ')' for b, c in FIXTURES)
         gate = (SOURCE / 'Providers/Raccoon/RaccoonAccountGate.swift').read_text()
-        gate = gate.replace('@unchecked Sendable', '')
+        gate = gate.replace(': @unchecked Sendable', '')
         code = (ERROR + '\nimport CoreFoundation\n'
                 'final class Probe {\nvar isRaccoonProvider = false\n'
                 'var raccoonInstanceId: String?\n'

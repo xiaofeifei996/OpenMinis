@@ -89,6 +89,15 @@ final class RaccoonOAuthManager {
         let credentials = try await RaccoonOAuthFlow.signIn()
         persist(credentials, instanceId: instanceId)
         logger.info("signed in instanceId=\(instanceId.prefix(8)) user=\(credentials.userID?.prefix(24) ?? "?")")
+        // [T-raccoon-risk-control] Bind this session to the derived device id
+        // ONCE, right after sign-in. An unbound session is the state that earns
+        // `200108` / `200109` on the first chat request, and it has to be fixed
+        // here: by chat time the only safe action is to give up.
+        await RaccoonDeviceBinding.bindIfNeeded(
+            token: credentials.accessToken,
+            origin: RaccoonOAuthFlow.origin,
+            session: .shared
+        )
         return credentials.accessToken
     }
 

@@ -585,6 +585,10 @@ enum LLMProviderFactory {
             provider.appendV1Suffix = false
         }
         provider.isRaccoonProvider = true
+        // [T-raccoon-risk-control] Account-level restriction gate: a flagged
+        // account must not be retried, because every request sent while it is
+        // flagged is new evidence for the ban and extends it.
+        provider.raccoonInstanceId = iid
         // [T-raccoon-client-headers] The gateway distinguishes the desktop
         // client from a browser session on these headers. `X-Client-Platform`
         // and `X-Raccoon-Language` are what the official Windows client sends;
@@ -592,12 +596,25 @@ enum LLMProviderFactory {
         // workspace account's models are refused without it even when the
         // bearer is valid (the catalog keeps working, which is why this used
         // to look like "all models are down").
+        //
+        // `X-Client-Device-ID` / `X-Client-Version` are what makes the request
+        // belong to the device the session was bound to. Omitting them is what
+        // earns `200108` / `200109`: the gateway sees "a trusted device, plus a
+        // stranger session calling models". The id is derived from the account
+        // id, so it is stable across launches — a random id per launch would
+        // read as a new device every time, which is worse.
         var headers: [String: String] = [
             "User-Agent": RaccoonOAuthFlow.userAgent,
             "Accept": "*/*",
-            "X-Client-Platform": "desktop-windows",
+            "X-Client-Platform": RaccoonDeviceIdentity.platform,
             "X-Raccoon-Language": "zh",
         ]
+        let raccoonUserID = ProviderKeychainHelper.loadOAuthString(
+            instanceId: iid, account: RaccoonKeychain.userID)
+        let deviceID = RaccoonDeviceIdentity.deviceID(userID: raccoonUserID)
+        for (key, value) in RaccoonDeviceIdentity.clientHeaders(deviceID: deviceID) {
+            headers[key] = value
+        }
         if let org = ProviderKeychainHelper.loadOAuthString(
             instanceId: iid, account: RaccoonKeychain.orgCode
         ), !org.isEmpty {

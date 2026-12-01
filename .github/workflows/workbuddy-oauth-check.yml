@@ -5,6 +5,7 @@ on:
     branches:
       - feature/workbuddy-cn-oauth-port
       - fix/raccoon-429-diagnostics-20261201
+      - fix/raccoon-200109-risk-control-20261201
   pull_request:
     branches:
       - main
@@ -45,6 +46,34 @@ jobs:
           for file in src/ios/Providers/LLMError.swift src/ios/Providers/OpenAI/OpenAIProvider.swift src/ios/Providers/LLMProviderFactory.swift src/ios/Agent/Chat/AIChatViewModel+Compaction.swift; do
             swiftc -frontend -parse "$file"
           done
+
+      - name: Test Raccoon account-restriction fix with actual Swift
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/raccoon-risk-control
+          python3 scripts/test_raccoon_risk_control.py --require-swift 2>&1 | tee build/raccoon-risk-control/tests.log
+          for file in \
+            src/ios/Providers/Raccoon/RaccoonAccountGate.swift \
+            src/ios/Providers/Raccoon/RaccoonDeviceIdentity.swift \
+            src/ios/Providers/Raccoon/RaccoonDeviceBinding.swift \
+            src/ios/Providers/Raccoon/RaccoonOAuthManager.swift \
+            src/ios/Providers/Raccoon/RaccoonOAuthFlow.swift \
+            src/ios/Providers/LLMError.swift \
+            src/ios/Providers/LLMProviderFactory.swift \
+            src/ios/Providers/OpenAI/OpenAIProvider.swift \
+            src/ios/Agent/Chat/ChatOptimizer.swift
+          do
+            swiftc -frontend -parse "$file"
+          done
+
+      - name: Upload Raccoon account-restriction evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: raccoon-risk-control-${{ github.sha }}
+          path: build/raccoon-risk-control/
+          if-no-files-found: warn
 
       - name: Upload Raccoon diagnostic test evidence
         if: always()

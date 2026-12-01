@@ -132,6 +132,10 @@ final class OpenAIProvider: LLMProvider {
     /// Explicit provider route, set only by makeRaccoonProvider, never inferred
     /// from a model name, host, or custom base URL.
     var isRaccoonProvider = false
+    /// [T-raccoon-risk-control] Provider instance backing a Raccoon route, so
+    /// the account-level restriction gate can be consulted before a request is
+    /// built. Set only by makeRaccoonProvider.
+    var raccoonInstanceId: String?
     var model: LLMModel
 
     enum AuthMode {
@@ -800,6 +804,11 @@ final class OpenAIProvider: LLMProvider {
                                            maxTokens: maxTokens, temperature: temperature,
                                            retryUnauthorized: false)
         }
+        // [T-raccoon-risk-control] A 2xx proves the restriction lifted early, so
+        // drop the local cooldown rather than keep refusing a healthy account.
+        if (200..<300).contains(statusCode), isRaccoonProvider, let instanceId = raccoonInstanceId {
+            RaccoonAccountGate.shared.clear(instanceId: instanceId)
+        }
         if !(200..<300).contains(statusCode) {
             var body = ""
             for try await line in byteStream.lines { body += line }
@@ -836,6 +845,29 @@ final class OpenAIProvider: LLMProvider {
                             // retry.
                             if let err = event["error"] as? [String: Any],
                                let message = err["message"] as? String {
+                                // [T-raccoon-risk-control] The restriction can
+                                // also arrive as an error frame inside a 200
+                                // stream. Classify it here too, or the ban is
+                                // reported as a generic provider error and the
+                                // account keeps being retried.
+                                if self.isRaccoonProvider,
+                                   let code = Self.raccoonRestrictionCode(
+                                       from: (try? JSONSerialization.data(withJSONObject: event))
+                                           .flatMap { String(data: $0, encoding: .utf8) } ?? message) {
+                                    if let instanceId = self.raccoonInstanceId {
+                                        RaccoonAccountGate.shared.block(
+                                            instanceId: instanceId, code: code, retryAfter: nil)
+                                        throw LLMError.accountRestricted(
+                                            code: code,
+                                            retryAfter: RaccoonAccountGate.shared
+                                                .remaining(instanceId: instanceId))
+                                    }
+                                    throw LLMError.accountRestricted(
+                                        code: code,
+                                        retryAfter: code == 200108
+                                            ? RaccoonAccountGate.suspiciousFloor
+                                            : RaccoonAccountGate.restrictedFloor)
+                                }
                                 throw LLMError.providerError(message: message)
                             }
 
@@ -1192,6 +1224,10 @@ final class OpenAIProvider: LLMProvider {
             try await refresh()
             return try await streamRaw(body: body, isResponsesAPI: isResponsesAPI,
                                        retryUnauthorized: false)
+        }
+        // [T-raccoon-risk-control] A 2xx proves the restriction lifted early.
+        if (200..<300).contains(statusCode), isRaccoonProvider, let instanceId = raccoonInstanceId {
+            RaccoonAccountGate.shared.clear(instanceId: instanceId)
         }
         if !(200..<300).contains(statusCode) {
             var body = ""
@@ -1653,6 +1689,13 @@ final class OpenAIProvider: LLMProvider {
     // MARK: - Token
 
     private func getToken() async throws -> String {
+        // [T-raccoon-risk-control] Refuse locally while the account is flagged.
+        // The request is never built and nothing goes on the wire: the vendor
+        // counts requests made during a ban as new suspicious traffic.
+        if isRaccoonProvider, let instanceId = raccoonInstanceId,
+           let remaining = RaccoonAccountGate.shared.remaining(instanceId: instanceId) {
+            throw LLMError.accountRestricted(code: nil, retryAfter: remaining)
+        }
         switch authMode {
         case .apiKey(let key):
             return key
@@ -2447,6 +2490,14 @@ final class OpenAIProvider: LLMProvider {
     /// Only code / error.code are inspected. No body, message, or headers escape.
     /// Bound JSON input to 16 KiB and output to 1...9 ASCII digits (0...999999999).
     private static func raccoonRateLimitCode(from body: String) -> Int? {
+        guard let code = Self.raccoonBusinessCode(from: body) else { return nil }
+        return code
+    }
+
+    /// Bounded business-code reader shared by the 429 diagnostics and the
+    /// account-restriction classifier. Same contract as before: only `code` /
+    /// `error.code`, ≤ 16 KiB, 1...9 ASCII digits.
+    static func raccoonBusinessCode(from body: String) -> Int? {
         guard body.utf8.count <= 16_384,
               let data = body.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
@@ -2467,10 +2518,49 @@ final class OpenAIProvider: LLMProvider {
         return Int(digits)
     }
 
+    /// [T-raccoon-risk-control] A 429 whose business code is `200108` / `200109`
+    /// is an ACCOUNT-LEVEL restriction, not a throttle: the vendor says it lifts
+    /// on its own after a few hours and cannot be lifted early. Treating it as
+    /// `.rateLimited` retries the flagged account, and every retry is fresh
+    /// evidence for the ban.
+    ///
+    /// The body text is also checked, because the vendor sometimes ships the
+    /// sentence with the code nested differently. Only the two exact phrases are
+    /// matched — a broad "异常调用" match would turn any echoed user content into
+    /// a fake account ban.
+    static func raccoonRestrictionCode(from body: String) -> Int? {
+        if let code = Self.raccoonBusinessCode(from: body),
+           RaccoonAccountGate.riskControlCodes.contains(code) {
+            return code
+        }
+        guard body.utf8.count <= 16_384 else { return nil }
+        if body.contains("非官方客户端") { return 200109 }
+        if body.contains("检测到异常调用") || body.contains("存在异常调用") { return 200108 }
+        return nil
+    }
+
     func mapHTTPError(statusCode: Int, body: String) -> LLMError {
         if statusCode == 401 || statusCode == 403 { return .invalidAPIKey(detail: "HTTP \(statusCode): \(String(body.prefix(200)))") }
         if statusCode == 429 {
             if isRaccoonProvider {
+                // [T-raccoon-risk-control] Classify BEFORE treating this as a
+                // throttle. `200108`/`200109` arrive as 429 with
+                // `"type":"rate_limit_error"`, but they mean the whole account
+                // is flagged — retrying is what extends the ban.
+                if let code = Self.raccoonRestrictionCode(from: body) {
+                    if let instanceId = raccoonInstanceId {
+                        RaccoonAccountGate.shared.block(
+                            instanceId: instanceId, code: code, retryAfter: nil)
+                        return .accountRestricted(
+                            code: code,
+                            retryAfter: RaccoonAccountGate.shared.remaining(instanceId: instanceId))
+                    }
+                    return .accountRestricted(
+                        code: code,
+                        retryAfter: code == 200108
+                            ? RaccoonAccountGate.suspiciousFloor
+                            : RaccoonAccountGate.restrictedFloor)
+                }
                 return .raccoonRateLimited(code: Self.raccoonRateLimitCode(from: body))
             }
             return .rateLimited

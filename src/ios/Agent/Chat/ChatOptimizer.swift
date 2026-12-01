@@ -1089,7 +1089,12 @@ final class ChatOptimizer {
     /// stops the run from burning the whole quota in one burst.
     private static func isThrottle(_ probe: LatencyProbe) -> Bool {
         guard let error = probe.error?.lowercased() else { return false }
-        return error.contains("rate limited")
+        // [T-raccoon-risk-control] An account-level restriction is not a throttle
+        // either — but it must also stop the probe. `measureLatency` retries a
+        // failed plain probe through the agent envelope, and that second request
+        // is exactly the extra "异常调用" that extends the ban.
+        return error.contains("restricted")
+            || error.contains("rate limited")
             || error.contains("rate limit")
             || error.contains("429")
             || error.contains("too many requests")

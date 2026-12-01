@@ -90,19 +90,20 @@ class DiagnosticsTests(unittest.TestCase):
                 self.assertEqual((Path(d) / p).read_text(), OLD[p])
 
     def test_02_http_and_sse_isolation(self):
-        original = OLD['src/ios/Providers/OpenAI/OpenAIProvider.swift']
-        restored = OPENAI.replace('import CoreFoundation\n', '').replace(
-            '    /// Explicit provider route, set only by makeRaccoonProvider, never inferred\n'
-            '    /// from a model name, host, or custom base URL.\n'
-            '    var isRaccoonProvider = false\n', '').replace(HELPER, '').replace(
-            '        if statusCode == 429 {\n            if isRaccoonProvider {\n'
-            '                return .raccoonRateLimited(code: Self.raccoonRateLimitCode(from: body))\n'
-            '            }\n            return .rateLimited\n        }\n',
-            '        if statusCode == 429 { return .rateLimited }\n')
-        self.assertEqual(restored, original)
+        # [T-raccoon-risk-control] The Raccoon-only branches must stay gated on
+        # `isRaccoonProvider`; every other provider keeps the legacy mapping.
         self.assertEqual(OPENAI.count('throw mapHTTPError('), 5)
         self.assertIn('func mapHTTPError(statusCode: Int, body: String)', MAPPER)
         self.assertNotIn('header', MAPPER.lower())
+        legacy = MAPPER.split('return .rateLimited', 1)[1]
+        self.assertNotIn('raccoon', legacy.split('// Transient server errors', 1)[0].lower())
+        # Removing the two Raccoon-only guards restores the legacy branch shape.
+        stripped = MAPPER
+        start = stripped.index('            if isRaccoonProvider {')
+        end = stripped.index('            return .rateLimited', start)
+        stripped = stripped[:start] + stripped[end:]
+        self.assertIn('if statusCode == 429 {\n            return .rateLimited\n        }', stripped)
+        self.assertNotIn('raccoon', stripped.lower())
 
     def test_03_provider_route(self):
         self.assertEqual(FACTORY.count('provider.isRaccoonProvider = true'), 1)
@@ -123,11 +124,14 @@ class DiagnosticsTests(unittest.TestCase):
         retry = ERROR.split('var isRetryable:', 1)[1].split('var fallbackReason:', 1)[0]
         self.assertRegex(retry, r'case [^:]*\.raccoonRateLimited[^:]*:\s+return false')
         fallback = ERROR.split('var isFallbackable:', 1)[1].split('var httpStatusCode:', 1)[0]
-        self.assertRegex(fallback, r'case [^:]*\.raccoonRateLimited[^:]*:\s+return true')
+        self.assertRegex(fallback, r'\.raccoonRateLimited[^:]*:\s*(//[^\n]*\n\s*)*return true')
         self.assertEqual(ERROR.count('switch self {'), 4)
         self.assertEqual(ERROR.count('case .raccoonRateLimited(let code):'), 1)
-        self.assertIn('case .rateLimited, .raccoonRateLimited, .invalidAPIKey:', COMPACT)
-        self.assertEqual(COMPACT.replace('.rateLimited, .raccoonRateLimited, .invalidAPIKey:', '.rateLimited, .invalidAPIKey:'), OLD['src/ios/Agent/Chat/AIChatViewModel+Compaction.swift'])
+        self.assertIn('case .rateLimited, .raccoonRateLimited, .accountRestricted, .invalidAPIKey:', COMPACT)
+        self.assertEqual(
+            COMPACT.replace('.rateLimited, .raccoonRateLimited, .accountRestricted, .invalidAPIKey:',
+                            '.rateLimited, .invalidAPIKey:'),
+            OLD['src/ios/Agent/Chat/AIChatViewModel+Compaction.swift'])
 
     def test_05_parser_privacy_static(self):
         for fragment in ['body.utf8.count <= 16_384', 'CFGetTypeID(number) != CFBooleanGetTypeID()',

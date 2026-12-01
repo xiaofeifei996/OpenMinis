@@ -35,7 +35,7 @@ enum RaccoonDeviceBinding {
 
     /// Read the session's device state. Never throws: a failed probe means
     /// "unknown", and unknown must NOT trigger a bind.
-    static func session(token: String, origin: String, session urlSession: URLSession) async -> Session {
+    static func readSession(token: String, origin: String, urlSession: URLSession) async -> Session {
         var request = URLRequest(url: URL(string: origin + userInfoPath)!)
         request.httpMethod = "GET"
         request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -84,7 +84,7 @@ enum RaccoonDeviceBinding {
         session urlSession: URLSession
     ) async -> String {
         let derived = RaccoonDeviceIdentity.deviceID(userID: RaccoonJWT.userID(token))
-        let current = await session(token: token, origin: origin, session: urlSession)
+        let current = await readSession(token: token, origin: origin, urlSession: urlSession)
         guard current.state == .unbound else { return derived }
 
         var request = URLRequest(url: URL(string: origin + bindPath)!)

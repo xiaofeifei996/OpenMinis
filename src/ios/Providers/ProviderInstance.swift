@@ -36,6 +36,8 @@ struct ProviderInstance: Identifiable, Codable, Hashable {
     /// allow e.g. Claude Code). Applied to chat/models/responses requests of API-key
     /// and manual-token providers; OAuth providers keep their required client UA.
     var customUserAgent: String?
+    /// Custom HTTP headers for compatible API endpoints.
+    var customHeaders: [String: String]
     /// [T-ios-azure-openai] Azure OpenAI mode. When true, OpenAIProvider auths
     /// with the `api-key:` header (not `Authorization: Bearer`) and treats the
     /// custom base URL as an Azure endpoint (the user pastes the full Azure URL
@@ -60,6 +62,7 @@ struct ProviderInstance: Identifiable, Codable, Hashable {
         imageEndpointMode: ImageEndpointMode = .auto,
         imageEndpointResolved: ImageEndpointMode? = nil,
         customUserAgent: String? = nil,
+        customHeaders: [String: String] = [:],
         azureMode: Bool = false,
         unknownProviderTypeRaw: String? = nil
     ) {
@@ -74,6 +77,7 @@ struct ProviderInstance: Identifiable, Codable, Hashable {
         self.imageEndpointMode = imageEndpointMode
         self.imageEndpointResolved = imageEndpointResolved
         self.customUserAgent = customUserAgent
+        self.customHeaders = customHeaders
         self.azureMode = azureMode
         self.unknownProviderTypeRaw = unknownProviderTypeRaw
     }
@@ -82,7 +86,7 @@ struct ProviderInstance: Identifiable, Codable, Hashable {
 
     enum CodingKeys: String, CodingKey {
         case id, label, providerType, credentialType, isEnabled, createdAt, customBaseURL, appendV1Suffix
-        case imageEndpointMode, imageEndpointResolved, customUserAgent, azureMode
+        case imageEndpointMode, imageEndpointResolved, customUserAgent, customHeaders, azureMode
     }
 
     init(from decoder: Decoder) throws {
@@ -105,6 +109,7 @@ struct ProviderInstance: Identifiable, Codable, Hashable {
         imageEndpointResolved = try? c.decodeIfPresent(ImageEndpointMode.self, forKey: .imageEndpointResolved)
         // Additive + optional: old data without this key decodes to nil (default UA).
         customUserAgent = try c.decodeIfPresent(String.self, forKey: .customUserAgent)
+        customHeaders = try c.decodeIfPresent([String: String].self, forKey: .customHeaders) ?? [:]
         // [T-ios-azure-openai] Additive + optional: old data → false (off), so
         // existing OpenAI/Responses instances keep their exact prior behavior.
         azureMode = (try? c.decodeIfPresent(Bool.self, forKey: .azureMode)) ?? false
@@ -125,6 +130,7 @@ struct ProviderInstance: Identifiable, Codable, Hashable {
         try c.encode(imageEndpointMode, forKey: .imageEndpointMode)
         try c.encodeIfPresent(imageEndpointResolved, forKey: .imageEndpointResolved)
         try c.encodeIfPresent(customUserAgent, forKey: .customUserAgent)
+        if !customHeaders.isEmpty { try c.encode(customHeaders, forKey: .customHeaders) }
         // [T-ios-azure-openai] Only encode when on, so off-instances serialize
         // byte-identically to before this field existed (no diff/churn, no LWW noise).
         if azureMode { try c.encode(azureMode, forKey: .azureMode) }

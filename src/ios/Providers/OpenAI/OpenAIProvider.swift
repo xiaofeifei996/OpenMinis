@@ -1319,8 +1319,8 @@ final class OpenAIProvider: LLMProvider {
         }
     }
 
-    /// [T-probe-thinking-off] Header value the probe path sets to ask the
-    /// request builder to declare "thinking off" explicitly.
+    /// [T-probe-thinking-off] The effort tier a probe declares when it asks
+    /// for "thinking off", or nil to leave the body untouched.
     ///
     /// Why a flag instead of always injecting: `buildChatCompletionsRequest`
     /// serves every chat turn, and a chat turn already carries the user's real
@@ -1331,10 +1331,6 @@ final class OpenAIProvider: LLMProvider {
     /// hidden reasoning, and returns an empty `content`. That is a probe defect,
     /// not a model defect, and it is why models that chat perfectly showed no
     /// latency number (or an empty reply) while their siblings measured fine.
-    ///
-    /// Named after the behaviour, not the caller: any future probe uses it.
-    /// Effort string to declare when a probe asks for "thinking off", or nil to
-    /// leave the body untouched.
     ///
     /// Deliberately permissive rather than the strict vendor allowlist in
     /// `OpenAIAgentProvider.explicitOffEffort`: that allowlist exists to avoid

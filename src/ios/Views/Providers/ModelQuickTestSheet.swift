@@ -253,7 +253,19 @@ final class TestSession: ObservableObject {
         case .text:
             let responseText: String
             do {
-                responseText = try await performTextProbe(entry: entry)
+                let plain = try await performTextProbe(entry: entry)
+                // [T-probe-empty-reply] An EMPTY plain probe is not an exception,
+                // so the catch-only fallback never ran for the models this fix
+                // targets — reasoning-capable ones whose hidden thinking eats the
+                // small probe budget. Give the agent-shaped request one shot
+                // before declaring the reply empty, so Quick Test agrees with the
+                // speed test instead of failing the same model it marks as alive.
+                if plain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    qtLog.info("[QuickTest] plain probe returned no text for \(entry.model.id); retrying via agent path")
+                    responseText = try await performAgentTextProbe(entry: entry)
+                } else {
+                    responseText = plain
+                }
             } catch {
                 if Task.isCancelled || error is CancellationError { throw CancellationError() }
                 // [T-quicktest-agent-fallback] The plain probe uses the
@@ -375,8 +387,19 @@ final class TestSession: ObservableObject {
             maxTokens: 128,
             thinkingLevel: .off)
         var accumulated = ""
+        // [T-probe-thinking-off] A model that ALWAYS reasons (its catalog
+        // publishes no off tier, so nothing can be switched off) streams
+        // reasoning instead of text. That output proves the request reached the
+        // model and it is producing tokens — the same "alive" signal the
+        // speed-test probe counts. Without this, Quick Test would call such a
+        // model broken while the speed test called it working.
+        var sawReasoning = false
         for try await event in stream {
             if case .textDelta(let delta) = event, !delta.isEmpty { accumulated += delta }
+            if case .thinkingDelta(let delta) = event, !delta.isEmpty { sawReasoning = true }
+        }
+        if accumulated.isEmpty && sawReasoning {
+            return AppLocalized("(the model only produced reasoning output)")
         }
         return accumulated
     }

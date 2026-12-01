@@ -164,7 +164,12 @@ class DiagnosticsTests(unittest.TestCase):
                 self.fail('swiftc required: runtime tests may not skip in CI')
             self.skipTest('swiftc not installed; no Swift compile/runtime claim')
         cases = ',\n'.join('(' + json.dumps(b, ensure_ascii=False) + ', ' + ('nil' if c is None else str(c)) + ')' for b, c in FIXTURES)
-        code = ERROR + '\nimport CoreFoundation\nfinal class Probe {\nvar isRaccoonProvider = false\n' + HELPER + MAPPER + '\n}\n'
+        gate = (SOURCE / 'Providers/Raccoon/RaccoonAccountGate.swift').read_text()
+        gate = gate.replace('@unchecked Sendable', '')
+        code = (ERROR + '\nimport CoreFoundation\n'
+                'final class Probe {\nvar isRaccoonProvider = false\n'
+                'var raccoonInstanceId: String?\n'
+                + HELPER + MAPPER + '\n}\n' + gate + '\n')
         old_openai = OLD['src/ios/Providers/OpenAI/OpenAIProvider.swift']
         old_mapper = old_openai[old_openai.index('    func mapHTTPError('):old_openai.rfind('\n}')]
         segment = COMPACT[COMPACT.index('    static func isSegmentRetryableError('):COMPACT.index('    // MARK: - [T-ios-compact-model-fallback]')]

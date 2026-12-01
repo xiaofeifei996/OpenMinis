@@ -27,6 +27,7 @@ struct ProviderInstanceDetailView: View {
     @State private var oauthRefreshTrigger = false
     @State private var editingCustomBaseURL = ""
     @State private var editingCustomUserAgent = ""
+    @State private var editingCustomHeadersText = ""
     // [T-sse-idle-timeout] Response idle timeout row (OpenAI-compatible only).
     @State private var responseIdleSeconds = ResponseIdleTimeoutSetting.defaultSeconds
     @State private var responseIdleIsCustom = false
@@ -243,6 +244,11 @@ struct ProviderInstanceDetailView: View {
             // and a mixed vendor (MiMo) is a normal OpenAI-compat provider that
             // should expose these settings.
 
+            // MARK: Custom HTTP Headers
+            if [.anthropic, .openAI, .openAIResponses].contains(instance.providerType) {
+                customHeadersSection(instance)
+            }
+
             // MARK: Custom User-Agent (custom-base OpenAI/Anthropic-compat only)
             if instance.supportsCustomUserAgent {
                 customUserAgentSection(instance)
@@ -280,6 +286,7 @@ struct ProviderInstanceDetailView: View {
                                 imageEndpointMode: instance.imageEndpointMode,
                                 imageEndpointResolved: instance.imageEndpointResolved,
                                 customUserAgent: instance.customUserAgent,
+                                customHeaders: instance.customHeaders,
                                 azureMode: instance.azureMode
                             )
                             store.updateInstance(newInstance)
@@ -710,6 +717,23 @@ struct ProviderInstanceDetailView: View {
         }
     }
 
+    private func customHeadersSection(_ instance: ProviderInstance) -> some View {
+        Section {
+            TextEditor(text: $editingCustomHeadersText)
+                .font(.system(.body, design: .monospaced))
+                .frame(minHeight: 110)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .onAppear { editingCustomHeadersText = instance.customHeaders.sorted { $0.key.localizedCaseInsensitiveCompare($1.key) == .orderedAscending }.map { "\($0.key): \($0.value)" }.joined(separator: "\n") }
+                .onChange(of: editingCustomHeadersText) { _ in saveCustomHeaders(instance) }
+                .onDisappear { saveCustomHeaders(instance) }
+        } header: {
+            Text("Custom HTTP Headers")
+        } footer: {
+            Text("One header per line, formatted as Name: Value. Authorization, api-key, x-api-key and Content-Type are reserved and ignored.")
+        }
+    }
+
     private func customUserAgentSection(_ instance: ProviderInstance) -> some View {
         Section {
             TextField(AppLocalized("Default"), text: $editingCustomUserAgent)
@@ -794,6 +818,22 @@ struct ProviderInstanceDetailView: View {
               typed >= ResponseIdleTimeoutSetting.minSeconds, typed <= ResponseIdleTimeoutSetting.maxSeconds else { return }
         responseIdleSeconds = typed
         ResponseIdleTimeoutSetting.set(typed, forInstanceId: instance.id)
+    }
+
+    private func saveCustomHeaders(_ instance: ProviderInstance) {
+        var parsed: [String: String] = [:]
+        let reserved = Set(["authorization", "api-key", "x-api-key", "content-type"])
+        for rawLine in editingCustomHeadersText.components(separatedBy: .newlines) {
+            guard let colon = rawLine.firstIndex(of: ":") else { continue }
+            let key = rawLine[..<colon].trimmingCharacters(in: .whitespacesAndNewlines)
+            let value = rawLine[rawLine.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !key.isEmpty, !value.isEmpty, !reserved.contains(key.lowercased()) else { continue }
+            parsed[key] = value
+        }
+        guard parsed != instance.customHeaders else { return }
+        var updated = instance
+        updated.customHeaders = parsed
+        store.updateInstance(updated)
     }
 
     private func saveCustomUserAgent(_ instance: ProviderInstance) {

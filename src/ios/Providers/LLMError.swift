@@ -16,6 +16,8 @@ enum LLMError: LocalizedError {
     case transientError(message: String, statusCode: Int? = nil)
     case decodingError(underlying: Error)
     case rateLimited
+    /// Raccoon HTTP 429 diagnostics retain only a bounded integer business code.
+    case raccoonRateLimited(code: Int?)
     case cancelled
     case unknown(underlying: Error?)
 
@@ -33,6 +35,8 @@ enum LLMError: LocalizedError {
             return "Decoding error: \(error.localizedDescription)"
         case .rateLimited:
             return "Rate limited — please try again later"
+        case .raccoonRateLimited(let code):
+            return "Raccoon rate limited code=\(code.map { String($0) } ?? "unknown")"
         case .cancelled:
             return "Request was cancelled"
         case .unknown(let error):
@@ -51,7 +55,7 @@ enum LLMError: LocalizedError {
         switch self {
         case .networkError, .transientError:
             return true
-        case .invalidAPIKey, .providerError, .decodingError, .rateLimited, .cancelled, .unknown:
+        case .invalidAPIKey, .providerError, .decodingError, .rateLimited, .raccoonRateLimited, .cancelled, .unknown:
             return false
         }
     }
@@ -64,7 +68,7 @@ enum LLMError: LocalizedError {
     /// auto-retry is exhausted on the current model, group fallback kicks in.
     var fallbackReason: String {
         switch self {
-        case .rateLimited: return "Rate limited"
+        case .rateLimited, .raccoonRateLimited: return "Rate limited"
         case .invalidAPIKey: return "Invalid API key"
         case .providerError(let msg): return "Provider error: \(String(msg.prefix(60)))"
         default: return "Error"
@@ -73,7 +77,7 @@ enum LLMError: LocalizedError {
 
     var isFallbackable: Bool {
         switch self {
-        case .rateLimited, .invalidAPIKey, .providerError:
+        case .rateLimited, .raccoonRateLimited, .invalidAPIKey, .providerError:
             return true
         case .transientError, .networkError, .decodingError, .cancelled, .unknown:
             return false

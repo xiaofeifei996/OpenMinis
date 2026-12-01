@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feature/workbuddy-cn-oauth-port
+      - fix/raccoon-429-diagnostics-20261201
   pull_request:
     branches:
       - main
@@ -27,12 +28,32 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           submodules: recursive
 
       - name: Select Xcode
         run: |
           xcodebuild -version
           swift --version
+
+      - name: Test Raccoon 429 diagnostics with actual Swift
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/raccoon-diagnostics
+          python3 scripts/test_raccoon_429_diagnostics.py --require-swift 2>&1 | tee build/raccoon-diagnostics/tests.log
+          for file in src/ios/Providers/LLMError.swift src/ios/Providers/OpenAI/OpenAIProvider.swift src/ios/Providers/LLMProviderFactory.swift src/ios/Agent/Chat/AIChatViewModel+Compaction.swift; do
+            swiftc -frontend -parse "$file"
+          done
+
+      - name: Upload Raccoon diagnostic test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: raccoon-diagnostics-tests-${{ github.sha }}
+          path: build/raccoon-diagnostics/
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Check Swift syntax
         shell: bash
@@ -232,6 +253,9 @@ jobs:
           test -d "$APP_PATH"
           test -f "$APP_PATH/Info.plist"
           /usr/libexec/PlistBuddy -c "Add :SpeedTestBuildCommit string $GITHUB_SHA" "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c "Add :BuildCommit string $GITHUB_SHA" "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c "Add :DiagnosticBaseCommit string 53b769786595bb15dde08656abd8606fa9da0364" "$APP_PATH/Info.plist"
+          /usr/bin/lipo -verify_arch arm64 "$APP_PATH/Minis"
           mkdir -p "$GITHUB_WORKSPACE/build"
           # Xcode 26 rejects ad-hoc signing during the build phase. Build unsigned,
           # then ad-hoc sign the finished bundles with the App Group entitlement.
@@ -267,6 +291,8 @@ jobs:
 
           /usr/bin/unzip -Z1 "$IPA_PATH" | grep -Fxq "Payload/Minis.app/Info.plist"
           /usr/bin/unzip -Z1 "$IPA_PATH" | grep -Eq '^Payload/Minis.app/[^/]+$'
+          /usr/bin/unzip -tq "$IPA_PATH"
+          shasum -a 256 "$IPA_PATH" | tee build/ipa-sha256.txt
           echo "Created IPA with Payload/Minis.app/Info.plist"
 
       - name: Upload build artifact

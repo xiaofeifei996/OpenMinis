@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 import os.log
 
 private let logger = AppLogger(category: "OpenAIProvider")
@@ -128,6 +129,9 @@ final class OpenAIProvider: LLMProvider {
     }
 
     let name = "OpenAI"
+    /// Explicit provider route, set only by makeRaccoonProvider, never inferred
+    /// from a model name, host, or custom base URL.
+    var isRaccoonProvider = false
     var model: LLMModel
 
     enum AuthMode {
@@ -2440,9 +2444,37 @@ final class OpenAIProvider: LLMProvider {
         return .providerError(message: error.localizedDescription)
     }
 
+    /// Only code / error.code are inspected. No body, message, or headers escape.
+    /// Bound JSON input to 16 KiB and output to 1...9 ASCII digits (0...999999999).
+    private static func raccoonRateLimitCode(from body: String) -> Int? {
+        guard body.utf8.count <= 16_384,
+              let data = body.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return nil }
+        let raw = json["code"] ?? (json["error"] as? [String: Any])?["code"]
+        let digits: String
+        if let string = raw as? String {
+            digits = string
+        } else if let number = raw as? NSNumber,
+                  CFGetTypeID(number) != CFBooleanGetTypeID() {
+            digits = number.stringValue
+        } else {
+            return nil
+        }
+        guard (1...9).contains(digits.utf8.count),
+              digits.utf8.allSatisfy({ (48...57).contains($0) })
+        else { return nil }
+        return Int(digits)
+    }
+
     func mapHTTPError(statusCode: Int, body: String) -> LLMError {
         if statusCode == 401 || statusCode == 403 { return .invalidAPIKey(detail: "HTTP \(statusCode): \(String(body.prefix(200)))") }
-        if statusCode == 429 { return .rateLimited }
+        if statusCode == 429 {
+            if isRaccoonProvider {
+                return .raccoonRateLimited(code: Self.raccoonRateLimitCode(from: body))
+            }
+            return .rateLimited
+        }
 
         // Transient server errors: retry same model, do not trigger group fallback.
         let transientStatusCodes: Set<Int> = [500, 502, 503, 504, 529]

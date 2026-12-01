@@ -1635,7 +1635,7 @@ extension AIChatViewModel {
             switch llm {
             case .cancelled, .networkError:
                 return false
-            case .rateLimited, .invalidAPIKey:
+            case .rateLimited, .raccoonRateLimited, .invalidAPIKey:
                 // [T-ios-compact-model-fallback] Quota / auth exhaustion is not
                 // a size problem, so halving the input cannot fix it — it just
                 // re-runs a dead model on smaller inputs, up to 8 leaf calls,

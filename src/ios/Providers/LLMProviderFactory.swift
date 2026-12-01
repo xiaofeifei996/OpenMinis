@@ -584,6 +584,7 @@ enum LLMProviderFactory {
             provider.customBaseURL = base
             provider.appendV1Suffix = false
         }
+        provider.isRaccoonProvider = true
         // [T-raccoon-client-headers] The gateway distinguishes the desktop
         // client from a browser session on these headers. `X-Client-Platform`
         // and `X-Raccoon-Language` are what the official Windows client sends;

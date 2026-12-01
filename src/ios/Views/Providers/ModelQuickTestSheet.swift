@@ -213,6 +213,13 @@ final class TestSession: ObservableObject {
     static func performTestStatic(_ kind: ModelQuickTestSheet.Kind, entry: ModelEntry) async throws -> TestRun.State {
         do {
             let state = try await performTest(kind, entry: entry)
+            // [T-probe-empty-reply] The debug endpoint must agree with the UI:
+            // an empty text reply is a failure there too. Reporting "ok" for a
+            // response with no content is how this defect stayed invisible.
+            if case .text(let text) = state,
+               text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                throw QuickTestError.emptyReply
+            }
             // Keep the debug endpoint's historical validation side effect, while the
             // sheet's live path below also supplies the completed-response duration.
             if case .text(let text) = state, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

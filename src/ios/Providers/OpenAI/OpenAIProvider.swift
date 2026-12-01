@@ -1333,8 +1333,6 @@ final class OpenAIProvider: LLMProvider {
     /// latency number (or an empty reply) while their siblings measured fine.
     ///
     /// Named after the behaviour, not the caller: any future probe uses it.
-    static let probeThinkingOffHeader = "X-Minis-Probe-Thinking-Off"
-
     /// Effort string to declare when a probe asks for "thinking off", or nil to
     /// leave the body untouched.
     ///
@@ -1546,6 +1544,16 @@ final class OpenAIProvider: LLMProvider {
         // excluded — its body shape is part of the codex_cli fingerprint.
         if maxTokens > 0, !isCodexOAuth {
             body["max_output_tokens"] = maxTokens
+        }
+        // [T-probe-thinking-off] Probes declare "thinking off" on the Responses
+        // path too — a reasoning-capable model given no effort hint spends the
+        // probe budget on hidden reasoning and returns empty content. Codex
+        // OAuth is excluded: its `reasoning: {"effort": "low"}` is part of the
+        // codex_cli_rs fingerprint, not a vendor default.
+        if probeThinkingOffRequested, !isCodexOAuth, body["reasoning"] == nil {
+            if let off = probeOffEffort() {
+                body["reasoning"] = ["effort": off]
+            }
         }
         // Include encrypted reasoning only for Codex OAuth
         if isCodexOAuth {

@@ -87,6 +87,24 @@ class ProbeEmptyReplyTests(unittest.TestCase):
         self.assertIn('? Self.emptyReplyStatus', OPTIMIZER)
         self.assertIn('ChatOptimizer.emptyReplyStatus', PICKER)
 
+    def test_07b_plain_empty_stream_also_falls_back(self):
+        # "Ended with no text" is NOT an exception, so the catch-only fallback
+        # never ran for the very models this fix targets.
+        seg = OPTIMIZER.split('private func performLatencyProbe', 1)[1].split('} catch {', 1)[0]
+        self.assertIn('retrying via agent path', seg)
+        self.assertIn('probeViaAgentPath', seg)
+
+    def test_07c_debug_rpc_agrees_with_ui(self):
+        seg = QUICK.split('static func performTestStatic', 1)[1].split('} catch {', 1)[0]
+        self.assertIn('throw QuickTestError.emptyReply', seg)
+
+    def test_07d_responses_path_also_injects(self):
+        seg = OPENAI.split('if probeThinkingOffRequested, !isCodexOAuth, body["reasoning"] == nil {', 1)
+        self.assertEqual(len(seg), 2, 'Responses-path injection missing')
+        self.assertIn('body["reasoning"] = ["effort": off]', seg[1])
+        # No dead constant left behind.
+        self.assertNotIn('probeThinkingOffHeader', OPENAI)
+
     def test_07_reasoning_counts_as_liveness(self):
         # A model that always reasons has no off tier; its thinking output is
         # still proof the request reached it.

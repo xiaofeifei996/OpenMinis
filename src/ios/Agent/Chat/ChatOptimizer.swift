@@ -648,6 +648,16 @@ final class ChatOptimizer {
                     return LatencyProbe(seconds: Date().timeIntervalSince(start), error: nil)
                 }
             }
+            // [T-probe-thinking-off] "Stream ended with no text" is NOT an
+            // exception, so the catch block below (and its agent-path fallback)
+            // never ran for the exact model this fix targets: one that always
+            // reasons and publishes no off tier. Route that case through the
+            // agent probe too — it counts reasoning output as proof of life.
+            logger.info("[latency] \(entry.model.id) plain probe returned no text; retrying via agent path")
+            ModelLatencyDiagnostics.shared.record("fallback-begin", id: entry.id, source: "agent")
+            if let agentProbe = await probeViaAgentPath(entry: entry, startedAt: start) {
+                return agentProbe
+            }
             return LatencyProbe(seconds: nil, error: "no text returned")
         } catch {
             let msg = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription

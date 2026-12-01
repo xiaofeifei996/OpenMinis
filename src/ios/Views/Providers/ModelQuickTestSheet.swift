@@ -189,7 +189,9 @@ final class TestSession: ObservableObject {
                        text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         throw QuickTestError.emptyReply
                     }
-                    if case .text(let text) = state {
+                    if case .text = state {
+                        // Any successful Quick Test duration is immediately
+                        // reflected by the model list badge and durable cache.
                         ChatOptimizer.shared.recordSuccessfulTextQuickTest(
                             entry: entry, elapsed: run.elapsed)
                     }

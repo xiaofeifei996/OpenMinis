@@ -39,7 +39,9 @@ checks = {
     'Quick Test writes completed latency live for all providers':
         'let measuredElapsed = elapsed.map { $0.isFinite && $0 > 0 } == true' in quick_success
         and 'latencyState.cache.entries[id] = elapsed' in quick_success
-        and 'Any successful Quick Test duration is immediately' in quick
+        # [T-probe-empty-reply] An empty reply is no longer a success: it must
+        # fail with a clear reason instead of painting a green seal.
+        and 'throw QuickTestError.emptyReply' in quick
         and 'Self.latencySecondsKey' in quick_success
         and 'if !speedTestStatus.running { writeLatencyCache(readLatencyCache()) }' in quick_success,
     'new timeout, latency and rate-limit labels have English and both Chinese translations':
@@ -97,6 +99,8 @@ checks = {
         and 'Speed test timed out; model availability is unknown' in picker,
     'only nonempty text Quick Tests clear errors; measured duration writes for all providers':
         'if case .text(let text) = state, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty' in quick
+        # An empty reply now fails outright rather than counting as success.
+        and 'throw QuickTestError.emptyReply' in quick
         and 'let measuredElapsed = elapsed.map { $0.isFinite && $0 > 0 } == true' in quick_success
         and 'latencyState.cache.entries[id] = elapsed' in quick_success
         and 'Any successful Quick Test duration is immediately' in quick

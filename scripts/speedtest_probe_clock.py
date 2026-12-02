@@ -20,19 +20,21 @@ def check_probe_contract(source):
     actual = production_probes(source)
     plain = actual[:actual.index('    private func probeViaAgentPath(')]
     compact = ''.join(plain.split())
+    failure_path = plain[plain.index('        } catch {'):]
     checks = {
         'plain timeout classification is exclusively URLError.timedOut':
             'lettimedOut=(erroras?URLError)?.code==.timedOutletfailure=' in compact,
         'generic failures retain the default retry contract':
             'letfailure=LatencyProbe(seconds:nil,error:timedOut?"first-tokentimeout":msg)' in compact,
         'timeouts and throttles return before agent fallback':
-            0 <= plain.find('if Self.isThrottle(failure) { return failure }')
-            < plain.find('if timedOut { return failure }')
-            < plain.find('await probeViaAgentPath('),
+            0 <= failure_path.find('if Self.isThrottle(failure) { return failure }')
+            < failure_path.find('if timedOut { return failure }')
+            < failure_path.find('await probeViaAgentPath('),
         'plain and agent paths measure from dispatch and ignore empty deltas':
-            actual.count('Date().timeIntervalSince(start)') == 2
+            actual.count('Date().timeIntervalSince(start)') == 3
             and 'if case .text(let t) = chunk, !t.isEmpty {' in plain
-            and 'if case .textDelta(let t) = event, !t.isEmpty {' in actual,
+            and 'if case .textDelta(let t) = event, !t.isEmpty {' in actual
+            and 'if case .thinkingDelta(let t) = event, !t.isEmpty {' in actual,
         'agent fallback preserves URL timeout and HTTP 429 handling':
             'if (error as? URLError)?.code == .timedOut {' in actual
             and 'return Self.isThrottle(failure) ? failure : nil' in actual,
@@ -51,12 +53,13 @@ def run_probe_clock_test(source, harness, tmp):
                               'struct TestLog { func info(_ text: String) {}\n'
                               'func warning(_ text: String) {} }')
     program += r'''
+extension ModelEntry { var model: Self { self } }
 enum Role { case user }
 struct LLMMessage { let role: Role; let content: String }
 enum LLMStreamChunk: Sendable { case text(String) }
 enum AgentPart { case text(String) }
 struct AgentMessage { let role: Role; let parts: [AgentPart] }
-enum AgentEvent: Sendable { case textDelta(String) }
+enum AgentEvent: Sendable { case textDelta(String), thinkingDelta(String) }
 enum Thinking { case off }
 enum OpenCodeChannel { static func oneOffSessionId() -> String { "clock-test" } }
 struct EnvelopeError: LocalizedError { var errorDescription: String? { "400 param model unsupport" } }
@@ -64,6 +67,9 @@ struct RateLimitError: LocalizedError { var errorDescription: String? { "HTTP 42
 struct TimeoutTextError: LocalizedError { var errorDescription: String? { "request timeout" } }
 @MainActor enum ProbeNetwork {
     static var failPlain = false
+    static var emptyPlain = false
+    static var reasoningAgent = false
+    static var emptyAgent = false
     static var plainError: Error = EnvelopeError()
     static var agentCalls = 0
     static var tokenAt: Date?
@@ -87,11 +93,14 @@ struct TimeoutTextError: LocalizedError { var errorDescription: String? { "reque
             try await Task.sleep(nanoseconds: 80_000_000)
             throw ProbeNetwork.plainError
         }
+        if ProbeNetwork.emptyPlain {
+            return AsyncThrowingStream { $0.yield(.text("")); $0.finish() }
+        }
         return ProbeNetwork.stream(.text(""), .text("hi"))
     }
 }
 @MainActor enum LLMProviderFactory {
-    static func makeProvider(for entry: ModelEntry, sessionId: String?) async throws -> PlainProvider {
+    static func makeProbeProvider(for entry: ModelEntry, sessionId: String?) async throws -> PlainProvider {
         try await Task.sleep(nanoseconds: 50_000_000)
         return PlainProvider()
     }
@@ -100,6 +109,12 @@ struct TimeoutTextError: LocalizedError { var errorDescription: String? { "reque
     func streamAgentMessageClamped(messages: [AgentMessage], systemPrompt: String?, tools: [String],
                                   maxTokens: Int, thinkingLevel: Thinking) async throws -> AsyncThrowingStream<AgentEvent, Error> {
         ProbeNetwork.agentCalls += 1
+        if ProbeNetwork.emptyAgent {
+            return AsyncThrowingStream { $0.yield(.thinkingDelta("")); $0.finish() }
+        }
+        if ProbeNetwork.reasoningAgent {
+            return ProbeNetwork.stream(.thinkingDelta(""), .thinkingDelta("reasoning"))
+        }
         return ProbeNetwork.stream(.textDelta(""), .textDelta("hi"))
     }
 }
@@ -135,6 +150,36 @@ struct TimeoutTextError: LocalizedError { var errorDescription: String? { "reque
             withExtendedLifetime(subscription) {}
             print("PASS: unchanged production \(fallback ? "fallback" : "plain") probe starts at dispatch, includes setup/empty deltas, returns at first text without EOF (\(measured)s)")
         }
+        // Empty plain EOF must retry once; reasoning-only output is also live.
+        ProbeNetwork.failPlain = false
+        ProbeNetwork.emptyPlain = true
+        for reasoning in [false, true] {
+            ProbeNetwork.reasoningAgent = reasoning
+            ProbeNetwork.agentCalls = 0
+            ProbeNetwork.tokenAt = nil
+            let optimizer = ChatOptimizer()
+            let begin = Date()
+            let result = await optimizer.measureLatency(
+                entry: ModelEntry(id: "empty-plain", providerInstanceId: "A"),
+                sessionId: nil, timeout: 2)
+            assert(result.seconds != nil && result.error == nil)
+            assert(ProbeNetwork.agentCalls == 1)
+            assert(abs(result.seconds! - ProbeNetwork.tokenAt!.timeIntervalSince(begin)) < 0.05)
+            assert(result.seconds! >= 0.29 && Date().timeIntervalSince(begin) < 1.5)
+            print("PASS: empty plain EOF recovers via first nonempty \(reasoning ? "reasoning" : "text") delta without waiting for agent EOF")
+        }
+        ProbeNetwork.emptyAgent = true
+        ProbeNetwork.agentCalls = 0
+        let emptyResult = await ChatOptimizer().measureLatency(
+            entry: ModelEntry(id: "both-empty", providerInstanceId: "A"),
+            sessionId: nil, timeout: 2)
+        assert(emptyResult.seconds == nil && emptyResult.error == "no text returned")
+        assert(ProbeNetwork.agentCalls == 1)
+        print("PASS: two empty streams never fabricate latency or success")
+        ProbeNetwork.emptyPlain = false
+        ProbeNetwork.reasoningAgent = false
+        ProbeNetwork.emptyAgent = false
+
         let cases: [(Error, Bool, String)] = [
             (URLError(.timedOut), true, "first-token timeout"),
             (RateLimitError(), false, "HTTP 429 rate limited"),

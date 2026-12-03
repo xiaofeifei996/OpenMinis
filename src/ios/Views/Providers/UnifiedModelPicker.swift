@@ -1721,7 +1721,13 @@ struct UnifiedModelPicker: View {
             let text = state.result.seconds.map { String(format: "%.1fs", $0) }
             let failed = state.result.error != nil && text == nil
             return Group {
-                if isRateLimited {
+                if state.result.error == ChatOptimizer.notTestedStatus {
+                    Text("Not tested", tableName: "SpeedTest")
+                        .font(.system(size: 9, weight: .medium))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                        .foregroundStyle(.secondary)
+                } else if isRateLimited {
                     rateLimitedBadge
                 } else if isEmptyReply, text == nil {
                     HStack(spacing: 2) {

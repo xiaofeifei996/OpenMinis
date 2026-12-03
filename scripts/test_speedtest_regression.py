@@ -28,6 +28,7 @@ quick_success = section('    func recordSuccessfulTextQuickTest(', '    /// Meas
 instance_progress = section('struct InstanceSpeedTestProgress:', '@MainActor\nfinal class ModelSpeedTestStatus')
 instance_button = picker[picker.index('    private struct InstanceSpeedTestButton: View'):]
 instance_button = instance_button[:instance_button.index('    private func isEntryUnavailable(')]
+retained_cleanup = section('        if !Task.isCancelled, !queue.isEmpty {', '        for entry in entries { latencyState.finishPending')
 checks = {
     'per-instance position counts reached rows while preserving completed work':
         'var reached: Int = 0' in instance_progress
@@ -44,9 +45,14 @@ checks = {
         and 'throw QuickTestError.emptyReply' in quick
         and 'Self.latencySecondsKey' in quick_success
         and 'if !speedTestStatus.running { writeLatencyCache(readLatencyCache()) }' in quick_success,
-    'new timeout, latency and rate-limit labels have English and both Chinese translations':
+    'unstarted status takes precedence over historical seconds and timeout in finished badge':
+        'if state.result.error == ChatOptimizer.notTestedStatus {' in picker
+        and picker.index('if state.result.error == ChatOptimizer.notTestedStatus {')
+            < picker.index('} else if let text {') < picker.index('else if state.result.isTimeout')
+        and 'Text("Not tested", tableName: "SpeedTest")' in picker,
+    'new timeout, latency, untested and rate-limit labels have English and both Chinese translations':
         all(strings.get(key, {}).get('localizations', {}).get(locale, {}).get('stringUnit', {}).get('value')
-            for key in ['Timed out', 'Speed test timed out; model availability is unknown', 'Response latency: %@',
+            for key in ['Not tested', 'Timed out', 'Speed test timed out; model availability is unknown', 'Response latency: %@',
                         'Rate limited', 'Rate limited; last successful latency: %@']
             for locale in ['en', 'zh-Hans', 'zh-Hant']),
     'throttle never presents a cached latency as a fresh success':
@@ -137,8 +143,13 @@ checks = {
         '.frame(width: 32, height: 32) // keep the control column' in picker,
     'background cleanup cannot overwrite an active snapshot':
         'guard !speedTestStatus.running else { return }' in source,
-    'skipped rows finish per-instance progress without invented model errors':
-        'for entry in queue {\n                markReached(entry)\n                complete(entry.providerInstanceId, skipped: true)\n            }' in source,
+    'retained permits allow a bounded drain before finalizing queued work':
+        all('"' + event + '"' in source for event in ['permit-drain-wait', 'permit-drain-expired']),
+    'unstarted rows finish as not tested without masking a newer Quick Test':
+        all(token in retained_cleanup for token in [
+            'for entry in queue', 'validationAtEnqueue[id] == textValidationRevisions[id, default: 0]',
+            'publish(id: id, seconds: nil, error: Self.notTestedStatus)',
+            'markReached(entry)', 'complete(entry.providerInstanceId, skipped: true)']),
     'header button invokes scoped entry point, not global':
         'InstanceSpeedTestButton(instanceId: item.instance.id' in picker
         and 'ChatOptimizer.shared.speedTestInstance(' in picker,
@@ -280,8 +291,80 @@ func assertProgressBounds(_ statuses: [String: InstanceSpeedTestProgress]) {
 func entries(_ count: Int, accounts: Int = 4) -> [ModelEntry] {
     (0..<count).map { ModelEntry(id: "m\($0)", providerInstanceId: "a\($0 % accounts)") }
 }
+// Start with four *visible* previous results. The same production deadline runs
+// in both branches; only the fake producer's continuation release differs.
+@MainActor func fourRowTimeout(releaseOnTimeout: Bool) async throws {
+    let optimizer = ChatOptimizer()
+    let rows = entries(4, accounts: 1)
+    let other = ModelEntry(id: "outside", providerInstanceId: "other")
+    optimizer.catalog = rows + [other]
+    for entry in optimizer.catalog { optimizer.latencyState.cache.entries[entry.id] = 9.5 }
+    let leaves = rows.map { optimizer.latencyState.entry(id: $0.id) }
+    let outside = optimizer.latencyState.entry(id: other.id)
+    let outsideRevision = outside.revision
+    assert(leaves.allSatisfy { $0.result.seconds == 9.5 })
+    optimizer.holdRequests = true
+    var observedTimeout = false
+    let subscription = leaves[0].$result.sink { result in
+        guard result.phase == .finished, result.isTimeout else { return }
+        observedTimeout = true
+        assert(optimizer.held[rows[0].id] != nil && optimizer.activeCount == 1)
+        assert(optimizer.starts == [rows[0].id: 1])
+        assert(leaves.dropFirst().allSatisfy {
+            $0.result.phase == .queued && $0.result.seconds == nil && !$0.result.isTimeout
+        })
+        if releaseOnTimeout {
+            // Resuming here cannot release the MainActor permit inline. The
+            // scheduler must yield/re-pump, rather than finalize the queue now.
+            optimizer.holdRequests = false
+            optimizer.releaseHeld()
+        } else {
+            optimizer.recordSuccessfulTextQuickTest(entry: rows[3], elapsed: 2.75)
+        }
+    }
+    let begin = ProcessInfo.processInfo.systemUptime
+    await optimizer.speedTestAll(sessionId: nil, perEntryTimeout: 0.2, instanceId: "a0")
+    assert(ProcessInfo.processInfo.systemUptime - begin < 5, "retained permit stranded the batch")
+    assert(observedTimeout && leaves[0].result.isTimeout && leaves[0].result.seconds == nil)
+    assert(optimizer.maxAccount == 1 && !optimizer.speedTestStatus.running)
+    assertInstanceProgress(optimizer, "a0", done: 4, reached: 4, total: 4, skipped: releaseOnTimeout ? 0 : 3)
+    assert(outside.revision == outsideRevision && outside.result.seconds == 9.5)
+    assert(optimizer.latencyState.cache.entries[other.id] == 9.5)
+    if releaseOnTimeout {
+        assert(optimizer.starts == Dictionary(uniqueKeysWithValues: rows.map { ($0.id, 1) }))
+        assert(leaves.dropFirst().allSatisfy {
+            $0.result.phase == .finished && $0.result.seconds == 0.3 && $0.result.error == nil
+        })
+    } else {
+        assert(optimizer.starts == [rows[0].id: 1] && optimizer.activeCount == 1)
+        for index in 1...2 {
+            let result = leaves[index].result
+            assert(result.phase == .finished && result.seconds == nil && !result.isTimeout)
+            assert(result.error == ChatOptimizer.notTestedStatus)
+        }
+        // Reconstruct the leaf registry from the actual batch-end disk write:
+        // re-opening must not turn historical latency into a fresh result.
+        let stored = try JSONDecoder().decode(ModelLatencyCache.self,
+            from: optimizer.userDefaults.data(forKey: ChatOptimizerSettings.latencyCacheKey)!)
+        let reopened = ModelLatencyState(cache: stored)
+        for index in 1...2 {
+            assert(reopened.entry(id: rows[index].id).result == leaves[index].result)
+        }
+        assert(reopened.entry(id: rows[3].id).result.seconds == 2.75)
+        assert(reopened.entry(id: other.id).result == outside.result)
+        assert(stored.unavailable.isEmpty)
+        assert(leaves[3].result.seconds == 2.75 && leaves[3].result.error == nil)
+        optimizer.releaseHeld()
+        try await waitFor("late first producer to exit") { optimizer.activeCount == 0 }
+        assert(leaves[0].result.isTimeout && optimizer.starts == [rows[0].id: 1])
+    }
+    withExtendedLifetime(subscription) {}
+}
 @main struct Tests {
     @MainActor static func main() async throws {
+        try await fourRowTimeout(releaseOnTimeout: true)
+        try await fourRowTimeout(releaseOnTimeout: false)
+        print("PASS: four cached rows, short/retained permit, scoped and newer Quick Test results")
         // 100 models across eight accounts: the actual scheduler reaches all six
         // global slots while keeping every provider instance serial, publishes
         // before completion, and never re-probes a duplicate catalog row.
@@ -813,12 +896,19 @@ func entries(_ count: Int, accounts: Int = 4) -> [ModelEntry] {
         await stuck.speedTestAll(sessionId: nil, perEntryTimeout: 0.02, includeAllAccounts: true) {
             stuckProgress = ($0, $1)
         }
-        assert(Date().timeIntervalSince(begin) < 1)
+        // Includes a bounded wait for the cancelled opener to drain (not an
+        // immediate return or a fresh wait budget for every queued sibling).
+        assert(Date().timeIntervalSince(begin) < 2)
         assert(stuck.starts.count == 1 && stuck.activeCount == 1 && stuck.maxAccount == 1)
         assert(stuckProgress.0 == 6 && stuckProgress.1 == 6 && stuck.speedTestStatus.skipped == 5)
         assert(stuck.speedTestStatus.instances["a0"]?.displayedPosition == 6)
         assertProgressBounds(stuck.speedTestStatus.instances)
-        assert(stuck.latencyState.cache.errors.count == 1 && stuck.latencyState.cache.entries.isEmpty)
+        assert(stuck.latencyState.entry(id: "m0").result.isTimeout)
+        assert(stuck.catalog.dropFirst().allSatisfy {
+            let result = stuck.latencyState.entry(id: $0.id).result
+            return result.error == ChatOptimizer.notTestedStatus && !result.isTimeout && result.seconds == nil
+        })
+        assert(stuck.latencyState.cache.entries.isEmpty && stuck.latencyState.cache.unavailable.isEmpty)
         await stuck.speedTestAll(sessionId: nil, perEntryTimeout: 0.02, includeAllAccounts: true)
         assert(stuck.starts.count == 1 && stuck.speedTestStatus.skipped == 6)
         assert(stuck.speedTestStatus.instances["a0"]?.displayedPosition == 6)

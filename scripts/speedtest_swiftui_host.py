@@ -125,13 +125,14 @@ func verifyBadgeInk() {
     return window
 }
 @MainActor func expect(_ window: NSWindow, latency: Bool, failed: Bool = false,
-                       timedOut: Bool = false, name: String) async throws {
+                       timedOut: Bool = false, notTested: Bool = false, name: String) async throws {
     var last = ""
     for _ in 0..<60 {
         let (text, red, orange, rep) = try rendered(window)
         last = "OCR=\(text), red=\(red), orange=\(orange)"
         if text.contains("fast"), text.contains("0.3") == latency,
-           text.contains("timedout") == timedOut, (red > 3) == failed,
+           text.contains("timedout") == timedOut, text.contains("nottested") == notTested,
+           (red > 3) == failed,
            (orange > 3) == timedOut {
             try save(rep, name: name)
             return
@@ -190,6 +191,23 @@ func verifyBadgeInk() {
         try await expect(recovery, latency: true, name: "recovered")
         recovery.close()
         print("PASS: real mounted SwiftUI badge replaces stale success with soft failure and recovers")
+
+        // Keep only the unstarted row in this window: OCR/color from the
+        // actual timed-out sibling cannot satisfy (or mask) this assertion.
+        let retained = ChatOptimizer()
+        retained.catalog = ["first", "fast", "third", "fourth"].map {
+            ModelEntry(id: $0, providerInstanceId: "A")
+        }
+        retained.latencyState.cache.entries["fast"] = 0.3
+        let unstarted = mount(retained, ids: ["fast"])
+        try await expect(unstarted, latency: true, name: "previous-run-latency")
+        retained.holdRequests = true
+        await retained.speedTestAll(sessionId: nil, perEntryTimeout: 0.2, instanceId: "A")
+        assert(retained.starts == ["first": 1] && retained.speedTestStatus.skipped == 3)
+        try await expect(unstarted, latency: false, notTested: true, name: "unstarted-not-timed-out")
+        unstarted.close()
+        retained.releaseHeld()
+        print("PASS: visible previous latency becomes an untested badge, not a timeout or failure")
     }
 }
 '''

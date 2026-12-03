@@ -167,7 +167,11 @@ final class ModelLatencyState {
         return state
     }
     private func result(id: String) -> ModelLatencyResult {
-        ModelLatencyResult(seconds: cache.entries[id], error: cache.errors[id])
+        let error = cache.errors[id]
+        // A skipped row has a current status but no current measurement. Keep
+        // historical seconds in the cache without publishing them to the badge.
+        let seconds = error == ChatOptimizer.notTestedStatus ? nil : cache.entries[id]
+        return ModelLatencyResult(seconds: seconds, error: error)
     }
     func enqueue(id: String, error: String? = nil) {
         entry(id: id).update(ModelLatencyResult(seconds: nil, error: error, phase: .queued))
@@ -847,6 +851,7 @@ final class ChatOptimizer {
             }
         }
         var enqueuedRevision: UInt?
+        var validationAtEnqueue: [String: UInt] = [:]
         func enqueueRequestedEntries() {
             guard enqueuedRevision != speedTestRequestRevision else { return }
             enqueuedRevision = speedTestRequestRevision
@@ -862,6 +867,7 @@ final class ChatOptimizer {
             for entry in requested where knownIds.insert(entry.id).inserted {
                 entries.append(entry)
                 queue.append(entry)
+                validationAtEnqueue[entry.id] = textValidationRevisions[entry.id, default: 0]
                 latencyState.enqueue(id: entry.id)
                 ModelLatencyDiagnostics.shared.record("enqueue", id: entry.id, account: entry.providerInstanceId)
                 totalsByInstance[entry.providerInstanceId, default: 0] += 1
@@ -916,7 +922,7 @@ final class ChatOptimizer {
         // rows are parked, everything else keeps going, and the parked rows are
         // retried once after `throttleCooldown`.
         let throttleCooldown: TimeInterval = 8
-        var blockedUntil: [String: Date] = [:]   // providerId → retry not before
+        var blockedUntil: [String: TimeInterval] = [:] // providerId → earliest retry uptime
         var retried: Set<String> = []            // entries given their one retry
         var exhaustedAccounts: Set<String> = []
 
@@ -925,11 +931,14 @@ final class ChatOptimizer {
             var scheduled: [String: String] = [:]
             var validationAtStart: [String: UInt] = [:]
             var lastStartedAccount: String?
+            // Starts only when no group result can wake us. The deadline is for
+            // the entire stalled queue, not a fresh allowance per pending row.
+            var permitWaitDeadline: TimeInterval?
 
             /// Never fill all slots from one account; prefer another account
             /// on each launch so a large aggregator cannot starve smaller ones.
             @MainActor func nextReady() -> ModelEntry? {
-                let now = Date()
+                let now = ProcessInfo.processInfo.systemUptime
                 let occupied = activeLatencyProbes.merging(scheduled) { current, _ in current }
                 guard occupied.count < globalLimit else { return nil }
                 let ready = queue.filter { entry in
@@ -981,23 +990,30 @@ final class ChatOptimizer {
                     group.cancelAll()
                     break
                 }
-                // Nothing in flight and nothing ready: everything left is
-                // cooling down. Sleep until the earliest block lifts, drop the
-                // blocks that have now expired, and try once more. If nothing is
-                // ready after that, the remaining providers are unusable for
-                // this run — stop instead of spinning.
+                // A deadline delivers a group result before the cancelled opener
+                // has necessarily unwound. Yield the actor and recheck ownership;
+                // never take a permit on the strength of a timer or cancellation.
                 if inFlight == 0 {
-                    guard let waitUntil = blockedUntil.values.min() else { break }
-                    let wait = max(waitUntil.timeIntervalSinceNow, 0.2)
-                    try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
-                    blockedUntil = blockedUntil.filter { $0.value > Date() }
-                    if nextReady() == nil {
-                        logger.info("[latency] stopping with \(queue.count) unmeasured (provider still throttled)")
-                        break
+                    let now = ProcessInfo.processInfo.systemUptime
+                    if queue.contains(where: { (blockedUntil[$0.providerInstanceId] ?? 0) > now }) {
+                        // A real 429 cooldown is independent of cancellation drain.
+                        permitWaitDeadline = nil
+                        do { try await Task.sleep(nanoseconds: 100_000_000) } catch { break }
+                    } else {
+                        if permitWaitDeadline == nil {
+                            permitWaitDeadline = now + 0.5
+                            ModelLatencyDiagnostics.shared.record("permit-drain-wait")
+                        }
+                        guard now < (permitWaitDeadline ?? now) else {
+                            ModelLatencyDiagnostics.shared.record("permit-drain-expired")
+                            break
+                        }
+                        do { try await Task.sleep(nanoseconds: 25_000_000) } catch { break }
                     }
-                    pump()
+                    if !Task.isCancelled { pump() }
                     continue
                 }
+                permitWaitDeadline = nil
 
                 guard let (id, providerId, probe) = await group.next() else { break }
                 ModelLatencyDiagnostics.shared.record("group-next", id: id, account: providerId)
@@ -1028,7 +1044,7 @@ final class ChatOptimizer {
                     var queuedForRetry = false
                     if probe.retryAllowed, !exhaustedAccounts.contains(providerId), !retried.contains(id),
                        let original = entries.first(where: { $0.id == id }) {
-                        blockedUntil[providerId] = Date().addingTimeInterval(throttleCooldown)
+                        blockedUntil[providerId] = ProcessInfo.processInfo.systemUptime + throttleCooldown
                         ModelLatencyDiagnostics.shared.record("account-cooldown", account: providerId,
                             delayMs: throttleCooldown * 1000)
                         // Pause this account and retry the model that actually
@@ -1076,10 +1092,17 @@ final class ChatOptimizer {
         }
 
         if !Task.isCancelled, !queue.isEmpty {
-            // No schedulable work remains: only permits held by cancelled but
-            // uncooperative openers. Do not wait forever or launch more traffic.
-            // Unmeasured rows keep their previous result; never invent failures.
+            // The drain grace elapsed. Leave the actual permits alone (including
+            // for later batches), and give queued siblings an explicit non-result.
             for entry in queue {
+                let id = entry.id
+                if validationAtEnqueue[id] == textValidationRevisions[id, default: 0] {
+                    latencyState.cache.errors[id] = Self.notTestedStatus
+                    publish(id: id, seconds: nil, error: Self.notTestedStatus)
+                } else {
+                    // A newer Quick Test is real evidence; do not mask it.
+                    latencyState.publish(id: id)
+                }
                 markReached(entry)
                 complete(entry.providerInstanceId, skipped: true)
             }
@@ -1111,6 +1134,10 @@ final class ChatOptimizer {
     /// actionable cause is hidden reasoning eating the probe budget, not a
     /// transport failure.
     static let emptyReplyStatus = "empty reply"
+
+    /// Terminal scheduler outcome: this row did not send a probe in this run.
+    /// Distinct from a measured failure or timeout; no latency accompanies it.
+    static let notTestedStatus = "not tested"
 
     /// Whether a probe failure means "the account is being throttled" rather
     /// than "this model is broken".

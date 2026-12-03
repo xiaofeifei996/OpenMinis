@@ -73,6 +73,14 @@
         "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "尚未測量延遲" } }
       }
     },
+    "Not tested" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Not tested" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "本轮未测" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "本輪未測" } }
+      }
+    },
     "Rate limited" : {
       "extractionState" : "manual",
       "localizations" : {

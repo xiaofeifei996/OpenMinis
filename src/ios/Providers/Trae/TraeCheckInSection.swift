@@ -19,18 +19,17 @@ struct TraeCheckInSection: View {
 
     var body: some View {
         let record = store.engine.record(instance.id)
-        let busy = store.engine.busy(instance.id) || store.loading(instance.id)
+        let credit = store.creditEngine.record(instance.id)
+        let busy = store.engine.busy(instance.id) || store.creditEngine.busy(instance.id) || store.loading(instance.id)
         let available = store.available(instance.id)
         let automatic = store.engine.automatic[instance.id] ?? false
         Section {
-            // No established pack/endpoint aggregation is available yet. Never
-            // alias check-in credits/extra_credits to entitlement balances.
-            creditRow("Plan credits")
-            creditRow("Extra credits")
+            creditRow("Plan credits", category: .plan, summary: credit?.summary)
+            creditRow("Extra credits", category: .extra, summary: credit?.summary)
             HStack {
                 Text("Remaining credits").lineLimit(1)
                 Spacer()
-                Text(verbatim: "—").bold().monospacedDigit()
+                creditValues(credit?.summary) { TraeCreditDisplay.amount($0.remaining) }.bold()
             }
             .frame(minHeight: 36)
             Button {
@@ -66,14 +65,15 @@ struct TraeCheckInSection: View {
                     .frame(width: 24, height: 24)
                 }
                 .buttonStyle(.borderless)
-                .accessibilityLabel(Text("Refresh TRAE check-in status"))
+                .accessibilityLabel(Text("Refresh TRAE credits and check-in status"))
                 .disabled(busy || !available || !instance.isEnabled)
             }
         } footer: {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Queries when this detail page is visible in the foreground; checks in automatically if enabled and not checked in.")
                     .lineLimit(2, reservesSpace: true)
-                Text(message(record)).foregroundStyle(record?.error == nil ? Color.secondary : .orange)
+                Text("Plan and extra show used / total. General and Work credits are shown separately.")
+                Text(message(record)).foregroundStyle(record?.error == nil && credit?.error == nil ? Color.secondary : .orange)
                     .lineLimit(2, reservesSpace: true)
             }
             .font(.footnote)
@@ -86,14 +86,39 @@ struct TraeCheckInSection: View {
         }
         .onDisappear { store.clear(instance.id) }
     }
-    private func creditRow(_ title: LocalizedStringKey) -> some View {
+    private func creditRow(_ title: LocalizedStringKey, category: TraeCreditSummary.Category,
+                           summary: TraeCreditSummary?) -> some View {
         HStack {
             Text(title).lineLimit(1)
             Spacer()
-            Text(verbatim: "—").foregroundStyle(.secondary).monospacedDigit()
-                .lineLimit(1).minimumScaleFactor(0.8)
+            creditValues(summary) { item in
+                TraeCreditDisplay.usedTotal(category == .plan ? item.plan : item.extra)
+            }
+            .foregroundStyle(.secondary)
         }
         .frame(minHeight: 44)
+    }
+    private func creditValues(_ summary: TraeCreditSummary?,
+                              value: @escaping (TraeCreditSummary.EndpointSummary) -> String) -> some View {
+        VStack(alignment: .trailing, spacing: 4) {
+            if let summary {
+                ForEach(summary.orderedEndpoints, id: \.self) { endpoint in
+                    if let item = summary.endpoints[endpoint] {
+                        HStack(spacing: 6) {
+                            if endpoint == .work || summary.orderedEndpoints.count > 1 {
+                                Group {
+                                    if endpoint == .general { Text("General credits") }
+                                    else { Text("Work credits") }
+                                }
+                                .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Text(verbatim: value(item))
+                        }
+                    }
+                }
+            } else { Text(verbatim: "—") }
+        }
+        .monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
     }
     private func status(_ record: TraeCheckInEngine.Record?) -> String {
         guard let value = record?.checkedIn else { return "—" }
@@ -103,7 +128,11 @@ struct TraeCheckInSection: View {
         if instance.providerType == .traeInternational {
             return String(localized: "Check-in is not available for TRAE international yet.")
         }
-        if let error = record?.error {
+        let credit = store.creditEngine.record(instance.id)
+        if let error = record?.error ?? credit?.error {
+            if record?.error == nil && error == .invalidResponse {
+                return String(localized: "Unable to read TRAE credit details. Please refresh.")
+            }
             switch error {
             case .authentication: return String(localized: "TRAE authentication failed. Sign in again.")
             case .unsupportedAccount: return String(localized: "Sign in with a supported TRAE China account to check in.")
@@ -120,6 +149,9 @@ struct TraeCheckInSection: View {
         if !store.available(instance.id) {
             return String(localized: "Sign in with a supported TRAE China account to check in.")
         }
-        return String(localized: "Credit details are not available yet.")
+        if credit?.summary?.hasUnreportedValues == true {
+            return String(localized: "Some credit details were not reported by TRAE. Unknown values remain —.")
+        }
+        return String(localized: "Credit details come from TRAE current entitlements.")
     }
 }

@@ -96,7 +96,7 @@ check(fixture.count('await test(') == 64 and 'URLSession(' not in fixture and 'P
 check('UIApplication.shared.applicationState == .active' in store, 'all account/send gates require current foreground state')
 check('preparations[id] == preparation' in store and 'preparations.removeAll()' in store
       and 'preparations[id] = nil' in store, 'leave-detail/background/replacement revokes async preparation before any send')
-check(all(x in ui for x in ['creditRow("Plan credits")', 'creditRow("Extra credits")', 'Text("Remaining credits")', 'Text("Daily check-in")', 'Toggle("Automatic daily check-in"']), 'same fixed five-row credits card')
+check(all(x in ui for x in ['creditRow("Plan credits", category: .plan, summary: credit?.summary)', 'creditRow("Extra credits", category: .extra, summary: credit?.summary)', 'TraeCreditDisplay.amount($0.remaining)', 'Text("Daily check-in")', 'Toggle("Automatic daily check-in"']), 'same five-row card now binds real entitlement summaries, not fixed placeholders')
 check('Based on the check-in desk reference' not in ui and 'Manual only.' not in ui, 'technical protocol prose removed from main card')
 check('let lease = visible[id]' in store and 'visible[id] == lease' in store and 'visible[id] = nil' in store and 'visible.removeAll()' in store, 'detail lease fences preparation, exit and background synchronously')
 check('if visible[id] != nil { visible[id] = UUID() }' in store and 'self.visible[id] == lease' in store and 'self.engine.automatic[id] == true' in store, 'toggle rotates lease and fences queued opt-in tasks before preparation')

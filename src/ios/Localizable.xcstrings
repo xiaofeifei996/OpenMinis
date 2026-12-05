@@ -1,6 +1,62 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+      "General credits": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": { "stringUnit": { "state": "translated", "value": "General credits" } },
+          "zh-Hans": { "stringUnit": { "state": "translated", "value": "通用积分" } },
+          "zh-Hant": { "stringUnit": { "state": "translated", "value": "通用積分" } }
+        }
+      },
+      "Work credits": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": { "stringUnit": { "state": "translated", "value": "Work credits" } },
+          "zh-Hans": { "stringUnit": { "state": "translated", "value": "Work 积分" } },
+          "zh-Hant": { "stringUnit": { "state": "translated", "value": "Work 積分" } }
+        }
+      },
+      "Refresh TRAE credits and check-in status": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": { "stringUnit": { "state": "translated", "value": "Refresh TRAE credits and check-in status" } },
+          "zh-Hans": { "stringUnit": { "state": "translated", "value": "刷新 TRAE 积分和签到状态" } },
+          "zh-Hant": { "stringUnit": { "state": "translated", "value": "重新整理 TRAE 積分和簽到狀態" } }
+        }
+      },
+      "Plan and extra show used / total. General and Work credits are shown separately.": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": { "stringUnit": { "state": "translated", "value": "Plan and extra show used / total. General and Work credits are shown separately." } },
+          "zh-Hans": { "stringUnit": { "state": "translated", "value": "套餐和额外显示已用 / 总量。通用与 Work 积分分别显示。" } },
+          "zh-Hant": { "stringUnit": { "state": "translated", "value": "方案和額外顯示已用 / 總量。通用與 Work 積分分別顯示。" } }
+        }
+      },
+      "Unable to read TRAE credit details. Please refresh.": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": { "stringUnit": { "state": "translated", "value": "Unable to read TRAE credit details. Please refresh." } },
+          "zh-Hans": { "stringUnit": { "state": "translated", "value": "无法读取 TRAE 积分明细，请刷新。" } },
+          "zh-Hant": { "stringUnit": { "state": "translated", "value": "無法讀取 TRAE 積分明細，請重新整理。" } }
+        }
+      },
+      "Some credit details were not reported by TRAE. Unknown values remain —.": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": { "stringUnit": { "state": "translated", "value": "Some credit details were not reported by TRAE. Unknown values remain —." } },
+          "zh-Hans": { "stringUnit": { "state": "translated", "value": "TRAE 未报告部分积分明细，未知值保留为 —。" } },
+          "zh-Hant": { "stringUnit": { "state": "translated", "value": "TRAE 未回報部分積分明細，未知值保留為 —。" } }
+        }
+      },
+      "Credit details come from TRAE current entitlements.": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": { "stringUnit": { "state": "translated", "value": "Credit details come from TRAE current entitlements." } },
+          "zh-Hans": { "stringUnit": { "state": "translated", "value": "积分明细来自 TRAE 当前权益。" } },
+          "zh-Hant": { "stringUnit": { "state": "translated", "value": "積分明細來自 TRAE 目前權益。" } }
+        }
+      },
       "Checked in": {
         "extractionState": "manual",
         "localizations": {

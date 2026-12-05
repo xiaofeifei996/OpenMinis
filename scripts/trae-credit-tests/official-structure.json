@@ -1,0 +1,47 @@
+{
+  "code": 0,
+  "user_entitlement_pack_list": [
+    {
+      "source_id": "synthetic-plan-general",
+      "group_type": 0,
+      "is_hide": false,
+      "entitlement_base_info": {
+        "product_type": 1,
+        "available_endpoint": 0,
+        "product_extra": { "subscription_extra": { "quota": { "credits_limit": "1000" } } }
+      },
+      "usage": { "credits_amount": "250" }
+    },
+    {
+      "source_id": "synthetic-package-general",
+      "group_type": 4,
+      "is_hide": false,
+      "entitlement_base_info": {
+        "product_type": 2,
+        "available_endpoint": 0,
+        "product_extra": { "package_extra": { "quota": { "credits_limit": "300" } } }
+      },
+      "usage": { "credits_amount": "40" }
+    },
+    {
+      "source_id": "synthetic-plan-work",
+      "group_type": 0,
+      "entitlement_base_info": {
+        "product_type": 8,
+        "available_endpoint": 1,
+        "quota": { "credits_limit": "100" }
+      },
+      "usage": { "credits_amount": "20" }
+    },
+    {
+      "source_id": "synthetic-reward-work-not-today",
+      "group_type": 1,
+      "entitlement_base_info": {
+        "product_type": 3,
+        "available_endpoint": 1,
+        "quota": { "credits_limit": "50" }
+      },
+      "usage": { "credits_amount": "5" }
+    }
+  ]
+}

@@ -49,8 +49,11 @@ jobs:
           set -euo pipefail
           mkdir -p build/trae-checkin
           python3 scripts/test_trae_checkin.py --require-swift 2>&1 | tee build/trae-checkin/tests.log
+          python3 scripts/test_trae_credits.py --require-swift 2>&1 | tee build/trae-checkin/credits-tests.log
           for file in \
             src/ios/Providers/Trae/TraeCheckInProtocol.swift \
+            src/ios/Providers/Trae/TraeCreditSummary.swift \
+            src/ios/Providers/Trae/TraeCreditRefreshEngine.swift \
             src/ios/Providers/Trae/TraeCheckInCredentialGate.swift \
             src/ios/Providers/Trae/TraeCheckInConfigurationGate.swift \
             src/ios/Providers/Trae/TraeCheckInEngine.swift \

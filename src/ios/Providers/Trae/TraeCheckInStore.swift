@@ -42,8 +42,15 @@ final class TraeCheckInStore: ObservableObject {
         self?.currentAccount(id)
     }, transport: { [weak self] account, endpoint in
         guard let self else { throw CancellationError() }
-        return try await self.request(account, endpoint)
+        return try await self.request(account, .checkIn(endpoint))
     })
+    private(set) lazy var creditEngine = TraeCreditRefreshEngine(account: { [weak self] id in
+        self?.currentAccount(id)
+    }, transport: { [weak self] account in
+        guard let self else { throw CancellationError() }
+        return try await self.request(account, .credits)
+    })
+    private enum Request { case checkIn(Wire.Endpoint), credits }
     private init() { }
 
     static func supports(_ instance: ProviderInstance) -> Bool {
@@ -81,6 +88,7 @@ final class TraeCheckInStore: ObservableObject {
             objectWillChange.send()
         }
         engine.changed = { [weak self] in self?.objectWillChange.send() }
+        creditEngine.changed = { [weak self] in self?.objectWillChange.send() }
         ProviderConfigStore.shared.$config.dropFirst().sink { [weak self] _ in
             Task { @MainActor in
                 await Task.yield()
@@ -108,6 +116,7 @@ final class TraeCheckInStore: ObservableObject {
         preparations[id] = nil
         resolutions[id] = nil
         engine.reset(id)
+        creditEngine.reset(id)
         objectWillChange.send()
     }
     /// Called when leaving foreground. Returning never restores an old "signed"
@@ -117,6 +126,7 @@ final class TraeCheckInStore: ObservableObject {
         preparations.removeAll()
         resolutions.removeAll()
         engine.resetAll()
+        creditEngine.resetAll()
         objectWillChange.send()
     }
     /// Detail-only scheduling: no application-wide hook or timer is installed.
@@ -133,6 +143,7 @@ final class TraeCheckInStore: ObservableObject {
         if visible[id] != nil { visible[id] = UUID() }
         let lease = visible[id]
         preparations[id] = nil
+        creditEngine.reset(id)
         engine.setAutomatic(enabled, id: id)
         preferenceRevision += 1
         let revision = preferenceRevision
@@ -155,7 +166,7 @@ final class TraeCheckInStore: ObservableObject {
         await restoration?.value
         guard !Task.isCancelled, visible[id] == lease else { return }
         guard let config = configuration(id) else { clear(id); return }
-        guard preparations[id] == nil, !engine.busy(id) else { return }
+        guard preparations[id] == nil, !engine.busy(id), !creditEngine.busy(id) else { return }
         let preparation = UUID()
         preparations[id] = preparation
         defer { if preparations[id] == preparation { preparations[id] = nil } }
@@ -167,9 +178,15 @@ final class TraeCheckInStore: ObservableObject {
                     generation: snapshot.stamp.generation, configuration: config) : nil
         resolutions[id] = Resolution(stamp: snapshot.stamp, configuration: config, account: account)
         objectWillChange.send()
-        guard account != nil else { engine.reset(id); return }
+        guard let account else { engine.reset(id); creditEngine.reset(id); return }
         if intent == .automatic { await engine.enterForeground(id) }
         else { await engine.run(id, intent: intent) }
+        // No entitlement request exists in TraeAPI/AccountManager/quota. Reuse
+        // this preparation and the fenced transport, querying exactly once
+        // AFTER the status/claim/confirmation chain (also after status errors).
+        guard !Task.isCancelled, visible[id] == lease, preparations[id] == preparation,
+              currentAccount(id) == account else { return }
+        await creditEngine.refresh(id)
     }
     private nonisolated static func load(_ id: String) async -> Snapshot {
         await Task.detached(priority: .userInitiated) {
@@ -189,7 +206,7 @@ final class TraeCheckInStore: ObservableObject {
                             hasManualOverride: !values[5].isEmpty)
         }.value
     }
-    private func request(_ account: TraeCheckInEngine.Account, _ endpoint: Wire.Endpoint) async throws -> Wire.Reply {
+    private func request(_ account: TraeCheckInEngine.Account, _ endpoint: Request) async throws -> Wire.Reply {
         try Task.checkCancellation()
         let snapshot = await Self.load(account.id)
         try Task.checkCancellation()
@@ -197,7 +214,11 @@ final class TraeCheckInStore: ObservableObject {
               snapshot.identity == account.identity,
               snapshot.stamp.generation == account.generation,
               Gate.shared.isCurrent(snapshot.stamp) else { throw CancellationError() }
-        let request = try Wire.request(endpoint, credential: snapshot.credential)
+        let request: URLRequest
+        switch endpoint {
+        case .checkIn(let value): request = try Wire.request(value, credential: snapshot.credential)
+        case .credits: request = try TraeCreditProtocol.request(credential: snapshot.credential)
+        }
         let flight = UUID()
         let task = Task {
             try Task.checkCancellation()

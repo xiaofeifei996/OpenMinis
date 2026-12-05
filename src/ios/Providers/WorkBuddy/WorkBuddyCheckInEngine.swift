@@ -8,26 +8,29 @@ import FoundationNetworking
 @MainActor
 final class WorkBuddyCheckInEngine {
     enum Intent { case status, manual, automatic }
-    struct Account: Equatable {
+    struct Account: Equatable, Sendable {
         let id: String
         let region: WorkBuddyRegion
         /// Non-reversible account identity, never an access/refresh token.
         let identity: String
         let enabled: Bool
         let authenticated: Bool
+        /// Process-local revocation epoch, not persisted and not a credential.
+        var credentialVersion: UUID? = nil
     }
-    struct Record: Codable, Equatable {
+    struct Record: Codable, Equatable, Sendable {
         var identity: String
         var automatic = false
         var confirmedUntil: Date?
         var credit: Double?
         var streak: Int?
         var balance: Double?
+        var credits: WorkBuddyCreditSummary?
         var trialClaimed = false
         var retryAfter: Date?
         var error: Failure?
     }
-    enum Failure: String, Codable, Error {
+    enum Failure: String, Codable, Error, Sendable {
         case authentication, network, server, invalidResponse, unconfirmed
     }
     struct Reply {
@@ -43,6 +46,7 @@ final class WorkBuddyCheckInEngine {
         var waiters: Set<UUID>
     }
     private(set) var records: [String: Record]
+    private var touched = Set<String>()
     private var flights: [String: Flight] = [:]
     private let account: (String) -> Account?
     private let transport: Transport
@@ -74,21 +78,32 @@ final class WorkBuddyCheckInEngine {
     }
     func busy(_ id: String) -> Bool { flights[id] != nil }
 
+    /// Restore once after asynchronous disk load, without replacing new state.
+    func restore(_ saved: [String: Record]) {
+        for (id, record) in saved where records[id] == nil && !touched.contains(id) { records[id] = record }
+        changed?()
+    }
+
     func reconcile(_ ids: [String]) {
         for id in Set(records.keys).union(flights.keys) {
-            guard ids.contains(id), let acc = account(id), acc.authenticated,
-                  records[id]?.identity == acc.identity else { reset(id); continue }
+            guard ids.contains(id) else { reset(id); continue }
+            // nil means identity is still resolving/revoked, not logout. Hide
+            // and cancel while unresolved; keep opt-in until identity is known.
+            guard let acc = account(id) else { cancel(id); continue }
+            guard acc.authenticated, records[id]?.identity == acc.identity else { reset(id); continue }
             if !acc.enabled { cancel(id) }
         }
     }
     func reset(_ id: String) {
+        touched.insert(id)
         cancel(id)
-        records[id] = nil
-        changed?()
+        if records.removeValue(forKey: id) != nil { changed?() }
     }
     private func cancel(_ id: String) {
-        flights.removeValue(forKey: id)?.task.cancel()
-        changed?()
+        if let flight = flights.removeValue(forKey: id) {
+            flight.task.cancel()
+            changed?()
+        }
     }
     func setAutomatic(_ enabled: Bool, id: String) {
         guard let acc = account(id), acc.region == .china, acc.authenticated else { return }
@@ -182,9 +197,10 @@ final class WorkBuddyCheckInEngine {
             let summary = try await transport(acc, "/billing/meter/get-user-resource-summary")
             guard valid(acc, intent, generation) else { return }
             let json = try Self.decode(summary)
-            guard Self.code(json) == 0, let data = json["data"] as? [String: Any],
-                  let balance = Self.number(data["TotalCredits"]) else { throw Failure.invalidResponse }
-            records[id]?.balance = balance
+            guard Self.code(json) == 0, let data = json["data"] as? [String: Any] else { throw Failure.invalidResponse }
+            let credits = WorkBuddyCreditSummary.parse(data)
+            records[id]?.credits = credits
+            records[id]?.balance = credits.remainingCredits
             records[id]?.retryAfter = nil
         } catch {
             guard valid(acc, intent, generation) else { return }

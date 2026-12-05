@@ -6,8 +6,10 @@ Run from the repository root:
 python3 scripts/test_workbuddy_checkin.py
 ```
 
-This performs 50 static contracts, then **compiles the real production**
-`WorkBuddyRegion.swift` + `WorkBuddyCheckInEngine.swift` with `main.swift`
+This performs the check-in static contracts, the OAuth safety suite, and the
+cache/credits/UI structural suite. With Swift available it **compiles the real
+production** `WorkBuddyRegion.swift` + `WorkBuddyCreditSummary.swift` +
+`WorkBuddyCheckInEngine.swift` with `main.swift`
 using `swiftc -swift-version 5 -parse-as-library` when available. Fixtures
 inject time, account eligibility and deterministic HTTP envelopes: no
 URLSession, Keychain, UserDefaults, live account or billing request is used.
@@ -52,10 +54,20 @@ No CI workflow has been modified or triggered.
 
 ## Integration design and limits
 
-- `WorkBuddyCheckInSection` is attached after the existing provider quota section.
-  The existing generic quota adapter has no WorkBuddy OAuth pool support, so
-  this section shows the actual `TotalCredits` balance without inventing a quota
-  pool or changing other providers' quota adapters.
+- `WorkBuddyCheckInSection` replaces the unsupported generic quota card for
+  WorkBuddy OAuth instances, rather than adding a duplicate section/watcher.
+  It has stable plan/extra/remaining/action rows, a domestic-only auto switch,
+  a title-right refresh slot, and reserved footer reward/status lines.
+- `CreditGroups.Kind` maps `plan_base` + `plan_bonus` to plan credits and `addon`
+  + `benefit` to extra credits, explicitly labelled. Each metric is optional;
+  absent categories or incomplete member fields produce `—`, never zero or
+  derived usage. `TotalCredits` is the direct remaining balance.
+- Details: [cache/credits regression coverage](../workbuddy-cache-tests/README.md).
+  UI and engine getters read only a credential-free in-memory snapshot. Keychain
+  resolution and OAuth snapshot/rotation run in detached workers; record coding
+  and persistence use a separate actor with revision and unchanged-state guards.
+  Restored opt-in waits for identity resolution, and reset tombstones prevent
+  an earlier asynchronous disk snapshot from resurrecting a deleted identity.
 - Supported instances use the existing WorkBuddy OAuth Keychain accounts and
   `WorkBuddyChinaOAuthManager` refresh singleflight. API-key-mode instances are
   unchanged. No new credential store or account login flow is introduced.

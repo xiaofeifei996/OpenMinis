@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 WB = ROOT / 'src/ios/Providers/WorkBuddy'
 engine = (WB / 'WorkBuddyCheckInEngine.swift').read_text()
 store = (WB / 'WorkBuddyCheckInStore.swift').read_text()
+credits = (WB / 'WorkBuddyCreditSummary.swift').read_text()
 ui = (WB / 'WorkBuddyCheckInSection.swift').read_text()
 app = (ROOT / 'src/ios/MinisApp.swift').read_text()
 config = (ROOT / 'src/ios/Providers/ProviderConfigStore.swift').read_text()
@@ -42,14 +43,14 @@ check('case authentication, network, server, invalidResponse, unconfirmed' in en
 check('ProviderConfigStore.shared.instances.filter' in store and 'activeProvider' not in store, 'foreground scheduler visits every opted-in instance')
 check('withTaskGroup' in store and 'Task { await WorkBuddyCheckInStore.shared.onActive() }' in app, 'foreground billing is nonblocking and independent')
 check('WorkBuddyCheckInSection(instance: instance)' in (ROOT / 'src/ios/Views/Providers/ProviderInstanceDetailView.swift').read_text(), 'native detail section is wired after quota')
-check('today_credit' in engine and 'TotalCredits' in engine and 'Reward not reported by server' in ui, 'actual reward and refreshed balance; missing reward stays unknown')
+check('today_credit' in engine and 'TotalCredits' in credits and 'WorkBuddyCreditSummary.parse(data)' in engine and 'Reward not reported by server' in ui, 'actual reward and refreshed balance; missing reward stays unknown')
 check(not re.search(r'^\s*(for|while|repeat)\b', engine[engine.index('func run('):engine.index('private func valid(')], re.M), 'no retry/poll loop in request gate')
 check('Today' not in ''.join(p.name for p in WB.glob('*CheckIn*')), 'no removed Today integration included')
 for name in ['WorkBuddyCheckInEngine.swift', 'WorkBuddyCheckInStore.swift', 'WorkBuddyCheckInSection.swift']:
     check(project.count('/* ' + name + ' in Sources */') == 2 and project.count('path = ' + name + ';') == 1, 'Xcode source registered exactly once: ' + name)
 localized = json.loads((ROOT / 'src/ios/Localizable.xcstrings').read_text())['strings']
 keys = set(re.findall(r'(?:Text|Toggle|Label)\("([^"\\]+)"', ui))
-keys.update(re.findall(r'return "([^"\\]+)"', ui))
+keys.update(k for k in re.findall(r'return "([^"\\]+)"', ui) if k.strip() and k != '—')
 keys.update(re.findall(r'String\(localized: "([^"\\]+)"', ui))
 keys.update(['Trial already claimed','Claim one-time trial','Checked in today','Daily check-in','WorkBuddy trial','WorkBuddy check-in'])
 for key in sorted(keys):
@@ -66,12 +67,15 @@ print(f'PASS {checks} static contracts')
 # Existing CI already invokes this entry point with --require-swift.
 subprocess.run([sys.executable, str(ROOT / 'scripts/test_workbuddy_oauth.py'),
                 *(['--require-swift'] if '--require-swift' in sys.argv else [])], check=True)
+subprocess.run([sys.executable, str(ROOT / 'scripts/test_workbuddy_cache.py'),
+                *(['--require-swift'] if '--require-swift' in sys.argv else [])], check=True)
 if not compiler:
     print('SKIP Swift runtime: swiftc unavailable; production engine fixtures NOT executed')
     sys.exit(1 if '--require-swift' in sys.argv else 0)
 with tempfile.TemporaryDirectory(prefix='workbuddy-offline-') as tmp:
     binary = Path(tmp) / 'workbuddy-checkin-tests'
     subprocess.run([compiler, '-swift-version', '5', '-parse-as-library',
-                    str(WB / 'WorkBuddyRegion.swift'), str(WB / 'WorkBuddyCheckInEngine.swift'),
+                    str(WB / 'WorkBuddyRegion.swift'), str(WB / 'WorkBuddyCreditSummary.swift'),
+                    str(WB / 'WorkBuddyCheckInEngine.swift'),
                     str(ROOT / 'scripts/workbuddy-checkin-tests/main.swift'), '-o', str(binary)], check=True)
     subprocess.run([str(binary)], check=True)

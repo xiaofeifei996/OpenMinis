@@ -9,21 +9,29 @@ final class WorkBuddyOAuthCredentialGate: @unchecked Sendable {
 
     struct Stamp: Equatable, Sendable {
         let instanceId: String
-        fileprivate let generation: UUID
+        let generation: UUID
     }
     private struct Flight {
         let stamp: Stamp
         let id: UUID
         let cancel: () -> Void
     }
+    // Never hold this short lock while doing persistence. UI stamp checks must
+    // not queue behind a Keychain read/rotation on the I/O lock below.
+    private let generationLock = NSLock()
     private let lock = NSLock()
     private var generations: [String: UUID] = [:]
     private var flights: [String: Flight] = [:]
 
     private func stampLocked(_ instanceId: String) -> Stamp {
+        generationLock.lock()
+        defer { generationLock.unlock() }
         if generations[instanceId] == nil { generations[instanceId] = UUID() }
         return Stamp(instanceId: instanceId, generation: generations[instanceId]!)
     }
+
+    /// Cheap credential-free generation read, including first use.
+    func stamp(instanceId: String) -> Stamp { stampLocked(instanceId) }
 
     func snapshot<Value>(instanceId: String, read: () -> Value) -> (Stamp, Value) {
         lock.lock()
@@ -32,8 +40,8 @@ final class WorkBuddyOAuthCredentialGate: @unchecked Sendable {
     }
 
     func isCurrent(_ stamp: Stamp) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
+        generationLock.lock()
+        defer { generationLock.unlock() }
         return generations[stamp.instanceId] == stamp.generation
     }
 
@@ -42,7 +50,9 @@ final class WorkBuddyOAuthCredentialGate: @unchecked Sendable {
     @discardableResult
     func mutate<Value>(instanceId: String, write: () -> Value) -> Value {
         lock.lock()
+        generationLock.lock()
         generations[instanceId] = UUID()
+        generationLock.unlock()
         let previous = flights.removeValue(forKey: instanceId)
         let result = write()
         lock.unlock()
@@ -58,14 +68,14 @@ final class WorkBuddyOAuthCredentialGate: @unchecked Sendable {
     func commit(_ stamp: Stamp, write: () -> Bool) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        guard generations[stamp.instanceId] == stamp.generation else { return false }
+        guard isCurrent(stamp) else { return false }
         return write()
     }
 
     @discardableResult
     func register(_ stamp: Stamp, id: UUID, cancel: @escaping () -> Void) -> Bool {
         lock.lock()
-        let current = generations[stamp.instanceId] == stamp.generation
+        let current = isCurrent(stamp)
         if current { flights[stamp.instanceId] = Flight(stamp: stamp, id: id, cancel: cancel) }
         lock.unlock()
         if !current { cancel() }

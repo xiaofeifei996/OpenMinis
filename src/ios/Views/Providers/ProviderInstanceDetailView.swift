@@ -354,8 +354,14 @@ struct ProviderInstanceDetailView: View {
             // [T-provider-quota] The account's upstream balance / quota, between
             // Status and Thinking Rules (design §9.2). Hidden for a disabled
             // instance or one without a credential.
-            ProviderQuotaSection(instance: instance, consoleURL: $quotaConsoleURL)
-            WorkBuddyCheckInSection(instance: instance)
+            // WorkBuddy has a dedicated, fixed-layout credits/check-in card.
+            // The generic adapter is unsupported and would add a second quota
+            // section plus a redundant watcher for the same account.
+            if WorkBuddyCheckInStore.supports(instance) {
+                WorkBuddyCheckInSection(instance: instance)
+            } else {
+                ProviderQuotaSection(instance: instance, consoleURL: $quotaConsoleURL)
+            }
 
             // MARK: Thinking Rules (Phase 2 §3)
             // Placed directly above Models because a rule's scope is written against

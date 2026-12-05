@@ -28,7 +28,7 @@ check('NSLock()' in gate and 'Task {' not in gate and 'await ' not in gate,
 check(not re.search(r'(accessToken|refreshToken|Keychain|UserDefaults|URLSession)\s*[:=]', gate),
       'gate stores generations and cancellation only, never credential bytes')
 commit = gate[gate.index('func commit('):gate.index('func register(')]
-check(commit.index('lock.lock()') < commit.index('guard generations[') < commit.index('return write()')
+check(commit.index('lock.lock()') < commit.index('guard isCurrent(stamp)') < commit.index('return write()')
       and 'defer { lock.unlock() }' in commit, 'generation check and complete rotation share one lock')
 mutate = gate[gate.index('func mutate<'):gate.index('func invalidate(')]
 check(mutate.index('generations[instanceId] = UUID()') < mutate.index('let result = write()')
@@ -41,7 +41,7 @@ check('gate.register(stamp, id: id) { task.cancel() }' in manager,
 check('gate.snapshot(instanceId: instanceId) { read(instanceId) }' in manager
       and 'guard read(instanceId) == credentials else { return false }' in manager,
       'credential snapshot read and commit comparison are fenced')
-check('guard region(instanceId) == originalRegion,' in manager and 'instance.isEnabled' in manager
+check('guard region(instanceId) == originalRegion else' in manager and 'instance.isEnabled' in manager
       and 'instance.credentialType == .oauth' in manager, 'refresh checks live provider/region/mode/enabled before commit')
 check('!hasRefresh && expiryString == nil && credentials["workbuddy-refresh-expiry"] == nil' in manager
       and 'if !hasRefresh { throw ManagerError.refreshExpired }' in manager,
@@ -88,7 +88,7 @@ if not compiler:
     sys.exit(1 if '--require-swift' in sys.argv else 0)
 with tempfile.TemporaryDirectory(prefix='workbuddy-oauth-offline-') as tmp:
     binary = Path(tmp) / 'oauth-tests'
-    sources = ['WorkBuddyRegion.swift', 'WorkBuddyCheckInEngine.swift', 'WorkBuddyOAuthCredentialGate.swift',
+    sources = ['WorkBuddyRegion.swift', 'WorkBuddyCreditSummary.swift', 'WorkBuddyCheckInEngine.swift', 'WorkBuddyOAuthCredentialGate.swift',
                'WorkBuddyChinaOAuthFlow.swift', 'WorkBuddyChinaOAuthManager.swift', 'WorkBuddyCheckInOAuthError.swift']
     subprocess.run([compiler, '-swift-version', '5', '-parse-as-library',
                     *[str(WB / name) for name in sources], str(ROOT / 'scripts/workbuddy-oauth-tests/main.swift'),

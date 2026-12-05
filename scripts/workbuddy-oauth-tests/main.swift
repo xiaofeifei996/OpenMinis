@@ -50,6 +50,8 @@ func token(_ access: String = "rotated-access") -> WorkBuddyChinaOAuthFlow.Token
 
 // Mutable bytes are accessed ONLY inside the real gate, including detached writes.
 final class MemoryCredentials: @unchecked Sendable {
+    var writes = 0
+    var preserved = true
     var values: [String: String] = [
         "manual-oauth-token": "old-access", "workbuddy-refresh-token": "old-refresh",
         "workbuddy-access-expiry": "900", "workbuddy-refresh-expiry": "9000",
@@ -62,15 +64,15 @@ final class MemoryCredentials: @unchecked Sendable {
     var active = true
     var currentRegion: WorkBuddyRegion = .china
     var calls = 0
-    var writes = 0
-    var preserved = true
+    var writes: Int { gate.snapshot(instanceId: "a") { bytes.writes }.1 }
+    var preserved: Bool { gate.snapshot(instanceId: "a") { bytes.preserved }.1 }
     var pending: [Int: CheckedContinuation<WorkBuddyChinaOAuthFlow.Token, Error>] = [:]
     lazy var manager = WorkBuddyChinaOAuthManager(
-        gate: gate, read: { _ in self.bytes.values },
-        persist: { _, values, preserve in
-            self.writes += 1
-            self.preserved = self.preserved && preserve
-            self.bytes.values.merge(values) { _, new in new }
+        gate: gate, read: { [bytes] _ in bytes.values },
+        persist: { [bytes] _, values, preserve in
+            bytes.writes += 1
+            bytes.preserved = bytes.preserved && preserve
+            bytes.values.merge(values) { _, new in new }
         }, region: { _ in self.active ? self.currentRegion : nil },
         refresh: { refresh, domain, enterprise, region in
             self.calls += 1

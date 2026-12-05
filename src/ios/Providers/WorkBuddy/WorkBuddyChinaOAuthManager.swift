@@ -5,7 +5,7 @@ import Foundation
 @MainActor
 final class WorkBuddyChinaOAuthManager {
     static let shared = WorkBuddyChinaOAuthManager()
-    static let credentialAccounts = [
+    nonisolated static let credentialAccounts = [
         "manual-oauth-token", "workbuddy-access-expiry", "workbuddy-refresh-token",
         "workbuddy-refresh-expiry", "workbuddy-domain", "workbuddy-enterprise-id", "workbuddy-user-id"
     ]
@@ -17,9 +17,9 @@ final class WorkBuddyChinaOAuthManager {
     }
     private var refreshTasks: [String: Flight] = [:]
     private let gate: WorkBuddyOAuthCredentialGate
-    private let read: @MainActor (String) -> [String: String]
+    private let read: @Sendable (String) -> [String: String]
     /// Raw writes only. Invoked inside gate.commit; must not reenter the gate.
-    private let persist: @MainActor (String, [String: String], Bool) -> Void
+    private let persist: @Sendable (String, [String: String], Bool) -> Void
     private let region: @MainActor (String) -> WorkBuddyRegion?
     private let refresh: @MainActor (String, String?, String?, WorkBuddyRegion) async throws -> WorkBuddyChinaOAuthFlow.Token
     private let now: @MainActor () -> Date
@@ -27,14 +27,14 @@ final class WorkBuddyChinaOAuthManager {
     // Injection compiles this exact manager in offline fixtures, without a
     // Keychain, configuration singleton, URLSession or live account.
     init(gate: WorkBuddyOAuthCredentialGate = .shared,
-         read: @escaping @MainActor (String) -> [String: String] = { id in
+         read: @escaping @Sendable (String) -> [String: String] = { id in
              var values: [String: String] = [:]
              for account in WorkBuddyChinaOAuthManager.credentialAccounts {
                  values[account] = ProviderKeychainHelper.loadOAuthString(instanceId: id, account: account)
              }
              return values
          },
-         persist: @escaping @MainActor (String, [String: String], Bool) -> Void = { id, values, preserve in
+         persist: @escaping @Sendable (String, [String: String], Bool) -> Void = { id, values, preserve in
              ProviderKeychainHelper.writeWorkBuddyOAuthRotation(values, instanceId: id,
                                                                preservesWorkBuddyCheckIn: preserve)
          },
@@ -75,7 +75,12 @@ final class WorkBuddyChinaOAuthManager {
     func validAccessToken(instanceId: String) async throws -> String {
         try Task.checkCancellation()
         guard let currentRegion = region(instanceId) else { throw ManagerError.notSignedIn }
-        let (stamp, credentials) = gate.snapshot(instanceId: instanceId) { read(instanceId) }
+        let gate = self.gate, read = self.read
+        let (stamp, credentials) = await Task.detached(priority: .userInitiated) {
+            gate.snapshot(instanceId: instanceId) { read(instanceId) }
+        }.value
+        try Task.checkCancellation()
+        guard gate.isCurrent(stamp), region(instanceId) == currentRegion else { throw CancellationError() }
         guard let access = credentials["manual-oauth-token"], !access.isEmpty else {
             throw ManagerError.notSignedIn
         }
@@ -106,11 +111,14 @@ final class WorkBuddyChinaOAuthManager {
                                           credentials: credentials, region: currentRegion)
         }
         refreshTasks[instanceId] = Flight(id: id, stamp: stamp, task: task)
-        gate.register(stamp, id: id) { task.cancel() }
+        _ = await Task.detached(priority: .userInitiated) {
+            gate.register(stamp, id: id) { task.cancel() }
+        }.value
         defer {
             // An invalidated task may finish after a replacement refresh began.
             if refreshTasks[instanceId]?.id == id { refreshTasks[instanceId] = nil }
-            gate.unregister(stamp, id: id)
+            // Cleanup also must not block UI behind another credential read.
+            Task.detached { gate.unregister(stamp, id: id) }
         }
         let result = try await task.value
         try Task.checkCancellation()
@@ -141,15 +149,22 @@ final class WorkBuddyChinaOAuthManager {
         else if let seconds = token.refreshExpiresIn { values["workbuddy-refresh-expiry"] = String(timestamp + Double(seconds)) }
         if let domain = token.domain, !domain.isEmpty { values["workbuddy-domain"] = domain }
 
-        // No awaits between instance validation and commit (both on MainActor).
-        // Gate excludes synchronous Remove/import/UID mutations on ANY thread;
-        // snapshot equality additionally detects externally changed credentials.
-        guard region(instanceId) == originalRegion,
-              gate.commit(stamp, write: {
-                  guard read(instanceId) == credentials else { return false }
-                  persist(instanceId, values, /* preservesWorkBuddyCheckIn: true */ true)
-                  return true
-              }) else { throw CancellationError() }
+        // The gate still owns compare + all rotated fields atomically. Move
+        // slow Keychain work off MainActor; config mutations invalidate the
+        // same stamp synchronously, including disable/retype/removal.
+        guard region(instanceId) == originalRegion else { throw CancellationError() }
+        let gate = self.gate, read = self.read, persist = self.persist
+        let rotation = values
+        let committed = await Task.detached(priority: .userInitiated) {
+            guard !Task.isCancelled else { return false }
+            return gate.commit(stamp, write: {
+                guard read(instanceId) == credentials else { return false }
+                persist(instanceId, rotation, /* preservesWorkBuddyCheckIn: true */ true)
+                return true
+            })
+        }.value
+        try Task.checkCancellation()
+        guard committed, gate.isCurrent(stamp), region(instanceId) == originalRegion else { throw CancellationError() }
         return token.accessToken
     }
 }

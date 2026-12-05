@@ -136,6 +136,15 @@ for term in ["all six group enums", "expired seconds milliseconds and microsecon
     check(term in fixture, "runtime fixture source covers: " + term)
 check("URLSession(" not in fixture and "ProviderKeychainHelper" not in fixture
       and "synthetic-not-real" in fixture, "fixtures construct requests only, using synthetic credentials")
+check("FileHandle.standardError.write" in fixture
+      and all(term in fixture for term in ["RUN Swift credits:", "FAIL Swift credits:", "#fileID", "#line"]),
+      "Swift fixture case and assertion location survive piped stdout buffering on failure")
+presentation_fixture = fixture[fixture.index('try await test("official structure'):
+                               fixture.index('try await test("all six official plan')]
+check('Locale(identifier: "en_US")' in presentation_fixture
+      and 'planText == "250 / 1,000"' in presentation_fixture
+      and 'extraText == "40 / 300"' in presentation_fixture,
+      "exact US grouping assertion uses en_US, not Apple's ungrouped en_US_POSIX")
 fixture_json = json.loads((FIXTURES / "official-structure.json").read_text())
 packs = fixture_json["user_entitlement_pack_list"]
 check(fixture_json["code"] == 0 and len(packs) == 4

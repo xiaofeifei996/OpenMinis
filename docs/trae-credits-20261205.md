@@ -66,3 +66,15 @@ python3 scripts/test_trae_credits.py --require-swift
 入口先检查源码契约、Xcode 注册、工作流引用存在、本地化和合成 fixture 形状。有 swiftc 才编译**生产** Protocol/CheckInEngine/CreditSummary/CreditRefreshEngine 和 `scripts/trae-credit-tests/main.swift`；不是 Python 复刻算法。55 组 Swift fixture（续作前已有 52 组，追加 3 组）覆盖正常两类、endpoint、组枚举、quota 优先级、单位、小数、零、缺失、隐藏、过期、未来、无限、unknown、错误、取消和账户/epoch 竞态，以及真实签到引擎 claim/确认后第二次权益刷新、同账户旧飞行和跨实例并行隔离。fixture 是明确合成数据，既不是截图也不是线上返回。
 
 没有 swiftc 时明确 SKIP，`--require-swift` 必须非零失败；静态通过不等于 Swift 已编译或运行，更不代表完整 iOS 构建/设备 UI 已验证。工作流仅补接既有检查步骤，本次不触发 CI、不 push。完整测试结果、限制及本地提交信息归档在 shared 同目录的 `credits-implementation-report.md`。
+
+### CI 47529261467 的 fixture 地区契约修复
+
+原 HEAD `d13c7f6` 的积分 fixture 已编译，但执行时顶层抛出 `FixtureError.failed("unexpected result")`，触发 SIGTRAP。只读下载的 Swift job `145702567992` 完整日志确认了运行阶段失败；日志没有保留积分 PASS 行，**不能用 stdout 空缺推断具体 case**。
+
+定点审查发现确定性矛盾：首组 `official structure fixture drives real plan extra and endpoint presentation` 的原第 105 行要求 `250 / 1,000`，却在第 104 行指定 `en_US_POSIX`。Apple ICU 的该地区 `decimalFormat` 是 `0.######`，没有千分位，1000 应显示为 `1000` 而非 `1,000`。这不是权益数据、积分单位或生产汇总错误。官方结构合成数据不变：General plan 250/1000、extra 40/300、remaining 1010；Work remaining 125。
+
+地区定义证据：[Apple ICU en_US_POSIX.txt](https://github.com/apple-oss-distributions/ICU/blob/9e80977766f830c93e3cdae3d5628997e1a61b63/icu/icu4c/source/data/locales/en_US_POSIX.txt)，下载内容 SHA256 `9478ae36e037a8a035443cca42a825343ef177d6f8f8e60a33eb2d88dc6db7c6`。Alpine 的上游 ICU 74 在此存在地区数据差异，不能将其格式化结果充当 Apple Foundation 或 Swift 的运行证据。
+
+修复仅把**要求美式分组的该组**地区改为 `en_US`，保留全部精确数值和字符串断言；另一组不测试千分位的 POSIX 小数测试保持不动。不修改生产解析/刷新/formatter，不修改合成 JSON，不改变 unknown、endpoint 隔离、自动撤销或请求资格。
+
+每组执行前及失败时通过 `FileHandle.standardError.write` 直接写出 RUN/FAIL + case 名，断言附 `#fileID:#line`；PASS 与合成演示输出亦走 stderr，不依赖 `tee` 管道下的 stdout 缓冲。静态检查新增对应契约。诊断仍重新抛出原错误，未删除或吞掉断言。修复环境没有 swiftc，必须由后续具备 Apple Swift 的核查确认 55 组运行结果；此次不 push、不重跑 CI。

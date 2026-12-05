@@ -4,8 +4,14 @@ private typealias Summary = TraeCreditSummary
 private typealias Wire = TraeCheckInProtocol
 private let fixedNow = Date(timeIntervalSince1970: 1_800_000_000)
 private enum FixtureError: Error { case failed(String) }
-private func expect(_ condition: Bool, _ message: String = "unexpected result") throws {
-    if !condition { throw FixtureError.failed(message) }
+private func report(_ message: String) {
+    // Bypass stdout/stdio buffering: CI pipes output through tee and a thrown
+    // top-level error can trap before buffered PASS/case diagnostics are flushed.
+    FileHandle.standardError.write(Data((message + "\n").utf8))
+}
+private func expect(_ condition: Bool, _ message: String = "unexpected result",
+                    file: StaticString = #fileID, line: UInt = #line) throws {
+    if !condition { throw FixtureError.failed("\(file):\(line): \(message)") }
 }
 private func jsonReply(_ root: Any, status: Int = 200) throws -> Wire.Reply {
     Wire.Reply(status: status, data: try JSONSerialization.data(withJSONObject: root))
@@ -89,9 +95,15 @@ struct TraeCreditFixtures {
     static func main() async throws {
         var count = 0
         func test(_ name: String, _ body: @MainActor () async throws -> Void) async throws {
-            try await body()
+            report("RUN Swift credits: \(name)")
+            do {
+                try await body()
+            } catch {
+                report("FAIL Swift credits: \(name): \(error)")
+                throw error
+            }
             count += 1
-            print("PASS Swift credits: \(name)")
+            report("PASS Swift credits: \(name)")
         }
         try await test("official structure fixture drives real plan extra and endpoint presentation") {
             let file = URL(fileURLWithPath: CommandLine.arguments[1])
@@ -101,10 +113,14 @@ struct TraeCreditFixtures {
             try expect(general.plan.used == 250 && general.plan.total == .finite(1000))
             try expect(general.extra.used == 40 && general.extra.total == .finite(300))
             try expect(general.remaining == .finite(1010) && work.remaining == .finite(125))
-            let locale = Locale(identifier: "en_US_POSIX")
-            try expect(TraeCreditDisplay.usedTotal(general.plan, locale: locale) == "250 / 1,000")
-            try expect(TraeCreditDisplay.usedTotal(general.extra, locale: locale) == "40 / 300")
-            print("SYNTHETIC, NOT ACCOUNT DATA: General plan \(TraeCreditDisplay.usedTotal(general.plan, locale: locale)); extra \(TraeCreditDisplay.usedTotal(general.extra, locale: locale)); remaining \(TraeCreditDisplay.amount(general.remaining, locale: locale)); Work remaining \(TraeCreditDisplay.amount(work.remaining, locale: locale))")
+            // This asserts US grouping, not POSIX machine-number formatting.
+            // Apple's en_US_POSIX decimal pattern is 0.###### (no grouping).
+            let locale = Locale(identifier: "en_US")
+            let planText = TraeCreditDisplay.usedTotal(general.plan, locale: locale)
+            let extraText = TraeCreditDisplay.usedTotal(general.extra, locale: locale)
+            try expect(planText == "250 / 1,000", "General plan used/total: \(planText)")
+            try expect(extraText == "40 / 300", "General extra used/total: \(extraText)")
+            report("SYNTHETIC, NOT ACCOUNT DATA: General plan \(planText); extra \(extraText); remaining \(TraeCreditDisplay.amount(general.remaining, locale: locale)); Work remaining \(TraeCreditDisplay.amount(work.remaining, locale: locale))")
         }
         try await test("all six official plan product enums without group") {
             for product in [0, 1, 4, 6, 8, 100] {
@@ -486,6 +502,6 @@ struct TraeCreditFixtures {
             await h.engine.refresh("a")
             try expect(h.calls["a"] == nil && h.engine.record("a") == nil)
         }
-        print("PASS \(count) production Swift credit fixture groups (offline; no vendor requests)")
+        report("PASS \(count) production Swift credit fixture groups (offline; no vendor requests)")
     }
 }

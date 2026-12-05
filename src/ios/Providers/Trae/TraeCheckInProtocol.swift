@@ -4,14 +4,21 @@ import CoreFoundation
 import FoundationNetworking
 #endif
 
-/// Wire reference: shared/sign-backup/sign.py:137-174, NOT an official schema.
-/// Unknown/malformed status is never permission to claim. Credit fields are
-/// deliberately ignored: neither balance nor today's reward is established.
+/// Wire reference: shared/sign-backup/sign.py:137-174, NOT an official schema;
+/// it is a project-local response reference. Only its explicit status `credits`
+/// value is surfaced separately; it is never treated as a balance, remaining
+/// quota, or today's reward.
 enum TraeCheckInProtocol {
     enum Endpoint: String, Sendable { case status, claim }
     struct Reply: Sendable {
         let status: Int
         let data: Data
+    }
+    struct Status: Sendable {
+        let checkedIn: Bool
+        /// Check-in dashboard-reported value; not an entitlement balance,
+        /// remaining quota, or today's reward.
+        let reportedCredits: Double?
     }
     enum Failure: Error, Equatable, Sendable {
         case authentication, unsupportedAccount, network, offline, timeout, tls, server, invalidResponse, unconfirmed
@@ -101,7 +108,7 @@ enum TraeCheckInProtocol {
         return root
     }
 
-    static func checkedIn(_ reply: Reply) throws -> Bool {
+    static func status(_ reply: Reply) throws -> Status {
         let root = try object(reply)
         if let data = root["data"], !(data is [String: Any]) { throw Failure.invalidResponse }
         let body = root["data"] as? [String: Any] ?? root
@@ -109,14 +116,27 @@ enum TraeCheckInProtocol {
             guard let code = integer(item["code"]) else { throw Failure.invalidResponse }
             guard code == 0 else { throw Failure.server }
         }
-        guard let number = body["checked_in"] as? NSNumber,
-              CFGetTypeID(number) == CFBooleanGetTypeID() else { throw Failure.invalidResponse }
+        guard let checked = body["checked_in"] as? NSNumber,
+              CFGetTypeID(checked) == CFBooleanGetTypeID() else { throw Failure.invalidResponse }
         // Reject conflicting envelopes rather than choose a convenient truth.
         if root["data"] != nil, let outer = root["checked_in"] {
             guard let flag = outer as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID(),
-                  flag.boolValue == number.boolValue else { throw Failure.invalidResponse }
+                  flag.boolValue == checked.boolValue else { throw Failure.invalidResponse }
         }
-        return number.boolValue
+        // The local sign-dashboard reference displays status.credits verbatim
+        // when present. Accept only finite nonnegative JSON numbers; absent,
+        // null, or malformed values stay unknown and never affect check-in.
+        let reported: Double?
+        if let value = body["credits"] as? NSNumber,
+           CFGetTypeID(value) != CFBooleanGetTypeID(),
+           value.doubleValue.isFinite, value.doubleValue >= 0 {
+            reported = value.doubleValue
+        } else { reported = nil }
+        return Status(checkedIn: checked.boolValue, reportedCredits: reported)
+    }
+
+    static func checkedIn(_ reply: Reply) throws -> Bool {
+        try status(reply).checkedIn
     }
 
     static func acceptedClaim(_ reply: Reply) throws {

@@ -11,6 +11,7 @@ on:
       - fix/workbuddy-checkin-ui-20261205
       - feature/trae-checkin-20261205
       - fix/trae-checkin-ui-20261205
+      - fix/trae-credit-missing-usage-20261206
   pull_request:
     branches:
       - main

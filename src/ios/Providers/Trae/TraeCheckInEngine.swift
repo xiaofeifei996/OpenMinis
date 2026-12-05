@@ -15,6 +15,7 @@ final class TraeCheckInEngine {
     }
     struct Record: Equatable {
         var checkedIn: Bool?
+        var statusCredits: Double? = nil
         var error: Wire.Failure?
     }
     private struct Flight {
@@ -93,7 +94,8 @@ final class TraeCheckInEngine {
             await Task.yield() // Publish flight before a synchronous fixture replies.
             do {
                 try self.validate(acc, flightID)
-                let first = try Wire.checkedIn(try await self.transport(acc, .status))
+                let firstStatus = try Wire.status(try await self.transport(acc, .status))
+                let first = firstStatus.checkedIn
                 try self.validate(acc, flightID)
                 // Each new visible foreground entry queries status, even when
                 // previously true. Cooldown gates claims, never invents a day.
@@ -101,15 +103,15 @@ final class TraeCheckInEngine {
                 let statusOnly = intent == .status || (intent == .automatic
                     && (self.automatic[id] != true || cooling))
                 if first || statusOnly {
-                    self.records[id] = (acc, Record(checkedIn: first))
+                    self.records[id] = (acc, Record(checkedIn: first, statusCredits: firstStatus.reportedCredits))
                 } else {
                     // ONLY a successful status with a literal false reaches here.
                     try Wire.acceptedClaim(try await self.transport(acc, .claim))
                     try self.validate(acc, flightID)
-                    let confirmed = try Wire.checkedIn(try await self.transport(acc, .status))
+                    let confirmation = try Wire.status(try await self.transport(acc, .status))
                     try self.validate(acc, flightID)
-                    guard confirmed else { throw Wire.Failure.unconfirmed }
-                    self.records[id] = (acc, Record(checkedIn: true))
+                    guard confirmation.checkedIn else { throw Wire.Failure.unconfirmed }
+                    self.records[id] = (acc, Record(checkedIn: true, statusCredits: confirmation.reportedCredits))
                 }
             } catch {
                 // Cancellation/account changes never publish an old response.

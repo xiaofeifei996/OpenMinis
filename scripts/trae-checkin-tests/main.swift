@@ -215,8 +215,20 @@ struct TraeCheckInFixtures {
         await test("oversize response rejected") {
             fails(.invalidResponse) { _ = try Wire.checkedIn(reply(String(repeating: " ", count: 1_048_577))) }
         }
-        await test("credit semantics not inferred") {
-            expect((try? Wire.checkedIn(reply("{\"checked_in\":false,\"credits\":999,\"extra_credits\":5,\"did_checked_in\":true}"))) == false, "only checked_in")
+        await test("status credits are separately captured only from a finite nonnegative JSON number") {
+            let flat = try! Wire.status(reply("{\"checked_in\":true,\"credits\":999.03,\"extra_credits\":5}"))
+            expect(flat.checkedIn && flat.reportedCredits == 999.03, "flat status credits")
+            let nested = try! Wire.status(reply("{\"code\":0,\"data\":{\"checked_in\":false,\"credits\":12.5}}"))
+            expect(!nested.checkedIn && nested.reportedCredits == 12.5, "nested status credits")
+            expect((try! Wire.status(reply("{\"checked_in\":false,\"credits\":0}"))).reportedCredits == 0,
+                   "explicit zero stays zero")
+            for json in ["{\"checked_in\":true}", "{\"checked_in\":true,\"credits\":null}",
+                         "{\"checked_in\":true,\"credits\":\"999.03\"}",
+                         "{\"checked_in\":true,\"credits\":true}",
+                         "{\"checked_in\":true,\"credits\":-1}"] {
+                let status = try! Wire.status(reply(json))
+                expect(status.checkedIn && status.reportedCredits == nil, "unknown status credits stay unknown")
+            }
         }
         await test("fixed request mapping") {
             let credential = Wire.Credential(token: "synthetic-jwt", deviceID: "synthetic-device", site: "china", gate: "https://api.trae.cn", apiOrigin: "https://trae-api-cn.mchost.guru")
@@ -248,10 +260,11 @@ struct TraeCheckInFixtures {
             }
         }
         await test("already checked never claims") {
-            let h = Harness([reply("{\"checked_in\":true}")])
+            let h = Harness([reply("{\"checked_in\":true,\"credits\":999.03}")])
             await h.engine.run("a", intent: .manual)
             expect(h.endpoints == ["a:status"], "no claim")
             expect(h.engine.record("a")?.checkedIn == true, "server observation")
+            expect(h.engine.record("a")?.statusCredits == 999.03, "separate dashboard value")
         }
         await test("status-only false never claims") {
             let h = Harness([reply("{\"checked_in\":false}")])
@@ -260,10 +273,36 @@ struct TraeCheckInFixtures {
             expect(h.engine.record("a")?.checkedIn == false, "literal false")
         }
         await test("manual false claim then recheck true") {
-            let h = Harness([reply("{\"checked_in\":false}"), reply("{\"code\":0}"), reply("{\"checked_in\":true}")])
+            let h = Harness([reply("{\"checked_in\":false,\"credits\":998.5}"), reply("{\"code\":0}"), reply("{\"checked_in\":true,\"credits\":999.03}")])
             await h.engine.run("a", intent: .manual)
             expect(h.endpoints == ["a:status", "a:claim", "a:status"], "two phase")
             expect(h.engine.record("a")?.checkedIn == true, "confirmed")
+            expect(h.engine.record("a")?.statusCredits == 999.03, "post-claim status value")
+        }
+        await test("missing confirmation credits never reuse preclaim or claim credits") {
+            let h = Harness([reply("{\"checked_in\":false,\"credits\":7}"),
+                             reply("{\"code\":0,\"credits\":999}"),
+                             reply("{\"checked_in\":true}")])
+            await h.engine.run("a", intent: .manual)
+            expect(h.engine.record("a")?.checkedIn == true, "confirmed only by status")
+            expect(h.engine.record("a")?.statusCredits == nil, "no stale credit fallback")
+        }
+        await test("failed refresh clears prior dashboard credits") {
+            let h = Harness([reply("{\"checked_in\":true,\"credits\":7}"), reply("{}")])
+            await h.engine.run("a", intent: .status)
+            expect(h.engine.record("a")?.statusCredits == 7, "initial observation")
+            await h.engine.run("a", intent: .status)
+            expect(h.engine.record("a")?.error == .invalidResponse, "safe response error")
+            expect(h.engine.record("a")?.statusCredits == nil, "old credits cleared")
+        }
+        await test("credits cannot authorize malformed status or nonzero business code") {
+            for json in ["{\"checked_in\":0,\"credits\":7}",
+                         "{\"credits\":7}", "{\"code\":9095,\"checked_in\":false,\"credits\":7}"] {
+                let h = Harness([reply(json)])
+                await h.engine.run("a", intent: .manual)
+                expect(h.endpoints == ["a:status"], "no claim from credits")
+                expect(h.engine.record("a")?.statusCredits == nil, "no invalid credits publication")
+            }
         }
         await test("status failure or unknown never claims") {
             for r in [reply("{}"),reply("{\"checked_in\":false}",500),reply("{\"code\":1001}"),reply("{\"checked_in\":0}"),reply("{\"code\":9095,\"checked_in\":false}")] {

@@ -32,6 +32,12 @@ struct TraeCheckInSection: View {
                 creditValues(credit?.summary) { TraeCreditDisplay.amount($0.remaining) }.bold()
             }
             .frame(minHeight: 36)
+            HStack {
+                Text("Check-in status credits").lineLimit(1)
+                Spacer()
+                Text(verbatim: checkInCredits(record)).monospacedDigit().bold()
+            }
+            .frame(minHeight: 36)
             Button {
                 Task { await store.run(instance.id, intent: .manual) }
             } label: {
@@ -119,6 +125,9 @@ struct TraeCheckInSection: View {
             } else { Text(verbatim: "—") }
         }
         .monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
+    }
+    private func checkInCredits(_ record: TraeCheckInEngine.Record?) -> String {
+        TraeCreditDisplay.amount(record?.statusCredits.map { .finite($0) })
     }
     private func status(_ record: TraeCheckInEngine.Record?) -> String {
         guard let value = record?.checkedIn else { return "—" }

@@ -816,6 +816,14 @@
         }
       }
     },
+    "Check-in status credits" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Check-in status credits" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "签到台积分" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "簽到台積分" } }
+      }
+    },
     "Base + plan bonus" : {
       "extractionState" : "manual",
       "localizations" : {

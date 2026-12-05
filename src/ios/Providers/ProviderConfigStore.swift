@@ -189,7 +189,20 @@ final class ProviderConfigStore: ObservableObject {
 
     @Published private(set) var config: ProviderConfig {
         // [T-composer-typing-lag] Any change to the config drops the entry index.
-        didSet { entryIndex = nil }
+        didSet {
+            entryIndex = nil
+            // Also covers backup/applyConfig, sync removals and bulk delete-all.
+            // Model-entry-only edits keep the existing hot-path cache behavior.
+            if oldValue.instances != config.instances {
+                for previous in oldValue.instances where previous.providerType == .workBuddyChina || previous.providerType == .workBuddyAI {
+                    let current = config.instances.first { $0.id == previous.id }
+                    if current == nil || current?.providerType != previous.providerType
+                        || current?.credentialType != previous.credentialType || current?.isEnabled != previous.isEnabled {
+                        WorkBuddyOAuthCredentialGate.shared.invalidate(instanceId: previous.id)
+                    }
+                }
+            }
+        }
     }
 
     /// [T-composer-typing-lag] Positions in `config.modelEntries` by each
@@ -4122,14 +4135,48 @@ enum ProviderKeychainHelper {
 
     static func saveOAuthString(_ value: String, instanceId: String, account: String,
                                 preservesWorkBuddyCheckIn: Bool = false, caller: String = #function) {
-        // Explicit account/token replacement must not inherit daily state or
-        // opt-in. Normal WorkBuddy refresh explicitly preserves both.
-        let replacesCheckInAccount = (account == "manual-oauth-token" || account == "workbuddy-user-id")
-            && !preservesWorkBuddyCheckIn
-            && loadOAuthString(instanceId: instanceId, account: account) != value
+        // These entry points are also called off MainActor (backup/share/RPC).
+        // Advance the generation AND write under one synchronous fence. Posting
+        // the UI reset task alone cannot revoke an in-flight OAuth refresh.
+        let write = {
+            let replacesCheckInAccount = (account == "manual-oauth-token" || account == "workbuddy-user-id")
+                && !preservesWorkBuddyCheckIn
+                && loadOAuthString(instanceId: instanceId, account: account) != value
+            if replacesCheckInAccount && account == "manual-oauth-token" {
+                // A static token must not retain a previous account's refresh
+                // token/UID/expiry. Browser login writes its new metadata after
+                // this access field. Other providers do not use these accounts.
+                clearWorkBuddyOAuthMetadataRaw(instanceId: instanceId, caller: caller)
+            }
+            writeOAuthStringRaw(value, instanceId: instanceId, account: account, caller: caller)
+            return replacesCheckInAccount
+        }
+        let replacesCheckInAccount: Bool
+        if account == "manual-oauth-token" || account.hasPrefix("workbuddy-") {
+            replacesCheckInAccount = WorkBuddyOAuthCredentialGate.shared.mutate(instanceId: instanceId, write: write)
+        } else {
+            replacesCheckInAccount = write()
+        }
         if replacesCheckInAccount {
             Task { @MainActor in WorkBuddyCheckInStore.shared.credentialsReplaced(instanceId: instanceId) }
         }
+        notifyAuthChanged(instanceId: instanceId)
+    }
+
+    /// Internal rotation sink. Caller MUST hold the gate's commit fence, after
+    /// checking the original credential snapshot and live instance. Do not call
+    /// saveOAuthString here: it would recursively acquire the nonrecursive lock.
+    /// Implicit refresh preserves check-in day/opt-in and does not advance epoch.
+    static func writeWorkBuddyOAuthRotation(_ values: [String: String], instanceId: String,
+                                            preservesWorkBuddyCheckIn: Bool) {
+        precondition(preservesWorkBuddyCheckIn)
+        for (account, value) in values {
+            writeOAuthStringRaw(value, instanceId: instanceId, account: account, caller: #function)
+        }
+        notifyAuthChanged(instanceId: instanceId)
+    }
+
+    private static func writeOAuthStringRaw(_ value: String, instanceId: String, account: String, caller: String) {
         let service = "com.openminis.app.provider.\(instanceId)"
         let deleteQuery: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -4146,7 +4193,6 @@ enum ProviderKeychainHelper {
         addQuery[kSecAttrSynchronizable as String] = true
         let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
         AppLogger(category: "Keychain").info("write oauthString instanceId=\(instanceId.prefix(8)) acct=\(account) valLen=\(value.count) addStatus=\(addStatus) caller=\(caller)")
-        notifyAuthChanged(instanceId: instanceId)
     }
 
     static func loadOAuthString(instanceId: String, account: String, caller: String = #function) -> String? {
@@ -4192,9 +4238,43 @@ enum ProviderKeychainHelper {
     }
 
     static func deleteOAuthString(instanceId: String, account: String, caller: String = #function) {
+        if account == "manual-oauth-token" || account.hasPrefix("workbuddy-") {
+            WorkBuddyOAuthCredentialGate.shared.mutate(instanceId: instanceId) {
+                if account == "manual-oauth-token" {
+                    clearWorkBuddyOAuthMetadataRaw(instanceId: instanceId, caller: caller)
+                }
+                deleteOAuthStringRaw(instanceId: instanceId, account: account, caller: caller)
+            }
+        } else {
+            deleteOAuthStringRaw(instanceId: instanceId, account: account, caller: caller)
+        }
         if account == "manual-oauth-token" || account == "workbuddy-user-id" {
             Task { @MainActor in WorkBuddyCheckInStore.shared.credentialsReplaced(instanceId: instanceId) }
         }
+        notifyAuthChanged(instanceId: instanceId)
+    }
+
+    /// Attribute-only scan: never reads credential values, and does not issue
+    /// seven pointless Keychain deletes for every unrelated provider's manual
+    /// token. Called only while the synchronous mutation fence is held.
+    private static func clearWorkBuddyOAuthMetadataRaw(instanceId: String, caller: String) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "com.openminis.app.provider.\(instanceId)",
+            kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll,
+        ]
+        var result: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let entries = result as? [[String: Any]] else { return }
+        let accounts = Set(entries.compactMap { $0[kSecAttrAccount as String] as? String })
+        for account in accounts where account.hasPrefix("workbuddy-") {
+            deleteOAuthStringRaw(instanceId: instanceId, account: account, caller: caller)
+        }
+    }
+
+    private static func deleteOAuthStringRaw(instanceId: String, account: String, caller: String) {
         let service = "com.openminis.app.provider.\(instanceId)"
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -4206,7 +4286,6 @@ enum ProviderKeychainHelper {
         syncQuery[kSecAttrSynchronizable as String] = true
         let s2 = SecItemDelete(syncQuery as CFDictionary)
         AppLogger(category: "Keychain").info("delete oauthString instanceId=\(instanceId.prefix(8)) acct=\(account) legacyStatus=\(s1) syncStatus=\(s2) caller=\(caller)")
-        notifyAuthChanged(instanceId: instanceId)
     }
 }
 

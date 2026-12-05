@@ -642,6 +642,8 @@
 		D0A0B0C0D0E0F02000000001 /* WorkBuddyCheckInEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A0B0C0D0E0F02000000002 /* WorkBuddyCheckInEngine.swift */; };
 		D0A0B0C0D0E0F02100000001 /* WorkBuddyCheckInStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A0B0C0D0E0F02100000002 /* WorkBuddyCheckInStore.swift */; };
 		D0A0B0C0D0E0F02200000001 /* WorkBuddyCheckInSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A0B0C0D0E0F02200000002 /* WorkBuddyCheckInSection.swift */; };
+		D0A0B0C0D0E0F02400000001 /* WorkBuddyCheckInOAuthError.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A0B0C0D0E0F02400000002 /* WorkBuddyCheckInOAuthError.swift */; };
+		D0A0B0C0D0E0F02300000001 /* WorkBuddyOAuthCredentialGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A0B0C0D0E0F02300000002 /* WorkBuddyOAuthCredentialGate.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -1487,6 +1489,8 @@
 		D0A0B0C0D0E0F02000000002 /* WorkBuddyCheckInEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkBuddyCheckInEngine.swift; sourceTree = "<group>"; };
 		D0A0B0C0D0E0F02100000002 /* WorkBuddyCheckInStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkBuddyCheckInStore.swift; sourceTree = "<group>"; };
 		D0A0B0C0D0E0F02200000002 /* WorkBuddyCheckInSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkBuddyCheckInSection.swift; sourceTree = "<group>"; };
+		D0A0B0C0D0E0F02400000002 /* WorkBuddyCheckInOAuthError.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkBuddyCheckInOAuthError.swift; sourceTree = "<group>"; };
+		D0A0B0C0D0E0F02300000002 /* WorkBuddyOAuthCredentialGate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkBuddyOAuthCredentialGate.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -2768,6 +2772,8 @@
 				D0A0B0C0D0E0F00200000002 /* WorkBuddyChinaOAuthManager.swift */,
 				D0A0B0C0D0E0F01400000002 /* WorkBuddyRegion.swift */,
 				D0A0B0C0D0E0F02200000002 /* WorkBuddyCheckInSection.swift */,
+				D0A0B0C0D0E0F02400000002 /* WorkBuddyCheckInOAuthError.swift */,
+				D0A0B0C0D0E0F02300000002 /* WorkBuddyOAuthCredentialGate.swift */,
 				D0A0B0C0D0E0F02100000002 /* WorkBuddyCheckInStore.swift */,
 				D0A0B0C0D0E0F02000000002 /* WorkBuddyCheckInEngine.swift */,
 			);
@@ -3192,6 +3198,8 @@
 				D0A0B0C0D0E0F00200000001 /* WorkBuddyChinaOAuthManager.swift in Sources */,
 				D0A0B0C0D0E0F01400000001 /* WorkBuddyRegion.swift in Sources */,
 				D0A0B0C0D0E0F02200000001 /* WorkBuddyCheckInSection.swift in Sources */,
+				D0A0B0C0D0E0F02400000001 /* WorkBuddyCheckInOAuthError.swift in Sources */,
+				D0A0B0C0D0E0F02300000001 /* WorkBuddyOAuthCredentialGate.swift in Sources */,
 				D0A0B0C0D0E0F02100000001 /* WorkBuddyCheckInStore.swift in Sources */,
 				D0A0B0C0D0E0F02000000001 /* WorkBuddyCheckInEngine.swift in Sources */,
 				D0A0B0C0D0E0F00100000001 /* WorkBuddyChinaOAuthFlow.swift in Sources */,

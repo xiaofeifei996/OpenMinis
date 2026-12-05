@@ -105,8 +105,9 @@ final class WorkBuddyCheckInStore: ObservableObject {
         let token: String
         do {
             token = try await WorkBuddyChinaOAuthManager.shared.validAccessToken(instanceId: acc.id)
-        } catch is CancellationError { throw CancellationError() }
-        catch { throw WorkBuddyCheckInEngine.Failure.authentication }
+        } catch {
+            throw try WorkBuddyCheckInOAuthError.failure(error)
+        }
         try Task.checkCancellation()
         // Refresh can suspend; recheck disable/logout/account changes BEFORE
         // transmitting a billing mutation with the refreshed token.

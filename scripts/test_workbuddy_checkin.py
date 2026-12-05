@@ -55,8 +55,17 @@ keys.update(['Trial already claimed','Claim one-time trial','Checked in today','
 for key in sorted(keys):
     check(key in localized and all(lang in localized[key]['localizations'] for lang in ['en','zh-Hans','zh-Hant']), 'localized EN/CN/TW: ' + key)
 check(fixtures.count('try await test(') >= 20 and 'URLSession' not in fixtures, '20+ real Swift deterministic offline fixture cases')
+check('.task(id: record?.confirmedUntil)' in ui and 'Task.sleep(for: .seconds(remaining))' in ui
+      and 'displayDate = Date()' in ui, 'visible day expires at reset via one local cancellable sleep')
+check('if checkedToday' in ui and ': checkedToday)' in ui
+      and 'engine.run' not in ui[ui.index('.task(id: record?.confirmedUntil)'):ui.index('.task(id: instance.id)')],
+      'reset refreshes display/button state only, without automatic action or billing request')
 compiler = shutil.which('swiftc')
 print(f'PASS {checks} static contracts')
+# Also compiles the actual production OAuth Manager/Flow/gate/error mapper.
+# Existing CI already invokes this entry point with --require-swift.
+subprocess.run([sys.executable, str(ROOT / 'scripts/test_workbuddy_oauth.py'),
+                *(['--require-swift'] if '--require-swift' in sys.argv else [])], check=True)
 if not compiler:
     print('SKIP Swift runtime: swiftc unavailable; production engine fixtures NOT executed')
     sys.exit(1 if '--require-swift' in sys.argv else 0)

@@ -1,6 +1,11 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+#if canImport(UIKit) && canImport(SafariServices)
 import UIKit
 import SafariServices
+#endif
 
 /// WorkBuddy China browser-login flow.
 ///
@@ -30,6 +35,8 @@ enum WorkBuddyChinaOAuthFlow {
 
     enum FlowError: LocalizedError {
         case invalidResponse
+        /// Status only, never a raw HTTP response body.
+        case http(status: Int)
         case server(code: Int, message: String)
         case timeout
         case missingToken
@@ -38,6 +45,7 @@ enum WorkBuddyChinaOAuthFlow {
         var errorDescription: String? {
             switch self {
             case .invalidResponse: return "WorkBuddy returned an invalid response."
+            case .http(let status): return "WorkBuddy request failed (HTTP \(status))."
             case .server(_, let message): return message
             case .timeout: return "WorkBuddy sign-in timed out. Please try again."
             case .missingToken: return "WorkBuddy sign-in completed without an access token."
@@ -340,6 +348,7 @@ enum WorkBuddyChinaOAuthFlow {
         return models
     }
 
+    #if canImport(UIKit) && canImport(SafariServices)
     @MainActor
     static func openAuthorizationPage(_ login: LoginState) {
         guard let presenter = UIApplication.shared.connectedScenes
@@ -359,6 +368,7 @@ enum WorkBuddyChinaOAuthFlow {
         safari.dismissButtonStyle = .close
         topController.present(safari, animated: true)
     }
+    #endif
 
     /// WorkBuddy may return lifetimes in seconds or absolute expiry timestamps.
     /// Normalize absolute millisecond timestamps before persisting them.
@@ -424,9 +434,11 @@ enum WorkBuddyChinaOAuthFlow {
         headers.forEach { request.setValue($1, forHTTPHeaderField: $0) }
 
         let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse,
-              (200...299).contains(http.statusCode),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        guard let http = response as? HTTPURLResponse else { throw FlowError.invalidResponse }
+        guard (200...299).contains(http.statusCode) else {
+            throw FlowError.http(status: http.statusCode)
+        }
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw FlowError.invalidResponse
         }
         let code: Int

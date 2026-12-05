@@ -7,6 +7,7 @@ on:
       - fix/raccoon-429-diagnostics-20261201
       - fix/raccoon-200109-risk-control-20261201
       - fix/probe-empty-reply-20261201
+      - feature/workbuddy-checkin-20261205
   pull_request:
     branches:
       - main
@@ -37,6 +38,32 @@ jobs:
         run: |
           xcodebuild -version
           swift --version
+
+      - name: Test native WorkBuddy check-in with actual Swift
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/workbuddy-checkin
+          python3 scripts/test_workbuddy_checkin.py --require-swift 2>&1 | tee build/workbuddy-checkin/tests.log
+          for file in \
+            src/ios/Providers/WorkBuddy/WorkBuddyCheckInStore.swift \
+            src/ios/Providers/WorkBuddy/WorkBuddyCheckInSection.swift \
+            src/ios/Providers/ProviderConfigStore.swift \
+            src/ios/Providers/WorkBuddy/WorkBuddyChinaOAuthManager.swift \
+            src/ios/Views/Providers/ProviderInstanceDetailView.swift \
+            src/ios/MinisApp.swift
+          do
+            swiftc -frontend -parse "$file"
+          done
+
+      - name: Upload WorkBuddy check-in test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: workbuddy-checkin-tests-${{ github.sha }}
+          path: build/workbuddy-checkin/
+          if-no-files-found: warn
 
       - name: Test Raccoon 429 diagnostics with actual Swift
         shell: bash

@@ -22,6 +22,9 @@ private func reply(_ packs: [Any], extras: [String: Any] = [:]) throws -> Wire.R
     root["user_entitlement_pack_list"] = packs
     return try jsonReply(root)
 }
+private func balances(trae: Any = 73, combined: Any = 173) -> [String: Any] {
+    ["balance_summary": [["source": 1, "total_balance": trae]], "total_balance": combined]
+}
 private func pack(product: Int = 1, group: Int? = 0, endpoint: Int? = 0,
                   limit: Any? = 100, used: Any? = 20, hidden: Bool? = false,
                   start: Any? = nil, end: Any? = nil, expire: Any? = nil) -> [String: Any] {
@@ -121,6 +124,189 @@ struct TraeCreditFixtures {
             try expect(planText == "250 / 1,000", "General plan used/total: \(planText)")
             try expect(extraText == "40 / 300", "General extra used/total: \(extraText)")
             report("SYNTHETIC, NOT ACCOUNT DATA: General plan \(planText); extra \(extraText); remaining \(TraeCreditDisplay.amount(general.remaining, locale: locale)); Work remaining \(TraeCreditDisplay.amount(work.remaining, locale: locale))")
+        }
+        try await test("direct TRAE source balance wins even with missing usage") {
+            let value = try parse([pack(used: nil)], extras: balances())
+            try expect(value.reportedTraeBalance == .finite(73) && value.traeRemainingBalance == .finite(73))
+            try expect(value.endpoints[.general]?.plan.used == nil && value.endpoints[.general]?.remaining == nil)
+            try expect(value.hasUnreportedValues)
+        }
+        try await test("unknown category product and scope never erase legal direct balances") {
+            for p in [pack(group: 99), pack(product: 999, group: nil), pack(endpoint: 99)] {
+                let value = try parse([p], extras: balances())
+                try expect(value.traeRemainingBalance == .finite(73) && value.reportedCombinedBalance == .finite(173))
+                try expect(value.endpoints[.general]?.remaining == nil)
+            }
+        }
+        try await test("TRAE and combined balances stay distinct and never pollute endpoints") {
+            let value = try parse([pack(), pack(endpoint: 1, limit: 40, used: 5)], extras: balances())
+            try expect(value.reportedTraeBalance == .finite(73) && value.reportedCombinedBalance == .finite(173))
+            try expect(value.traeRemainingBalance == .finite(73))
+            try expect(value.endpoints[.general]?.remaining == .finite(80) && value.endpoints[.work]?.remaining == .finite(35))
+            let packsOnly = try parse([pack()])
+            try expect(packsOnly.reportedCombinedBalance == nil && packsOnly.traeRemainingBalance == .finite(80))
+        }
+        try await test("source two and combined total alone are never a TRAE balance") {
+            let extras: [String: Any] = ["balance_summary": [["source": 2, "total_balance": 900]],
+                                         "total_balance": 901, "credits": 999, "extra_credits": 888]
+            let empty = try parse([], extras: extras)
+            try expect(empty.reportedTraeBalance == nil && empty.traeRemainingBalance == nil)
+            try expect(empty.reportedCombinedBalance == .finite(901) && empty.endpoints[.general]?.remaining == nil)
+            try expect(parse([pack()], extras: extras).traeRemainingBalance == .finite(80))
+        }
+        try await test("first duplicate source wins without summing or skipping invalid first match") {
+            for (index, first) in ([12, "12", NSNull(), false] as [Any]).enumerated() {
+                let value = try parse([pack()], extras: ["balance_summary": [
+                    ["source": 2, "total_balance": 999], ["source": 1, "total_balance": first],
+                    ["source": 1, "total_balance": 50]]])
+                let valid = index == 0
+                try expect(value.reportedTraeBalance == (valid ? .finite(12) : nil))
+                try expect(value.traeRemainingBalance == .finite(valid ? 12 : 80))
+            }
+            let missing = try parse([pack()], extras: ["balance_summary": [
+                ["source": 1], ["source": 1, "total_balance": 50]]])
+            try expect(missing.reportedTraeBalance == nil && missing.traeRemainingBalance == .finite(80))
+        }
+        try await test("source requires a nonboolean integer JSON number not a coerced enum") {
+            for source in ["1", true, false, NSNull(), 1.5, -1, 2, [1]] as [Any] {
+                let value = try parse([pack()], extras: ["balance_summary": [
+                    ["source": source, "total_balance": 999], ["source": 1.0, "total_balance": 12]]])
+                try expect(value.reportedTraeBalance == .finite(12))
+            }
+        }
+        try await test("direct zero minus one fractional and large finite numbers are valid") {
+            let cases: [(Double, Summary.Amount)] = [(0, .finite(0)), (-1, .unlimited),
+                (12.25, .finite(12.25)), (1e308, .finite(1e308))]
+            for (raw, expected) in cases {
+                let value = try parse([], extras: balances(trae: raw, combined: raw))
+                try expect(value.reportedTraeBalance == expected && value.reportedCombinedBalance == expected)
+                try expect(value.traeRemainingBalance == expected && value.endpoints[.general]?.remaining == nil)
+            }
+        }
+        try await test("direct strings Bool null other negatives and structures cannot become numbers") {
+            for raw in ["12", "0", "-1", "1e309", "NaN", "Infinity", "", true, false,
+                        NSNull(), -2, -0.5, [1], ["value": 1]] as [Any] {
+                let value = try parse([pack()], extras: balances(trae: raw, combined: raw))
+                try expect(value.reportedTraeBalance == nil && value.reportedCombinedBalance == nil)
+                try expect(value.traeRemainingBalance == .finite(80))
+            }
+        }
+        try await test("malformed balance summary is ignorable for strict pack fallback") {
+            for raw in [NSNull(), "broken", true, 1, ["source": 1], [1, NSNull(), "row"]] as [Any] {
+                let value = try parse([pack()], extras: ["balance_summary": raw, "total_balance": 19])
+                try expect(value.reportedTraeBalance == nil && value.traeRemainingBalance == .finite(80))
+                try expect(value.reportedCombinedBalance == .finite(19))
+            }
+        }
+        try await test("direct balance without absent or null packlist keeps details unknown") {
+            for direct in [balances(), ["total_balance": 0],
+                           ["balance_summary": [["source": 1, "total_balance": -1]]]] as [[String: Any]] {
+                for nullList in [false, true] {
+                    var root = direct
+                    if nullList { root["user_entitlement_pack_list"] = NSNull() }
+                    let value = try Summary.parse(jsonReply(root), now: fixedNow)
+                    try expect(value.orderedEndpoints == [.general] && value.endpoints[.general]?.plan == .unknown)
+                    try expect(value.endpoints[.general]?.extra == .unknown && value.endpoints[.general]?.remaining == nil)
+                    try expect(value.hasUnreportedValues)
+                    if direct["balance_summary"] == nil { try expect(value.traeRemainingBalance == nil) }
+                }
+            }
+        }
+        try await test("missing packlist without any legal direct balance remains invalid") {
+            for extras in [[:], balances(trae: "1", combined: true),
+                           ["balance_summary": [["source": 2, "total_balance": 99]]],
+                           ["balance_summary": [["source": 1, "total_balance": -2]]]] as [[String: Any]] {
+                for nullList in [false, true] {
+                    var root = extras
+                    if nullList { root["user_entitlement_pack_list"] = NSNull() }
+                    try rejects(jsonReply(root), .invalidResponse)
+                }
+            }
+        }
+        try await test("explicit malformed packlist is rejected even with both legal direct balances") {
+            for raw in [true, 1, "[]", ["pack": 1]] as [Any] {
+                var root = balances()
+                root["user_entitlement_pack_list"] = raw
+                try rejects(jsonReply(root), .invalidResponse)
+            }
+        }
+        try await test("raw and nested direct balance envelopes produce identical summaries") {
+            for hasPacks in [false, true] {
+                var root = balances()
+                if hasPacks { root["user_entitlement_pack_list"] = [pack()] }
+                let direct = try Summary.parse(jsonReply(root), now: fixedNow)
+                let nested = try Summary.parse(jsonReply(["code": 0, "data": root]), now: fixedNow)
+                try expect(direct == nested && direct.traeRemainingBalance == .finite(73))
+            }
+        }
+        try await test("root data conflicts reject pack and balance fields including null") {
+            for key in ["user_entitlement_pack_list", "balance_summary", "total_balance"] {
+                for raw in [NSNull(), [], 0] as [Any] {
+                    var root: [String: Any] = ["code": 0, "data": balances()]
+                    root[key] = raw
+                    try rejects(jsonReply(root), .invalidResponse)
+                }
+            }
+        }
+        try await test("legal direct balances cannot bypass HTTP code or malformed envelope boundaries") {
+            let direct = balances()
+            for status in [401, 403] { try rejects(jsonReply(direct, status: status), .authentication) }
+            try rejects(jsonReply(direct, status: 503), .server)
+            for code in [true, "0", 0.5] as [Any] {
+                var root = direct
+                root["code"] = code
+                try rejects(jsonReply(root), .invalidResponse)
+                try rejects(jsonReply(["code": 0, "data": root]), .invalidResponse)
+            }
+            for code in [1001, 7] {
+                var root = direct
+                root["code"] = code
+                try rejects(jsonReply(root), code == 1001 ? .authentication : .server)
+                try rejects(jsonReply(["code": 0, "data": root]), code == 1001 ? .authentication : .server)
+            }
+            for data in [NSNull(), [], "invalid"] as [Any] {
+                var root = direct
+                root["data"] = data
+                try rejects(jsonReply(root), .invalidResponse)
+            }
+        }
+        try await test("direct overflow is never finite balance or unlimited sentinel") {
+            // A JSON parser may reject 1e309 before ns-style validation; either
+            // boundary must prevent publishing it as a direct balance.
+            let raw = Data("{\"user_entitlement_pack_list\":[],\"balance_summary\":[{\"source\":1,\"total_balance\":1e309}],\"total_balance\":1e309}".utf8)
+            do {
+                let value = try Summary.parse(Wire.Reply(status: 200, data: raw), now: fixedNow)
+                try expect(value.reportedTraeBalance == nil && value.reportedCombinedBalance == nil)
+                try expect(value.traeRemainingBalance == nil)
+            } catch let failure as Wire.Failure { try expect(failure == .invalidResponse) }
+        }
+        try await test("absent direct balance strictly aggregates General and Work remaining") {
+            let value = try parse([pack(), pack(endpoint: 1, limit: 40, used: 5)])
+            try expect(value.reportedTraeBalance == nil && value.reportedCombinedBalance == nil)
+            try expect(value.traeRemainingBalance == .finite(115))
+            let statusOnly = try parse([], extras: ["credits": 999, "extra_credits": 888])
+            try expect(statusOnly.traeRemainingBalance == nil && statusOnly.reportedCombinedBalance == nil)
+        }
+        try await test("strict endpoint fallback preserves unknown in either General or Work") {
+            for unknown in [0, 1] {
+                let value = try parse([pack(used: unknown == 0 ? nil : 20),
+                                      pack(endpoint: 1, used: unknown == 1 ? nil : 20)])
+                try expect(value.traeRemainingBalance == nil)
+            }
+            let unlimitedAndUnknown = try parse([pack(limit: -1), pack(endpoint: 1, used: nil)])
+            try expect(unlimitedAndUnknown.traeRemainingBalance == nil)
+        }
+        try await test("strict endpoint fallback rejects overflow and empty but preserves known unlimited") {
+            let across = try parse([pack(limit: "1e308", used: 0), pack(endpoint: 1, limit: "1e308", used: 0)])
+            try expect(across.endpoints[.general]?.remaining == .finite(1e308))
+            try expect(across.endpoints[.work]?.remaining == .finite(1e308) && across.traeRemainingBalance == nil)
+            let within = try parse([pack(limit: "1e308", used: 0), pack(limit: "1e308", used: 0)])
+            try expect(within.traeRemainingBalance == nil && within.endpoints[.general]?.remaining == nil)
+            let unlimited = try parse([pack(limit: -1), pack(endpoint: 1)])
+            try expect(unlimited.traeRemainingBalance == .unlimited)
+            try expect(parse([]).traeRemainingBalance == nil)
+            let empty = Summary(endpoints: [:])
+            try expect(empty.reportedTraeBalance == nil && empty.reportedCombinedBalance == nil && empty.traeRemainingBalance == nil)
         }
         try await test("all six official plan product enums without group") {
             for product in [0, 1, 4, 6, 8, 100] {
@@ -348,7 +534,10 @@ struct TraeCreditFixtures {
         }
         try await test("failed refresh clears previous balance and exposes only fixed failure") {
             let h = Harness()
+            h.respond = { _ in try reply([pack()], extras: balances()) }
             await h.engine.refresh("a")
+            try expect(h.engine.record("a")?.summary?.reportedTraeBalance == .finite(73))
+            try expect(h.engine.record("a")?.summary?.reportedCombinedBalance == .finite(173))
             h.respond = { _ in throw URLError(.timedOut) }
             await h.engine.refresh("a")
             try expect(h.engine.record("a")?.summary == nil && h.engine.record("a")?.error == .timeout)
@@ -379,11 +568,13 @@ struct TraeCreditFixtures {
             try await waitUntil { continuation != nil }
             h.accounts["a"] = Harness.Account(id: "a", identity: "new-synthetic-account", generation: UUID(), configuration: UUID())
             h.engine.reset("a")
-            h.respond = { _ in try reply([pack(limit: 500, used: 10)]) }
+            h.respond = { _ in try reply([pack(limit: 500, used: 10)], extras: balances(trae: 47, combined: 57)) }
             await h.engine.refresh("a")
-            continuation!.resume(returning: try reply([pack(limit: 99999)]))
+            continuation!.resume(returning: try reply([pack(limit: 99999)], extras: balances(trae: 9999, combined: 19999)))
             await first.value
             try expect(h.engine.record("a")?.summary?.endpoints[.general]?.remaining == .finite(490))
+            try expect(h.engine.record("a")?.summary?.reportedTraeBalance == .finite(47))
+            try expect(h.engine.record("a")?.summary?.reportedCombinedBalance == .finite(57))
         }
         try await test("credential epoch ABA invalidates identical identity late response") {
             let h = Harness()
@@ -441,7 +632,10 @@ struct TraeCreditFixtures {
         }
         try await test("preexisting account observations hide synchronously on epoch change") {
             let h = Harness()
+            h.respond = { _ in try reply([pack()], extras: balances()) }
             await h.engine.refresh("a")
+            try expect(h.engine.record("a")?.summary?.reportedTraeBalance == .finite(73))
+            try expect(h.engine.record("a")?.summary?.reportedCombinedBalance == .finite(173))
             let old = h.accounts["a"]!
             h.accounts["a"] = Harness.Account(id: old.id, identity: old.identity, generation: UUID(), configuration: old.configuration)
             try expect(h.engine.record("a") == nil)

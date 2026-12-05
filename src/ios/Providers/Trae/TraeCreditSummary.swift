@@ -5,7 +5,9 @@ import FoundationNetworking
 #endif
 
 /// Official downloaded JS evidence and byte offsets: docs/trae-credits-20261205.md.
-/// Only quota.credits_limit / usage.credits_amount are credits, at scale 1.
+/// page.718f741b13.js:320572 selects the first source=1 (Trae) balance;
+/// :265096 validates direct balances as finite JSON numbers >= 0 or -1.
+/// Pack quota.credits_limit / usage.credits_amount stay at scale 1.
 /// Never mix request counts, dollar usage, Doubao original units, or check-in rewards.
 struct TraeCreditSummary: Equatable, Sendable {
     enum Endpoint: Int, CaseIterable, Hashable, Sendable { case general = 0, work = 1 }
@@ -26,6 +28,21 @@ struct TraeCreditSummary: Equatable, Sendable {
         var remaining: Amount?
     }
     let endpoints: [Endpoint: EndpointSummary]
+    let reportedTraeBalance: Amount?
+    /// May include Doubao; never assign this to a TRAE endpoint or fallback to status credits.
+    let reportedCombinedBalance: Amount?
+
+    init(endpoints: [Endpoint: EndpointSummary], reportedTraeBalance: Amount? = nil,
+         reportedCombinedBalance: Amount? = nil) {
+        self.endpoints = endpoints
+        self.reportedTraeBalance = reportedTraeBalance
+        self.reportedCombinedBalance = reportedCombinedBalance
+    }
+
+    /// Only complete endpoint balances can supply the pure-TRAE fallback.
+    var traeRemainingBalance: Amount? {
+        reportedTraeBalance ?? Self.sum(endpoints.values.map(\.remaining))
+    }
     var orderedEndpoints: [Endpoint] { Endpoint.allCases.filter { endpoints[$0] != nil } }
     var hasUnreportedValues: Bool {
         endpoints.values.contains {
@@ -53,7 +70,8 @@ struct TraeCreditSummary: Equatable, Sendable {
         else { throw Failure.invalidResponse }
         let body: [String: Any]
         if let data = root["data"] {
-            guard let nested = data as? [String: Any], root["user_entitlement_pack_list"] == nil else {
+            guard let nested = data as? [String: Any],
+                  ["user_entitlement_pack_list", "balance_summary", "total_balance"].allSatisfy({ root[$0] == nil }) else {
                 throw Failure.invalidResponse
             }
             body = nested
@@ -63,8 +81,19 @@ struct TraeCreditSummary: Equatable, Sendable {
             if code == 1001 { throw Failure.authentication }
             guard code == 0 else { throw Failure.server }
         }
-        guard let rawPacks = body["user_entitlement_pack_list"] as? [Any] else {
-            throw Failure.invalidResponse
+        let reportedTraeBalance = traeBalance(body["balance_summary"])
+        let reportedCombinedBalance = directAmount(body["total_balance"])
+        let rawPacks: [Any]
+        if let value = body["user_entitlement_pack_list"], !(value is NSNull) {
+            guard let list = value as? [Any] else { throw Failure.invalidResponse }
+            rawPacks = list
+        } else {
+            // A direct balance can be valid without pack details, but cannot
+            // excuse an explicitly malformed list. Empty details remain unknown.
+            guard reportedTraeBalance != nil || reportedCombinedBalance != nil else {
+                throw Failure.invalidResponse
+            }
+            rawPacks = []
         }
         var packs: [Pack] = []
         var unknownScope = false
@@ -149,7 +178,27 @@ struct TraeCreditSummary: Equatable, Sendable {
             let remaining = uncertain ? nil : sum(items.map { $0.metrics.remaining })
             result[endpoint] = EndpointSummary(plan: plan, extra: extra, remaining: remaining)
         }
-        return Self(endpoints: result)
+        return Self(endpoints: result, reportedTraeBalance: reportedTraeBalance,
+                    reportedCombinedBalance: reportedCombinedBalance)
+    }
+
+    /// Official find(source === 1): never sum duplicates or skip an invalid first match.
+    private static func traeBalance(_ value: Any?) -> Amount? {
+        guard let rows = value as? [Any] else { return nil }
+        for raw in rows {
+            guard let row = raw as? [String: Any], integer(row["source"]) == 1 else { continue }
+            return directAmount(row["total_balance"])
+        }
+        return nil
+    }
+
+    /// Unlike legacy pack numbers, official ns() does not coerce numeric strings.
+    private static func directAmount(_ value: Any?) -> Amount? {
+        guard let raw = value as? NSNumber, CFGetTypeID(raw) != CFBooleanGetTypeID() else { return nil }
+        let n = raw.doubleValue
+        guard n.isFinite else { return nil }
+        if n == -1 { return .unlimited }
+        return n >= 0 ? .finite(n) : nil
     }
 
     private static func aggregate(_ metrics: [Metrics]) -> Metrics {

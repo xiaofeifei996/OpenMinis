@@ -74,7 +74,30 @@ check("!metrics.isEmpty" in summary and "values.allSatisfy({ $0 != nil })" in su
 check("CFGetTypeID(n) != CFBooleanGetTypeID()" in summary and "parsed.isFinite" in summary
       and "1_048_576" in summary, "strict numeric parsing and response bound")
 check(all(key not in summary for key in ['root["credits"]', 'root["extra_credits"]',
-      'body["total_balance"]', 'body["balance_summary"]']), "check-in and Doubao/root balances never reused")
+      'body["credits"]', 'body["extra_credits"]']), "check-in status credits never reused as entitlement balances")
+check("let reportedTraeBalance: Amount?" in summary and "let reportedCombinedBalance: Amount?" in summary
+      and "reportedTraeBalance: Amount? = nil" in summary and "reportedCombinedBalance: Amount? = nil" in summary,
+      "independent direct balance fields default nil for existing constructors")
+check("reportedTraeBalance ?? Self.sum(endpoints.values.map(\\.remaining))" in summary,
+      "pure TRAE prefers direct source then strictly sums every endpoint without compactMap")
+check('traeBalance(body["balance_summary"])' in summary and 'directAmount(body["total_balance"])' in summary,
+      "official TRAE source and all-source total parsed independently")
+source_parser = summary[summary.index("private static func traeBalance"):summary.index("private static func directAmount")]
+check('integer(row["source"]) == 1' in source_parser
+      and 'return directAmount(row["total_balance"])' in source_parser
+      and "sum(" not in source_parser,
+      "first strict source one wins even when its amount is invalid; no duplicate summing")
+direct_parser = summary[summary.index("private static func directAmount"):summary.index("private static func aggregate")]
+check("value as? NSNumber" in direct_parser and "CFGetTypeID(raw) != CFBooleanGetTypeID()" in direct_parser
+      and "n.isFinite" in direct_parser and "n == -1" in direct_parser and "n >= 0" in direct_parser
+      and "number(" not in direct_parser and "String" not in direct_parser,
+      "direct ns-style amount requires finite nonboolean JSON number >=0 or unlimited -1")
+check('["user_entitlement_pack_list", "balance_summary", "total_balance"].allSatisfy({ root[$0] == nil })' in summary,
+      "nested data rejects all root-level pack and balance conflicts, including null")
+check('if let value = body["user_entitlement_pack_list"], !(value is NSNull)' in summary
+      and 'guard let list = value as? [Any] else { throw Failure.invalidResponse }' in summary
+      and "reportedTraeBalance != nil || reportedCombinedBalance != nil" in summary,
+      "missing/null packlist needs valid direct balance; explicitly malformed lists always rejected")
 check("URLSession" not in engine and "Keychain" not in engine and "UserDefaults" not in engine,
       "production credit engine supports fully offline injected transport")
 check("account(id) == pair.0" in engine and "account(acc.id) == acc" in engine
@@ -103,8 +126,18 @@ check("Timer" not in store and "BGTask" not in store and "Calendar" not in engin
       "no new background scheduler or local day cache")
 check("credit?.summary" in ui and "TraeCreditDisplay.usedTotal" in ui
       and "TraeCreditDisplay.amount($0.remaining)" in ui, "card values bind parsed production summary")
+check("TraeCreditDisplay.amount(credit?.summary?.traeRemainingBalance)" in ui
+      and 'if let total = credit?.summary?.reportedCombinedBalance' in ui
+      and 'Text("Total credits (all sources)")' in ui,
+      "primary Remaining binds pure TRAE balance; independently reported all-source total is conditional")
 check('Text("Work credits")' in ui and 'Text("General credits")' in ui
-      and 'ForEach(summary.orderedEndpoints' in ui, "no mixed-endpoint scalar or screenshot numbers")
+      and 'ForEach(summary.orderedEndpoints' in ui
+      and 'summary.orderedEndpoints.count > 1 || summary.orderedEndpoints == [.work]' in ui,
+      "General and Work remain endpoint details, not destinations for all-source total")
+check("statusCredits(" not in ui and 'Text("Check-in status credits")' not in ui,
+      "check-in status credits no longer presented as a balance")
+check('Text("Plan and extra show used / total. Remaining shows TRAE credits; all-source total may include other sources.")' in ui,
+      "footer distinguishes used/total details, pure TRAE Remaining and all-source total")
 check('return "—"' in engine and 'return "∞"' in engine
       and "maximumFractionDigits = 2" in engine, "unknown/unlimited and localized numeric presentation")
 check("localizedDescription" not in store + engine + ui + summary,
@@ -126,14 +159,30 @@ check("80702.a8e319359c.js" in doc and "page.718f741b13.js" in doc
       and "52598.d6f8d5eddb.js" in doc and "SHA256" in doc,
       "numeric mappings backed by local official JS evidence ledger")
 labels = re.findall(r'try await test\("([^"\n]+)"', fixture)
-check(len(labels) == 55 and len(labels) == len(set(labels)),
+check(len(labels) == 74 and len(labels) == len(set(labels)),
       f"{len(labels)} distinct production Swift fixture groups present (not runtime execution)")
 for term in ["all six group enums", "expired seconds milliseconds and microseconds",
+             "direct TRAE source balance wins", "unknown category product and scope",
+             "TRAE and combined balances stay distinct", "source two and combined total alone",
+             "first duplicate source wins", "source requires a nonboolean integer",
+             "direct zero minus one fractional", "direct strings Bool null",
+             "malformed balance summary", "without absent or null packlist",
+             "missing packlist without any legal direct balance", "explicit malformed packlist",
+             "raw and nested direct balance", "root data conflicts", "cannot bypass HTTP code",
+             "direct overflow", "absent direct balance strictly aggregates",
+             "preserves unknown in either General or Work", "rejects overflow and empty",
              "general and work never merge", "stale cross-account reply",
              "parent cancellation", "per account singleflight", "configuration epoch",
              "credential epoch ABA", "minus one means unlimited", "Doubao original units",
              "post-claim refresh", "same-account reset replacement", "parallel different-account refresh"]:
     check(term in fixture, "runtime fixture source covers: " + term)
+for name, next_name in [
+        ("failed refresh clears previous balance", "malformed entitlement does not invent"),
+        ("stale cross-account reply", "credential epoch ABA"),
+        ("preexisting account observations hide", "post-claim refresh")]:
+    section = fixture[fixture.index('try await test("' + name):fixture.index('try await test("' + next_name)]
+    check("reportedTraeBalance" in section and "reportedCombinedBalance" in section,
+          "new direct fields covered by refresh/account fence: " + name)
 check("URLSession(" not in fixture and "ProviderKeychainHelper" not in fixture
       and "synthetic-not-real" in fixture, "fixtures construct requests only, using synthetic credentials")
 check("FileHandle.standardError.write" in fixture
@@ -153,7 +202,8 @@ check(fixture_json["code"] == 0 and len(packs) == 4
       "synthetic fixture shape has plan/extra and General/Work, not real account data")
 localized = json.loads((ROOT / "src/ios/Localizable.xcstrings").read_text())["strings"]
 for key in ["General credits", "Work credits", "Refresh TRAE credits and check-in status",
-            "Plan and extra show used / total. General and Work credits are shown separately.",
+            "Total credits (all sources)",
+            "Plan and extra show used / total. Remaining shows TRAE credits; all-source total may include other sources.",
             "Unable to read TRAE credit details. Please refresh.",
             "Some credit details were not reported by TRAE. Unknown values remain —.",
             "Credit details come from TRAE current entitlements."]:

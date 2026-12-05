@@ -5,9 +5,9 @@ import FoundationNetworking
 #endif
 
 /// Wire reference: shared/sign-backup/sign.py:137-174, NOT an official schema;
-/// it is a project-local response reference. Only its explicit status `credits`
-/// value is surfaced separately; it is never treated as a balance, remaining
-/// quota, or today's reward.
+/// it is a project-local script reference, not the actual dashboard source.
+/// Its status `credits` value is retained internally but never treated as a
+/// balance, remaining quota, or today's reward.
 enum TraeCheckInProtocol {
     enum Endpoint: String, Sendable { case status, claim }
     struct Reply: Sendable {
@@ -16,7 +16,7 @@ enum TraeCheckInProtocol {
     }
     struct Status: Sendable {
         let checkedIn: Bool
-        /// Check-in dashboard-reported value; not an entitlement balance,
+        /// Check-in status response value; not an entitlement balance,
         /// remaining quota, or today's reward.
         let reportedCredits: Double?
     }
@@ -123,8 +123,8 @@ enum TraeCheckInProtocol {
             guard let flag = outer as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID(),
                   flag.boolValue == checked.boolValue else { throw Failure.invalidResponse }
         }
-        // The local sign-dashboard reference displays status.credits verbatim
-        // when present. Accept only finite nonnegative JSON numbers; absent,
+        // The backup script prints status.credits verbatim; no actual dashboard
+        // source has been obtained. Accept only finite nonnegative JSON numbers; absent,
         // null, or malformed values stay unknown and never affect check-in.
         let reported: Double?
         if let value = body["credits"] as? NSNumber,

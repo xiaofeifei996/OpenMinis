@@ -29,15 +29,25 @@ struct TraeCheckInSection: View {
             HStack {
                 Text("Remaining credits").lineLimit(1)
                 Spacer()
-                creditValues(credit?.summary) { TraeCreditDisplay.amount($0.remaining) }.bold()
+                VStack(alignment: .trailing, spacing: 4) {
+                    Text(verbatim: TraeCreditDisplay.amount(credit?.summary?.traeRemainingBalance)).bold()
+                    if let summary = credit?.summary,
+                       summary.orderedEndpoints.count > 1 || summary.orderedEndpoints == [.work] {
+                        creditValues(summary) { TraeCreditDisplay.amount($0.remaining) }
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
             }
             .frame(minHeight: 36)
-            HStack {
-                Text("Check-in status credits").lineLimit(1)
-                Spacer()
-                Text(verbatim: checkInCredits(record)).monospacedDigit().bold()
+            if let total = credit?.summary?.reportedCombinedBalance {
+                HStack {
+                    Text("Total credits (all sources)").lineLimit(1)
+                    Spacer()
+                    Text(verbatim: TraeCreditDisplay.amount(total)).monospacedDigit().bold()
+                }
+                .frame(minHeight: 36)
             }
-            .frame(minHeight: 36)
             Button {
                 Task { await store.run(instance.id, intent: .manual) }
             } label: {
@@ -78,7 +88,7 @@ struct TraeCheckInSection: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Queries when this detail page is visible in the foreground; checks in automatically if enabled and not checked in.")
                     .lineLimit(2, reservesSpace: true)
-                Text("Plan and extra show used / total. General and Work credits are shown separately.")
+                Text("Plan and extra show used / total. Remaining shows TRAE credits; all-source total may include other sources.")
                 Text(message(record)).foregroundStyle(record?.error == nil && credit?.error == nil ? Color.secondary : .orange)
                     .lineLimit(2, reservesSpace: true)
             }
@@ -125,9 +135,6 @@ struct TraeCheckInSection: View {
             } else { Text(verbatim: "—") }
         }
         .monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
-    }
-    private func checkInCredits(_ record: TraeCheckInEngine.Record?) -> String {
-        TraeCreditDisplay.amount(record?.statusCredits.map { .finite($0) })
     }
     private func status(_ record: TraeCheckInEngine.Record?) -> String {
         guard let value = record?.checkedIn else { return "—" }

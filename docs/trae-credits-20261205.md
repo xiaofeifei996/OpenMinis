@@ -1,5 +1,7 @@
 # TRAE 当前权益积分（2026-12-05）
 
+> 本文实现部分记录旧版 pack 明细方案。2026-12-06 后续已补官方直接余额优先路径，见 `trae-direct-balance-20261206.md`；`balance_summary` 与 `total_balance` 作为独立余额保留，而不是加入套餐/额外明细或伪拆到 endpoint。下文旧实现说明与验证状态需按该后续文档理解。
+
 ## 来源与核验方式
 
 本次仅检查已下载的官方 JS 局部片段；未读取凭据、未执行 sign.py、未发送权益/签到/厂商请求。原研究笔记在 `shared/openminis-trae-checkin-ui-20261205/credit-evidence.md`；以下数字枚举和公式已重新对照原文件，不依赖实现注释。研究目录不随 Git 提交；本表与摘要可用于复核。偏移为 UTF-8 **0-based 字节区间，右端不含**。

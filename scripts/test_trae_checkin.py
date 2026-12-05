@@ -63,7 +63,7 @@ for label in ['disable-enable ABA', 'CN-international-CN ABA', 'delete-restore A
     check(label in fixture, 'real config transition fixture: ' + label)
 check('stale false sends zero claims' in fixture and 'stale false never published' in fixture and 'unrelated instance untouched' in fixture, 'ABA fixtures require no claims/no stale publication and preserve other instances')
 check('production config unchanged projection preserves epoch and observation' in fixture and 'stale preparation cannot register a flight' in fixture, 'unchanged configuration and stale preparation registration covered')
-check('- feature/trae-checkin-20261205' in workflow and '- fix/trae-checkin-ui-20261205' in workflow and '- fix/trae-credit-missing-usage-20261206' in workflow and 'python3 scripts/test_trae_checkin.py --require-swift' in workflow, 'TRAE feature/fix pushes are wired for required Swift fixtures (not executed locally)')
+check('- feature/trae-checkin-20261205' in workflow and '- fix/trae-checkin-ui-20261205' in workflow and '- fix/trae-credit-missing-usage-20261206' in workflow and '- fix/trae-direct-balance-20261206' in workflow and 'python3 scripts/test_trae_checkin.py --require-swift' in workflow, 'TRAE feature/fix pushes are wired for required Swift fixtures (not executed locally)')
 check('github.event_name == \'push\'' in workflow and 'Build Minis for generic iOS device' in workflow and 'Package TrollStore-compatible IPA' in workflow, 'same push workflow retains complete native dependency/app/IPA build')
 check('snapshot.identity == account.identity' in store and 'fresh.identity == account.identity' in store, 'fresh secret fingerprint compared before send and after reply')
 check('self.currentAccount(account.id) == account' in store, 'send child rechecks live instance before transmission')
@@ -83,7 +83,7 @@ check('case status, manual, automatic' in engine and 'setAutomatic' in engine an
 check('body["credits"] as? NSNumber' in wire and 'CFGetTypeID(value) != CFBooleanGetTypeID()' in wire and 'value.doubleValue.isFinite, value.doubleValue >= 0' in wire, 'status credits require finite nonnegative JSON number, never boolean')
 check('extra_credits"]' not in wire and 'balance' not in engine and 'reportedCredits' in wire, 'dashboard credits kept separate from entitlement balance and reward')
 check('statusCredits: firstStatus.reportedCredits' in engine and 'statusCredits: confirmation.reportedCredits' in engine, 'initial query and post-claim confirmation publish their own credits')
-check('Text("Check-in status credits")' in ui and 'record?.statusCredits.map' in ui, 'fixed dashboard credit row binds per-account observation')
+check('Check-in status credits' not in ui and 'statusCredits' not in ui and 'traeRemainingBalance' in ui, 'check-in credits never masquerade as remaining balance in main card')
 check('localizedDescription' not in store + engine + ui, 'only whitelisted error messages reach UI')
 for name in source:
     check(project.count('/* ' + name + '.swift in Sources */') == 2

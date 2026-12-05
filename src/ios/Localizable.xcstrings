@@ -816,12 +816,20 @@
         }
       }
     },
-    "Check-in status credits" : {
+    "Total credits (all sources)" : {
       "extractionState" : "manual",
       "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "Check-in status credits" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "签到台积分" } },
-        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "簽到台積分" } }
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Total credits (all sources)" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "总余额（含其他来源）" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "總餘額（含其他來源）" } }
+      }
+    },
+    "Plan and extra show used / total. Remaining shows TRAE credits; all-source total may include other sources." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Plan and extra show used / total. Remaining shows TRAE credits; all-source total may include other sources." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "套餐和额外显示已用 / 总量。剩余积分为 TRAE 余额；总余额可能包含其他来源。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "方案和額外顯示已用 / 總量。剩餘積分為 TRAE 餘額；總餘額可能包含其他來源。" } }
       }
     },
     "Base + plan bonus" : {

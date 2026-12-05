@@ -5,12 +5,17 @@ import SwiftUI
 struct WorkBuddyCheckInSection: View {
     let instance: ProviderInstance
     @ObservedObject private var store = WorkBuddyCheckInStore.shared
+    // Drives only local display invalidation at the server-confirmed reset.
+    // No network request or periodic polling is scheduled by this view state.
+    @State private var displayDate = Date()
 
     var body: some View {
         if WorkBuddyCheckInStore.supports(instance) {
             let engine = store.engine
             let record = engine.record(instance.id)
             let international = instance.providerType == .workBuddyAI
+            let checkedToday = engine.checkedToday(instance.id)
+                && (record?.confirmedUntil.map { displayDate < $0 } ?? false)
             Section {
                 if international {
                     Text("WorkBuddy AI offers a one-time trial, not daily check-in.")
@@ -22,7 +27,7 @@ struct WorkBuddyCheckInSection: View {
                     ))
                     .disabled(!instance.isEnabled || !store.authenticated(instance.id))
                 }
-                if engine.checkedToday(instance.id) && !international {
+                if checkedToday && !international {
                     Label("Checked in today", systemImage: "checkmark.circle")
                     if let credit = record?.credit {
                         Text(String(format: String(localized: "Today's reward: +%@ credits"), Self.amount(credit)))
@@ -49,12 +54,12 @@ struct WorkBuddyCheckInSection: View {
                             if record?.trialClaimed == true { Text("Trial already claimed") }
                             else { Text("Claim one-time trial") }
                         } else {
-                            if engine.checkedToday(instance.id) { Text("Checked in today") }
+                            if checkedToday { Text("Checked in today") }
                             else { Text("Daily check-in") }
                         }
                     }
                     .disabled(!instance.isEnabled || engine.busy(instance.id) || !store.authenticated(instance.id)
-                              || (international ? record?.trialClaimed == true : engine.checkedToday(instance.id)))
+                              || (international ? record?.trialClaimed == true : checkedToday))
                     Spacer()
                     if engine.busy(instance.id) {
                         ProgressView().controlSize(.small)
@@ -77,6 +82,21 @@ struct WorkBuddyCheckInSection: View {
             } footer: {
                 if !international {
                     Text("Runs on foreground entry for this account only when enabled. Resets at China time midnight; errors can be retried manually.")
+                }
+            }
+            .task(id: record?.confirmedUntil) {
+                displayDate = Date()
+                guard !international, let expiry = record?.confirmedUntil else { return }
+                let remaining = expiry.timeIntervalSinceNow
+                guard remaining > 0 else { return }
+                do {
+                    // One cancellable local wake-up, not an automatic claim.
+                    // Changing account/reset or leaving the page cancels it.
+                    try await Task.sleep(for: .seconds(remaining))
+                    try Task.checkCancellation()
+                    displayDate = Date()
+                } catch {
+                    // Cancellation must not publish a stale view update.
                 }
             }
             .task(id: instance.id) {

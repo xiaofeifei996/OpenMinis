@@ -10,7 +10,7 @@ final class TraeCheckInEngine {
         let id: String
         let identity: String
         let generation: UUID
-        let configuration: String
+        let configuration: UUID
     }
     struct Record: Equatable {
         var checkedIn: Bool?

@@ -10,9 +10,10 @@ python3 scripts/test_trae_checkin.py --require-swift
 The Python runner checks shipping-source contracts, exact Xcode registration,
 and English / Simplified Chinese / Traditional Chinese localization coverage.
 When `swiftc` exists, it compiles the **actual production**
-`TraeCheckInProtocol.swift`, `TraeCheckInCredentialGate.swift`, and
-`TraeCheckInEngine.swift` together with `main.swift`, then executes 40 fixture
-groups. There is no copied Python implementation of the protocol or engine.
+`TraeCheckInProtocol.swift`, `TraeCheckInCredentialGate.swift`,
+`TraeCheckInConfigurationGate.swift`, and `TraeCheckInEngine.swift` together with
+`main.swift`, then executes 48 fixture groups. There is no copied Python
+implementation of the protocol, configuration revocation adapter, or engine.
 
 The fixtures use synthetic tokens and an injected transport, without network,
 Keychain, accounts, live status, or live claims. Coverage includes literal JSON
@@ -22,11 +23,29 @@ reference request headers/body/host, rejected identity/region/header injection,
 status-before-claim, second-status confirmation, singleflight, per-instance
 isolation, credential/config revocation, cancellation, and stale-flight cleanup.
 
+Eight additional groups exercise the production configuration adapter used by
+`ProviderConfigStore.config.didSet`, not hand-written replacement Account
+strings. Six suspend a real engine status transport, rapidly assign config
+changes without an intervening actor turn, then return literal false: disable /
+enable, CN / international / CN, deletion / restoration, OAuth / API key /
+OAuth, default / custom / default endpoint, and TRAE / other provider / TRAE.
+Every cycle asserts zero claims, no stale publication, synchronous preparation
+and credential-flight revocation, a changed configuration epoch, and preservation
+of another instance's epoch/preparation/flight. The other groups check unchanged
+projections retain valid status and a stale preparation cannot register a flight.
+The fixtures compile the actual Foundation adapter, while source contracts cover
+ProviderInstance projection and the config.didSet / Store.clear wiring; they do
+not pretend to instantiate the UIKit/Combine Store on macOS.
+
 A missing Swift compiler is printed as **SKIP**, not a runtime pass.
 `--require-swift` exits nonzero when Swift fixtures cannot run. Static checks do
 not establish that Swift compiles. The SwiftUI card and app-integrated Store
 still require an Apple SDK/Xcode build and device validation; neither is claimed
-by this runner. No CI, push, or scheduled task is configured by these changes.
+by this runner. The `workbuddy-oauth-check.yml` workflow runs this runner with
+`--require-swift` on TRAE feature pushes, uploads its logs, and also builds all
+native dependencies, the complete iOS app and an IPA. CI execution and success
+are separate evidence; a local static pass is not an IPA build. No push or
+scheduled task is performed by the tests.
 
 ## Evidence boundary
 

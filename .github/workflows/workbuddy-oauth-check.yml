@@ -9,6 +9,7 @@ on:
       - fix/probe-empty-reply-20261201
       - feature/workbuddy-checkin-20261205
       - fix/workbuddy-checkin-ui-20261205
+      - feature/trae-checkin-20261205
   pull_request:
     branches:
       - main
@@ -39,6 +40,34 @@ jobs:
         run: |
           xcodebuild -version
           swift --version
+
+      - name: Test native TRAE check-in and config revocation with actual Swift
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/trae-checkin
+          python3 scripts/test_trae_checkin.py --require-swift 2>&1 | tee build/trae-checkin/tests.log
+          for file in \
+            src/ios/Providers/Trae/TraeCheckInProtocol.swift \
+            src/ios/Providers/Trae/TraeCheckInCredentialGate.swift \
+            src/ios/Providers/Trae/TraeCheckInConfigurationGate.swift \
+            src/ios/Providers/Trae/TraeCheckInEngine.swift \
+            src/ios/Providers/Trae/TraeCheckInStore.swift \
+            src/ios/Providers/Trae/TraeCheckInSection.swift \
+            src/ios/Providers/ProviderInstance.swift \
+            src/ios/Providers/ProviderConfigStore.swift
+          do
+            swiftc -frontend -parse "$file"
+          done
+
+      - name: Upload TRAE check-in test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trae-checkin-tests-${{ github.sha }}
+          path: build/trae-checkin/
+          if-no-files-found: warn
 
       - name: Test native WorkBuddy check-in with actual Swift
         timeout-minutes: 5

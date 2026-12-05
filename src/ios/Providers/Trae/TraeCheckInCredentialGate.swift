@@ -23,6 +23,11 @@ final class TraeCheckInCredentialGate: @unchecked Sendable {
     func isCurrent(_ stamp: Stamp) -> Bool {
         self.stamp(stamp.instanceId) == stamp
     }
+    /// Config revocation shares the exact credential/flight fencing path.
+    /// No actor callback or cancellation executes while either lock is held.
+    func invalidate(_ id: String) {
+        mutate(id) { }
+    }
     func snapshot<Value>(_ id: String, read: () -> Value) -> (Stamp, Value) {
         ioLock.lock()
         defer { ioLock.unlock() }

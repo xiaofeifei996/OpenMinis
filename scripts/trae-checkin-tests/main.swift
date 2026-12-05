@@ -27,8 +27,105 @@ private final class Harness {
     })
     init(_ replies: [Wire.Reply]) {
         self.replies = replies
-        accounts["a"] = .init(id: "a", identity: "synthetic-a", generation: UUID(), configuration: "cn-enabled")
+        accounts["a"] = .init(id: "a", identity: "synthetic-a", generation: UUID(), configuration: UUID())
     }
+}
+
+// Production config adapter fixture. Assignments use the SAME apply entry as
+// ProviderConfigStore.config.didSet; accounts come from that adapter, not
+// hand-written replacement identity/configuration strings.
+@MainActor
+private final class ConfigurationHarness {
+    typealias Configuration = TraeCheckInConfigurationGate.Configuration
+    let credentials = TraeCheckInCredentialGate()
+    lazy var configurationGate = TraeCheckInConfigurationGate(credentials: credentials)
+    var configurations: [Configuration] = [] {
+        didSet {
+            configurationGate.apply(previous: oldValue, current: configurations) { id in
+                self.preparations[id] = nil
+                self.resolutions[id] = nil
+                self.engine.reset(id)
+            }
+        }
+    }
+    var preparations: [String: UUID] = [:]
+    var resolutions: [String: TraeCheckInEngine.Account] = [:]
+    var endpoints: [String] = []
+    var cancellations = 0
+    var suspendedStatus: CheckedContinuation<Wire.Reply, Never>?
+    lazy var engine = TraeCheckInEngine(account: { self.currentAccount($0) }, transport: { acc, endpoint in
+        self.endpoints.append(acc.id + ":" + endpoint.rawValue)
+        let stamp = self.credentials.stamp(acc.id)
+        let flight = UUID()
+        expect(self.credentials.register(stamp, flight: flight, cancel: {
+            // Re-entering the short lock detects cancellation-under-lock.
+            _ = self.credentials.stamp(acc.id)
+            self.cancellations += 1
+        }), "fixture flight registered")
+        defer { self.credentials.unregister(stamp, flight: flight) }
+        // Deliberately ignores cancellation until the test returns status.
+        return await withCheckedContinuation { self.suspendedStatus = $0 }
+    })
+    static func config(_ id: String = "a", provider: String = "trae", credential: String = "oauth",
+                       enabled: Bool = true, customURL: String? = nil) -> Configuration {
+        .init(id: id, providerType: provider, credentialType: credential,
+              isEnabled: enabled, customBaseURL: customURL)
+    }
+    init() { configurations = [Self.config(), Self.config("b")] }
+    func prepare(_ id: String) {
+        guard let config = configurations.first(where: { $0.id == id }),
+              let epoch = configurationGate.generation(for: config) else { return }
+        resolutions[id] = .init(id: id, identity: "synthetic-" + id,
+                                generation: credentials.stamp(id).generation, configuration: epoch)
+    }
+    func currentAccount(_ id: String) -> TraeCheckInEngine.Account? {
+        guard let account = resolutions[id],
+              let config = configurations.first(where: { $0.id == id }),
+              configurationGate.generation(for: config) == account.configuration,
+              credentials.stamp(id).generation == account.generation else { return nil }
+        return account
+    }
+    func waitForStatus() async {
+        for _ in 0..<1000 {
+            if suspendedStatus != nil { return }
+            await Task.yield()
+        }
+        preconditionFailure("status did not suspend")
+    }
+}
+
+@MainActor
+private func configurationCycle(_ intermediate: ConfigurationHarness.Configuration?) async {
+    let h = ConfigurationHarness()
+    h.prepare("a")
+    h.prepare("b")
+    let old = h.currentAccount("a")!
+    let other = h.currentAccount("b")!
+    let oldStamp = h.credentials.stamp("a")
+    let otherStamp = h.credentials.stamp("b")
+    h.preparations["a"] = UUID()
+    h.preparations["b"] = UUID()
+    let unrelatedPreparation = h.preparations["b"]
+    var unrelatedCancelled = false
+    h.credentials.register(otherStamp, flight: UUID(), cancel: { unrelatedCancelled = true })
+    let run = Task { await h.engine.run("a", intent: .manual) }
+    await h.waitForStatus()
+    // No await/reconcile/save between assignments: the original High ABA.
+    h.configurations = (intermediate.map { [$0] } ?? []) + [ConfigurationHarness.config("b")]
+    expect(h.preparations["a"] == nil && h.resolutions["a"] == nil, "synchronous preparation/resolution revocation")
+    expect(h.cancellations == 1 && !h.credentials.isCurrent(oldStamp), "synchronous flight cancellation")
+    h.configurations = [ConfigurationHarness.config(), ConfigurationHarness.config("b")]
+    expect(h.configurationGate.generation(for: h.configurations[0]) != old.configuration, "ABA epoch retained")
+    expect(h.currentAccount("b") == other && h.credentials.isCurrent(otherStamp)
+           && h.preparations["b"] == unrelatedPreparation && !unrelatedCancelled, "unrelated instance untouched")
+    let continuation = h.suspendedStatus!
+    h.suspendedStatus = nil
+    continuation.resume(returning: reply("{\"checked_in\":false}"))
+    await run.value
+    expect(h.endpoints == ["a:status"], "stale false sends zero claims")
+    expect(h.engine.record("a") == nil && !h.engine.busy("a"), "stale false never published")
+    h.prepare("a")
+    expect(h.currentAccount("a")?.configuration != old.configuration, "new preparation uses new epoch")
 }
 
 @main
@@ -195,7 +292,7 @@ struct TraeCheckInFixtures {
         }
         await test("identity changes during status prevent claim/publication") {
             let h = Harness([reply("{\"checked_in\":false}")])
-            h.hook = { _,_ in h.accounts["a"] = .init(id:"a", identity:"new", generation:UUID(), configuration:"cn-enabled") }
+            h.hook = { _,_ in h.accounts["a"] = .init(id:"a", identity:"new", generation:UUID(), configuration:UUID()) }
             await h.engine.run("a", intent: .manual)
             expect(h.endpoints == ["a:status"] && h.engine.record("a") == nil, "old account revoked")
         }
@@ -207,7 +304,7 @@ struct TraeCheckInFixtures {
         }
         await test("configuration cycle cannot publish old status") {
             let h = Harness([reply("{\"checked_in\":true}")])
-            h.hook = { acc,_ in h.accounts["a"] = .init(id:acc.id, identity:acc.identity, generation:acc.generation, configuration:"new-revision") }
+            h.hook = { acc,_ in h.accounts["a"] = .init(id:acc.id, identity:acc.identity, generation:acc.generation, configuration:UUID()) }
             await h.engine.run("a", intent: .status)
             expect(h.engine.record("a") == nil, "revision revoked")
         }
@@ -225,7 +322,7 @@ struct TraeCheckInFixtures {
         }
         await test("different instance cannot receive another result") {
             let h = Harness([reply("{\"checked_in\":true}")])
-            h.accounts["b"] = .init(id:"b",identity:"synthetic-b",generation:UUID(),configuration:"cn-enabled")
+            h.accounts["b"] = .init(id:"b",identity:"synthetic-b",generation:UUID(),configuration:UUID())
             await h.engine.run("a", intent: .manual)
             expect(h.engine.record("b") == nil && !h.engine.busy("b"), "isolated instances")
         }
@@ -268,6 +365,55 @@ struct TraeCheckInFixtures {
             gate.mutate("synthetic") { }
             expect(cancelled, "new flight retained")
             expect(gate.isCurrent(gate.stamp("other")), "other instance unaffected")
+        }
+        await test("production config disable-enable ABA rejects suspended false") {
+            await configurationCycle(ConfigurationHarness.config(enabled: false))
+        }
+        await test("production config CN-international-CN ABA rejects suspended false") {
+            await configurationCycle(ConfigurationHarness.config(provider: "traeInternational"))
+        }
+        await test("production config delete-restore ABA rejects suspended false") {
+            await configurationCycle(nil)
+        }
+        await test("production config credential-type ABA rejects suspended false") {
+            await configurationCycle(ConfigurationHarness.config(credential: "apiKey"))
+        }
+        await test("production config custom-endpoint ABA rejects suspended false") {
+            await configurationCycle(ConfigurationHarness.config(customURL: "https://synthetic.invalid"))
+        }
+        await test("production config retype-restore ABA rejects suspended false") {
+            await configurationCycle(ConfigurationHarness.config(provider: "openAI"))
+        }
+        await test("production config unchanged projection preserves epoch and observation") {
+            let h = ConfigurationHarness()
+            h.prepare("a")
+            let old = h.currentAccount("a")!
+            let stamp = h.credentials.stamp("a")
+            let run = Task { await h.engine.run("a", intent: .status) }
+            await h.waitForStatus()
+            // Same projected fields models a label/model/group-only edit.
+            h.configurations = [ConfigurationHarness.config(), ConfigurationHarness.config("b")]
+            expect(h.currentAccount("a") == old && h.credentials.isCurrent(stamp), "unchanged epoch")
+            expect(h.cancellations == 0, "unchanged flight survives")
+            h.suspendedStatus!.resume(returning: reply("{\"checked_in\":true}"))
+            h.suspendedStatus = nil
+            await run.value
+            expect(h.engine.record("a")?.checkedIn == true, "unrelated edit retains valid observation")
+        }
+        await test("production config revokes preparation snapshot before registration") {
+            let h = ConfigurationHarness()
+            let config = ConfigurationHarness.config()
+            let epoch = h.configurationGate.generation(for: config)!
+            let stamp = h.credentials.stamp("a")
+            h.preparations["a"] = UUID()
+            h.configurations = [ConfigurationHarness.config(enabled: false)]
+            h.configurations = [config]
+            expect(h.preparations["a"] == nil, "preparation cleared synchronously")
+            expect(h.configurationGate.generation(for: config) != epoch, "suspended preparation epoch rejected")
+            var cancelled = false
+            expect(!h.credentials.register(stamp, flight: UUID(), cancel: { cancelled = true }) && cancelled,
+                   "stale preparation cannot register a flight")
+            expect(h.endpoints.isEmpty, "preparation sends nothing")
         }
         print("PASS \(cases) production Swift offline fixture groups")
     }

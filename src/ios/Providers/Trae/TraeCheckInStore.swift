@@ -12,7 +12,7 @@ final class TraeCheckInStore: ObservableObject {
     private typealias Wire = TraeCheckInProtocol
     private struct Resolution {
         let stamp: Gate.Stamp
-        let configuration: String
+        let configuration: UUID
         let account: TraeCheckInEngine.Account?
     }
     private struct Snapshot: Sendable {
@@ -45,21 +45,20 @@ final class TraeCheckInStore: ObservableObject {
     static func supports(_ instance: ProviderInstance) -> Bool {
         instance.providerType == .trae || instance.providerType == .traeInternational
     }
-    private func configuration(_ id: String) -> String? {
-        let store = ProviderConfigStore.shared
+    private func configuration(_ id: String) -> UUID? {
         guard UIApplication.shared.applicationState == .active,
-              let instance = store.instance(for: id), instance.providerType == .trae,
-              instance.credentialType == .oauth, instance.isEnabled,
-              instance.effectiveCustomBaseURL == nil else { return nil }
-        // Monotonic revision also rejects disable/re-enable and retype/restore
-        // cycles that happen before a suspended request gets its next actor turn.
-        return "trae:oauth:standard:" + String(store.configRevision)
+              let instance = ProviderConfigStore.shared.instance(for: id) else { return nil }
+        // Synchronously rotated by config.didSet for this instance, including
+        // sync/reload and ABA transitions. Unrelated edits keep this epoch.
+        return TraeCheckInConfigurationGate.shared.generation(for: instance.traeCheckInConfiguration)
     }
     private func currentAccount(_ id: String) -> TraeCheckInEngine.Account? {
         guard let item = resolutions[id], Gate.shared.isCurrent(item.stamp),
               configuration(id) == item.configuration else { return nil }
         return item.account
     }
+    /// Credential-free UI task key; sync/reload do not bump configRevision.
+    func configurationGeneration(_ id: String) -> UUID? { configuration(id) }
     func available(_ id: String) -> Bool { currentAccount(id) != nil }
     func loading(_ id: String) -> Bool {
         guard let config = configuration(id) else { return false }

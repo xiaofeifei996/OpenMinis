@@ -194,6 +194,12 @@ final class ProviderConfigStore: ObservableObject {
             // Also covers backup/applyConfig, sync removals and bulk delete-all.
             // Model-entry-only edits keep the existing hot-path cache behavior.
             if oldValue.instances != config.instances {
+                TraeCheckInConfigurationGate.shared.apply(
+                    previous: oldValue.instances.map(\.traeCheckInConfiguration),
+                    current: config.instances.map(\.traeCheckInConfiguration)
+                ) { id in
+                    TraeCheckInStore.shared.clear(id)
+                }
                 for previous in oldValue.instances where previous.providerType == .workBuddyChina || previous.providerType == .workBuddyAI {
                     let current = config.instances.first { $0.id == previous.id }
                     if current == nil || current?.providerType != previous.providerType

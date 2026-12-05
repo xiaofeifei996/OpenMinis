@@ -9,7 +9,8 @@ struct TraeCheckInSection: View {
     @Environment(\.scenePhase) private var scenePhase
 
     private var observationKey: String {
-        instance.id + ":" + String(configStore.authRevision) + ":" + String(configStore.configRevision)
+        instance.id + ":" + String(configStore.authRevision) + ":"
+            + (store.configurationGeneration(instance.id)?.uuidString ?? "unsupported")
     }
 
     var body: some View {

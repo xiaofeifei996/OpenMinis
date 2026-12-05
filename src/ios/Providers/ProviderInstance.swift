@@ -78,6 +78,14 @@ struct ProviderInstance: Identifiable, Codable, Hashable {
         self.unknownProviderTypeRaw = unknownProviderTypeRaw
     }
 
+    /// Credential-free projection used by both config revocation and request
+    /// eligibility. Deliberately excludes labels/models and unrelated settings.
+    var traeCheckInConfiguration: TraeCheckInConfigurationGate.Configuration {
+        .init(id: id, providerType: providerType.rawValue,
+              credentialType: credentialType.rawValue, isEnabled: isEnabled,
+              customBaseURL: effectiveCustomBaseURL)
+    }
+
     // MARK: - Codable (manual, for backwards compatibility)
 
     enum CodingKeys: String, CodingKey {

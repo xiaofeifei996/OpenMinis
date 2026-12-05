@@ -11,6 +11,10 @@ source = {name: (TRAE / (name + '.swift')).read_text() for name in [
     'TraeCheckInProtocol', 'TraeCheckInEngine', 'TraeCheckInCredentialGate',
     'TraeCheckInStore', 'TraeCheckInSection']}
 wire, engine, gate, store, ui = source.values()
+adapter = (TRAE / 'TraeCheckInConfigurationGate.swift').read_text()
+source['TraeCheckInConfigurationGate'] = adapter
+instance = (ROOT / 'src/ios/Providers/ProviderInstance.swift').read_text()
+workflow = (ROOT / '.github/workflows/workbuddy-oauth-check.yml').read_text()
 project = (ROOT / 'src/ios/Minis.xcodeproj/project.pbxproj').read_text()
 config = (ROOT / 'src/ios/Providers/ProviderConfigStore.swift').read_text()
 app = (ROOT / 'src/ios/MinisApp.swift').read_text()
@@ -31,7 +35,7 @@ for header in ['Cloud-IDE-JWT ', 'x-app-type', 'x-device-id', 'x-user-region', '
 check('site == "china"' in wire and 'credential.eligible' in wire and 'https://trae-api-cn.mchost.guru' in wire, 'strict native CN metadata gate')
 check('Self.headerValue(token)' in wire and 'Self.headerValue(deviceID)' in wire, 'header injection/empty identity rejected')
 check('hasManualOverride: !values[5].isEmpty' in store and 'credential.eligible && !hasManualOverride' in store, 'manual override never sent to reference endpoint')
-check('instance.providerType == .trae,' in store and 'instance.credentialType == .oauth' in store and 'instance.effectiveCustomBaseURL == nil' in store, 'international/custom/non-OAuth/disabled requests blocked')
+check('configuration.eligible' in adapter and 'providerType == "trae" && credentialType == "oauth" && isEnabled && customBaseURL == nil' in adapter, 'international/custom/non-OAuth/disabled requests blocked by production config adapter')
 check('TraeKeychain.access, TraeKeychain.deviceID, TraeKeychain.site' in store and 'TraeKeychain.gate, TraeKeychain.apiOrigin' in store, 'existing OAuth credential tuple reused; no fabricated device ID')
 check('CFGetTypeID(number) == CFBooleanGetTypeID()' in wire, 'literal Bool status, not NSNumber/string coercion')
 check('guard reply.status == 200' in wire and 'guard code == 0' in wire, 'HTTP failures and nonzero codes rejected')
@@ -46,7 +50,21 @@ check('Record(error: error as? Wire.Failure ?? .network)' in engine and 'records
 check('URLSession' not in engine and 'Keychain' not in engine, 'fixtures execute injected production engine, not copied logic')
 check('flights[id]' in engine and 'flight.account' in engine and 'account(acc.id) == acc' in engine, 'per-instance singleflight and account/generation guards')
 check('withTaskCancellationHandler' in engine and 'task.cancel()' in engine, 'parent cancellation propagates')
-check('configuration: String' in engine and 'String(store.configRevision)' in store, 'disable/re-enable/config cycles revoke suspended results')
+check('configuration: UUID' in engine and 'TraeCheckInConfigurationGate.shared.generation(for: instance.traeCheckInConfiguration)' in store and 'store.configRevision' not in store, 'Account carries per-instance configuration epoch instead of save revision')
+didset = config[config.index('didSet {'):config.index('private struct EntryIndex')]
+check('TraeCheckInConfigurationGate.shared.apply(' in didset and 'oldValue.instances.map(\\.traeCheckInConfiguration)' in didset and 'config.instances.map(\\.traeCheckInConfiguration)' in didset, 'all config assignments synchronously use production revocation entry')
+check('TraeCheckInStore.shared.clear(id)' in didset and 'preparations[id] = nil' in store and 'engine.reset(id)' in store, 'config didSet synchronously clears preparation, resolution and engine flight')
+check('credentials.invalidate(id)' in adapter and 'func invalidate(_ id: String)' in gate and 'mutate(id) { }' in gate, 'config adapter uses same locked credential/flight invalidation as keychain rotation')
+check('before[id] != after[id]' in adapter and 'generations[id] = UUID()' in adapter and 'before[id]?.supports == true || after[id]?.supports == true' in adapter, 'only changed TRAE instance projections rotate tombstone epoch, including deletion and retype')
+check('providerType: providerType.rawValue' in instance and 'credentialType: credentialType.rawValue, isEnabled: isEnabled' in instance and 'customBaseURL: effectiveCustomBaseURL' in instance, 'actual ProviderInstance projects exact provider, credential, enabled and effective URL fields')
+check('@MainActor' in adapter and 'Task {' not in adapter and 'Task {' not in didset and 'ProviderKeychainHelper' not in adapter, 'revocation entry is synchronous MainActor with no async reconciliation or credential reads')
+check('continuation.resume(returning: reply("{\\\"checked_in\\\":false}"))' in fixture and 'configurationGate.apply(previous: oldValue, current: configurations)' in fixture, 'suspended false fixture traverses the same production config adapter entry')
+for label in ['disable-enable ABA', 'CN-international-CN ABA', 'delete-restore ABA', 'credential-type ABA', 'custom-endpoint ABA', 'retype-restore ABA']:
+    check(label in fixture, 'real config transition fixture: ' + label)
+check('stale false sends zero claims' in fixture and 'stale false never published' in fixture and 'unrelated instance untouched' in fixture, 'ABA fixtures require no claims/no stale publication and preserve other instances')
+check('production config unchanged projection preserves epoch and observation' in fixture and 'stale preparation cannot register a flight' in fixture, 'unchanged configuration and stale preparation registration covered')
+check('- feature/trae-checkin-20261205' in workflow and 'python3 scripts/test_trae_checkin.py --require-swift' in workflow, 'TRAE feature pushes run required Swift fixtures in CI')
+check('github.event_name == \'push\'' in workflow and 'Build Minis for generic iOS device' in workflow and 'Package TrollStore-compatible IPA' in workflow, 'same push workflow retains complete native dependency/app/IPA build')
 check('snapshot.identity == account.identity' in store and 'fresh.identity == account.identity' in store, 'fresh secret fingerprint compared before send and after reply')
 check('self.currentAccount(account.id) == account' in store, 'send child rechecks live instance before transmission')
 check('Task.detached' in store and 'ProviderKeychainHelper.loadOAuthString' not in ui, 'no UI body/main-thread check-in Keychain reads')
@@ -56,7 +74,7 @@ check('generationLock' in gate and 'ioLock' in gate and 'old?.1()' in gate, 'syn
 check(config.count('account.hasPrefix("trae-") || account == "manual-oauth-token"') == 2 and 'TraeCheckInCredentialGate.shared.mutate(instanceId' in config, 'shared writes and deletes fence credentials immediately')
 check('WorkBuddyOAuthCredentialGate.shared.mutate(instanceId: instanceId, write: write)' in config and 'preservesWorkBuddyCheckIn' in config, 'existing WorkBuddy rotation path retained')
 check('TraeCheckInSection(instance: instance)' in view and 'WorkBuddyCheckInSection(instance: instance)' in view, 'fixed dedicated card wired without replacing WB')
-check('.task(id: observationKey)' in ui and 'configStore.authRevision' in ui and 'configStore.configRevision' in ui, 'visible account/config changes refresh status snapshot')
+check('.task(id: observationKey)' in ui and 'configStore.authRevision' in ui and 'store.configurationGeneration(instance.id)' in ui and 'configStore.configRevision' not in ui, 'visible credential/per-instance configuration epochs refresh status even after sync ABA')
 check('TraeCheckInStore.shared.suspend()' in app and '.onDisappear { store.clear(instance.id) }' in ui and '.onChange(of: scenePhase)' in ui, 'leaving foreground/detail invalidates observations and flights')
 check('if scenePhase == .active' in ui and 'phase == .active' in ui, 'only visible foreground status refresh')
 check('UserDefaults' not in store and 'Codable' not in engine and 'Calendar' not in engine and 'Asia/Shanghai' not in engine, 'no local-day cache or persisted credentials/status')
@@ -73,7 +91,7 @@ keys = set(re.findall(r'(?:Text|Toggle)\("([^"\\]+)"', ui))
 keys.update(re.findall(r'String\(localized: "([^"\\]+)"', ui))
 for key in sorted(keys):
     check(key in localized and all(lang in localized[key]['localizations'] for lang in ['en','zh-Hans','zh-Hant']), 'localized EN/zh-Hans/zh-Hant: ' + key)
-check(fixture.count('await test(') >= 35 and 'URLSession(' not in fixture and 'ProviderKeychainHelper' not in fixture, '35+ actual production Swift offline fixture groups')
+check(fixture.count('await test(') == 48 and 'URLSession(' not in fixture and 'ProviderKeychainHelper' not in fixture, '48 actual production Swift offline fixture groups including config adapter races')
 check('UIApplication.shared.applicationState == .active' in store, 'all account/send gates require current foreground state')
 check('preparations[id] == preparation' in store and 'preparations.removeAll()' in store
       and 'preparations[id] = nil' in store, 'leave-detail/background/replacement revokes async preparation before any send')
@@ -87,7 +105,8 @@ with tempfile.TemporaryDirectory(prefix='trae-checkin-offline-') as tmp:
     subprocess.run([compiler, '-swift-version', '5', '-parse-as-library',
                     str(TRAE / 'TraeCheckInProtocol.swift'),
                     str(TRAE / 'TraeCheckInCredentialGate.swift'),
+                    str(TRAE / 'TraeCheckInConfigurationGate.swift'),
                     str(TRAE / 'TraeCheckInEngine.swift'),
                     str(ROOT / 'scripts/trae-checkin-tests/main.swift'),
                     '-o', str(binary)], check=True)
-    subprocess.run([str(binary)], check=True)
+    subprocess.run([str(binary)], check=True, timeout=90)

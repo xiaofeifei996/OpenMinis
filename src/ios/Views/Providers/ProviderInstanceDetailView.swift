@@ -359,6 +359,8 @@ struct ProviderInstanceDetailView: View {
             // section plus a redundant watcher for the same account.
             if WorkBuddyCheckInStore.supports(instance) {
                 WorkBuddyCheckInSection(instance: instance)
+            } else if TraeCheckInStore.supports(instance) {
+                TraeCheckInSection(instance: instance)
             } else {
                 ProviderQuotaSection(instance: instance, consoleURL: $quotaConsoleURL)
             }

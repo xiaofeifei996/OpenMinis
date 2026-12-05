@@ -696,6 +696,7 @@ struct MinisApp: App {
             }
 
         case .inactive:
+            TraeCheckInStore.shared.suspend()
             let remaining = UIApplication.shared.backgroundTimeRemaining
             lifecycleLog.info("[Lifecycle] → Inactive (remaining: \(Self.formatTimeRemaining(remaining)))")
             CrashReporter.shared.updateMarkerPhase(phase: "inactive")
@@ -706,6 +707,7 @@ struct MinisApp: App {
             }
 
         case .background:
+            TraeCheckInStore.shared.suspend()
             backgroundEntryDate = Date()
             let remaining = UIApplication.shared.backgroundTimeRemaining
             lifecycleLog.info("[Lifecycle] → Background (remaining: \(Self.formatTimeRemaining(remaining)))")

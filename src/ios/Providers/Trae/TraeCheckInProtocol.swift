@@ -1,0 +1,110 @@
+import Foundation
+import CoreFoundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+/// Wire reference: shared/sign-backup/sign.py:137-174, NOT an official schema.
+/// Unknown/malformed status is never permission to claim. Credit fields are
+/// deliberately ignored: neither balance nor today's reward is established.
+enum TraeCheckInProtocol {
+    enum Endpoint: String, Sendable { case status, claim }
+    struct Reply: Sendable {
+        let status: Int
+        let data: Data
+    }
+    enum Failure: Error, Equatable, Sendable {
+        case authentication, unsupportedAccount, network, server, invalidResponse, unconfirmed
+    }
+    struct Credential: Sendable {
+        let token: String
+        let deviceID: String
+        let site: String
+        let gate: String
+        let apiOrigin: String
+
+        /// Only the native CN OAuth tuple is mapped. No pasted manual-oauth
+        /// token, derived device id, legacy missing site, or international fallback.
+        var eligible: Bool {
+            site == "china"
+                && ["https://api.trae.cn", "https://api.trae.com.cn"].contains(gate)
+                && apiOrigin == "https://trae-api-cn.mchost.guru"
+                && Self.headerValue(token) && Self.headerValue(deviceID)
+                && !token.contains(" ") && !token.hasPrefix("Bearer")
+                && !token.hasPrefix("Cloud-IDE-JWT")
+        }
+        private static func headerValue(_ value: String) -> Bool {
+            !value.isEmpty && value.utf8.allSatisfy { $0 >= 33 && $0 <= 126 }
+        }
+    }
+
+    static func request(_ endpoint: Endpoint, credential: Credential) throws -> URLRequest {
+        guard credential.eligible else { throw Failure.unsupportedAccount }
+        // Endpoint enum, not an arbitrary path/origin: no custom host forwarding.
+        let url = URL(string: "https://api.trae.cn/trae/api/v2/ug/checkin_credits/" + endpoint.rawValue)!
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        request.httpMethod = "POST"
+        request.httpBody = Data("{\"req_source\":2}".utf8)
+        request.httpShouldHandleCookies = false
+        for (key, value) in [
+            "Authorization": "Cloud-IDE-JWT " + credential.token,
+            "x-app-type": "trae", "x-device-id": credential.deviceID,
+            "x-user-region": "CN", "Origin": "https://www.trae.cn",
+            "Referer": "https://www.trae.cn/", "User-Agent": "Mozilla/5.0",
+            "Content-Type": "application/json", "Accept": "application/json",
+        ] { request.setValue(value, forHTTPHeaderField: key) }
+        return request
+    }
+
+    private static func integer(_ value: Any?) -> Int? {
+        guard let number = value as? NSNumber,
+              CFGetTypeID(number) != CFBooleanGetTypeID(),
+              number.doubleValue.isFinite,
+              number.doubleValue == Double(number.intValue) else { return nil }
+        return number.intValue
+    }
+
+    private static func object(_ reply: Reply) throws -> [String: Any] {
+        if reply.status == 401 || reply.status == 403 { throw Failure.authentication }
+        guard reply.data.count <= 1_048_576,
+              let root = try? JSONSerialization.jsonObject(with: reply.data) as? [String: Any]
+        else { throw Failure.invalidResponse }
+        let nested = root["data"] as? [String: Any]
+        for item in [root, nested].compactMap({ $0 }) {
+            if integer(item["code"]) == 1001
+                || (item["message"] as? String)?.lowercased().contains("authenticate") == true {
+                throw Failure.authentication
+            }
+        }
+        guard reply.status == 200 else { throw Failure.server }
+        return root
+    }
+
+    static func checkedIn(_ reply: Reply) throws -> Bool {
+        let root = try object(reply)
+        if let data = root["data"], !(data is [String: Any]) { throw Failure.invalidResponse }
+        let body = root["data"] as? [String: Any] ?? root
+        for item in [root, body] where item["code"] != nil {
+            guard let code = integer(item["code"]) else { throw Failure.invalidResponse }
+            guard code == 0 else { throw Failure.server }
+        }
+        guard let number = body["checked_in"] as? NSNumber,
+              CFGetTypeID(number) == CFBooleanGetTypeID() else { throw Failure.invalidResponse }
+        // Reject conflicting envelopes rather than choose a convenient truth.
+        if root["data"] != nil, let outer = root["checked_in"] {
+            guard let flag = outer as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID(),
+                  flag.boolValue == number.boolValue else { throw Failure.invalidResponse }
+        }
+        return number.boolValue
+    }
+
+    static func acceptedClaim(_ reply: Reply) throws {
+        let root = try object(reply)
+        // 9095 and every unknown code remain failures, never "already signed".
+        guard let code = integer(root["code"]) else { throw Failure.invalidResponse }
+        guard code == 0 else { throw Failure.server }
+        if let data = root["data"] as? [String: Any], data["code"] != nil {
+            guard integer(data["code"]) == 0 else { throw Failure.server }
+        }
+    }
+}

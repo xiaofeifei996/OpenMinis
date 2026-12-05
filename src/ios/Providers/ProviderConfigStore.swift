@@ -4152,10 +4152,17 @@ enum ProviderKeychainHelper {
             return replacesCheckInAccount
         }
         let replacesCheckInAccount: Bool
-        if account == "manual-oauth-token" || account.hasPrefix("workbuddy-") {
-            replacesCheckInAccount = WorkBuddyOAuthCredentialGate.shared.mutate(instanceId: instanceId, write: write)
+        let fencedWrite = {
+            if account == "manual-oauth-token" || account.hasPrefix("workbuddy-") {
+                return WorkBuddyOAuthCredentialGate.shared.mutate(instanceId: instanceId, write: write)
+            }
+            return write()
+        }
+        if account.hasPrefix("trae-") || account == "manual-oauth-token" {
+            replacesCheckInAccount = TraeCheckInCredentialGate.shared.mutate(instanceId, write: fencedWrite)
+            Task { @MainActor in TraeCheckInStore.shared.credentialsReplaced(instanceId: instanceId) }
         } else {
-            replacesCheckInAccount = write()
+            replacesCheckInAccount = fencedWrite()
         }
         if replacesCheckInAccount {
             Task { @MainActor in WorkBuddyCheckInStore.shared.credentialsReplaced(instanceId: instanceId) }
@@ -4238,16 +4245,22 @@ enum ProviderKeychainHelper {
     }
 
     static func deleteOAuthString(instanceId: String, account: String, caller: String = #function) {
-        if account == "manual-oauth-token" || account.hasPrefix("workbuddy-") {
-            WorkBuddyOAuthCredentialGate.shared.mutate(instanceId: instanceId) {
-                if account == "manual-oauth-token" {
-                    clearWorkBuddyOAuthMetadataRaw(instanceId: instanceId, caller: caller)
+        let remove = {
+            if account == "manual-oauth-token" || account.hasPrefix("workbuddy-") {
+                WorkBuddyOAuthCredentialGate.shared.mutate(instanceId: instanceId) {
+                    if account == "manual-oauth-token" {
+                        clearWorkBuddyOAuthMetadataRaw(instanceId: instanceId, caller: caller)
+                    }
+                    deleteOAuthStringRaw(instanceId: instanceId, account: account, caller: caller)
                 }
+            } else {
                 deleteOAuthStringRaw(instanceId: instanceId, account: account, caller: caller)
             }
-        } else {
-            deleteOAuthStringRaw(instanceId: instanceId, account: account, caller: caller)
         }
+        if account.hasPrefix("trae-") || account == "manual-oauth-token" {
+            TraeCheckInCredentialGate.shared.mutate(instanceId, write: remove)
+            Task { @MainActor in TraeCheckInStore.shared.credentialsReplaced(instanceId: instanceId) }
+        } else { remove() }
         if account == "manual-oauth-token" || account == "workbuddy-user-id" {
             Task { @MainActor in WorkBuddyCheckInStore.shared.credentialsReplaced(instanceId: instanceId) }
         }

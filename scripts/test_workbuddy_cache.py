@@ -98,8 +98,8 @@ check('guard let value, value.isFinite, value >= 0 else { return "—" }' in ui,
 check('if !international' in rows and 'one-time trial, not daily check-in' in ui
       and 'intent == .manual && records[id]?.trialClaimed != true' in engine,
       'international one-time manual trial remains distinct from China daily automation')
-check(re.search(r'if WorkBuddyCheckInStore.supports\(instance\)\s*\{\s*WorkBuddyCheckInSection\(instance: instance\)\s*\}\s*else\s*\{\s*ProviderQuotaSection', detail) is not None,
-      'dedicated credits replaces generic quota rather than duplicating it')
+check(re.search(r'if WorkBuddyCheckInStore.supports\(instance\)\s*\{\s*WorkBuddyCheckInSection\(instance: instance\)\s*\}\s*(?:else if TraeCheckInStore.supports\(instance\)\s*\{\s*TraeCheckInSection\(instance: instance\)\s*\}\s*)?else\s*\{\s*ProviderQuotaSection', detail) is not None,
+      'dedicated credits replaces generic quota rather than duplicating it (optional adjacent TRAE card)')
 for field in ['CreditGroups', 'Kind', 'TotalCredits', 'CycleTotalCapacity', 'CycleUsedCapacity', 'CycleRemainCapacity']:
     check('"' + field + '"' in credits, 'official summary field: ' + field)
 check(all('group("' + k + '")' in credits for k in ['plan_base','plan_bonus','addon','benefit']),

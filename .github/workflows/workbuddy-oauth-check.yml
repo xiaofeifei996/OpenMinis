@@ -8,6 +8,7 @@ on:
       - fix/raccoon-200109-risk-control-20261201
       - fix/probe-empty-reply-20261201
       - feature/workbuddy-checkin-20261205
+      - fix/workbuddy-checkin-ui-20261205
   pull_request:
     branches:
       - main

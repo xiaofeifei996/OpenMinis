@@ -92,7 +92,8 @@ final class WorkBuddyChinaOAuthManager {
             throw WorkBuddyChinaOAuthFlow.FlowError.missingToken
         }
         ProviderKeychainHelper.saveOAuthString(
-            token.accessToken, instanceId: instanceId, account: "manual-oauth-token"
+            token.accessToken, instanceId: instanceId, account: "manual-oauth-token",
+            preservesWorkBuddyCheckIn: true
         )
         let newExpiry = token.expiresAt.map { Date(timeIntervalSince1970: $0) }
             ?? Date().addingTimeInterval(TimeInterval(token.expiresIn ?? 3600))

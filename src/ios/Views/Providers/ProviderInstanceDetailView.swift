@@ -355,6 +355,7 @@ struct ProviderInstanceDetailView: View {
             // Status and Thinking Rules (design §9.2). Hidden for a disabled
             // instance or one without a credential.
             ProviderQuotaSection(instance: instance, consoleURL: $quotaConsoleURL)
+            WorkBuddyCheckInSection(instance: instance)
 
             // MARK: Thinking Rules (Phase 2 §3)
             // Placed directly above Models because a rule's scope is written against

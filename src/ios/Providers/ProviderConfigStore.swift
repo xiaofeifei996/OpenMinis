@@ -4120,7 +4120,16 @@ enum ProviderKeychainHelper {
 
     // MARK: - OAuth Strings (per-instance, e.g. email, project ID)
 
-    static func saveOAuthString(_ value: String, instanceId: String, account: String, caller: String = #function) {
+    static func saveOAuthString(_ value: String, instanceId: String, account: String,
+                                preservesWorkBuddyCheckIn: Bool = false, caller: String = #function) {
+        // Explicit account/token replacement must not inherit daily state or
+        // opt-in. Normal WorkBuddy refresh explicitly preserves both.
+        let replacesCheckInAccount = (account == "manual-oauth-token" || account == "workbuddy-user-id")
+            && !preservesWorkBuddyCheckIn
+            && loadOAuthString(instanceId: instanceId, account: account) != value
+        if replacesCheckInAccount {
+            Task { @MainActor in WorkBuddyCheckInStore.shared.credentialsReplaced(instanceId: instanceId) }
+        }
         let service = "com.openminis.app.provider.\(instanceId)"
         let deleteQuery: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -4183,6 +4192,9 @@ enum ProviderKeychainHelper {
     }
 
     static func deleteOAuthString(instanceId: String, account: String, caller: String = #function) {
+        if account == "manual-oauth-token" || account == "workbuddy-user-id" {
+            Task { @MainActor in WorkBuddyCheckInStore.shared.credentialsReplaced(instanceId: instanceId) }
+        }
         let service = "com.openminis.app.provider.\(instanceId)"
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,

@@ -439,6 +439,10 @@ struct MinisApp: App {
                     NetworkMonitor.shared.start()
                     // [T-provider-quota] Foreground-only upstream quota refresh.
                     QuotaStore.shared.start()
+                    Task { @MainActor in
+                        await Task.yield()
+                        if scenePhase == .active { await WorkBuddyCheckInStore.shared.onActive() }
+                    }
                     // Register FileProvider domain for shared files
                     Self.registerFileProviderDomain()
                     // Migrate legacy shared dir to App Group container
@@ -564,6 +568,7 @@ struct MinisApp: App {
                 // Task and writes the cache; if it fails (offline) it simply
                 // leaves the cache empty and the picker shows no badge.
                 Task { await ChatOptimizer.shared.ensureLatencyDataOnce(sessionId: nil) }
+                Task { await WorkBuddyCheckInStore.shared.onActive() }
                 // [T-ios-session-paused-badge-hardkill] Reconcile .paused badges
                 // against the DB's interrupted-session set. The background-expiry
                 // push only fires on a graceful task expiry; a hard kill (jetsam/

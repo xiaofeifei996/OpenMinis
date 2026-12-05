@@ -1,4 +1,47 @@
-# TRAE 原生手动签到接入（2026-12-05）
+# TRAE 签到卡片与前台自动签到（2026-12-05）
+
+## d3f740e 后续修订（当前实现，以本节为准）
+
+- 仅在 `fix/trae-checkin-ui-20261205` 本地修改、提交；不 push、不运行 CI、不动 main。
+- 卡片固定为「套餐积分 / 额外积分 / 剩余积分 / 每日签到 / 自动签到」，标题右侧
+  保留固定刷新/进度位，复用 WB 的行高、字体、间距与 borderless 交互样式。
+  技术协议说明移出主界面。未证明的三项积分均显示 `—`，不伪造已用/总额/今日奖励。
+- 已阅读协作研究 `shared/openminis-trae-checkin-ui-20261205/credit-evidence.md`。
+  官方权益余额来自另一条 `user_current_entitlement_list` 的 pack quota/usage。
+  定点检查现有 `TraeAPI`、`Providers/Quota`：没有该响应或 credits 字段可复用；
+  `QuotaAdapters` 对 TRAE 返回 unknown。本次不加额外请求：产品/状态/可见性/
+  general-work 端点的安全汇总规则尚未完整证实，未知优于误加总。
+- 自动开关默认关、按实例持久化布尔值，且可以随时关闭。只在**前台可见详情页**
+  的新可见会话或用户主动开启时触发；没有加入 WB 的全应用前台调度，不声称
+  “打开应用就签”或“每天首次”。每次先 status，true 不 claim；只有明确 false
+  且已开启才单次 claim，并以二次 status true 确认。重复渲染/同会话入口不重复领取。
+- 失败后内存中对相同账号/代际退避 15 分钟，仅阻止自动 claim；新可见会话仍可先
+  查询 status，手动重试不受此限制。无计时重试/后台任务/本地日或重置时间推导。
+- 关闭、离页、失活/后台、凭据/配置变化撤销准备与在途任务；保留原有 credential/
+  configuration ABA 代际门。开关属于实例而非凭据，不存身份、状态或确认日期。
+  对已经由服务器处理的 POST 无法承诺撤销服务端副作用。
+- 证据明确的问题是旧引擎把所有非业务错误归类为 network，URLError.cancelled
+  也可能显示“连接失败”。现改为固定无网络/超时/TLS/其他网络分类，取消静默。
+  不反射 URL、NSError userInfo、token、body/message 原文，不改 endpoint/鉴权/
+  TLS 策略。**未证明截图真机根因，不能声称真实连接问题已修复。**
+- 离线入口有 108 项 TRAE 静态断言、64 组真实 Foundation Swift 夹具源码（原 48
+  加 16，含 auto/退避/重复入口/关闭 ABA/切账号/生产配置 ABA/后台撤销/安全诊断，
+  以及手动绕过退避、退避账号隔离、父任务取消）。
+  本机没有 swiftc：真实编译运行明确 SKIP；需 Swift 主机执行
+  `python3 scripts/test_trae_checkin.py --require-swift`，并做 Xcode/设备生命周期验收。
+- 六个现有 TRAE 签到 Swift 文件均已在 Xcode 注册；本次不增加 Swift 文件，继续
+  静态验证各文件唯一注册。新增文案有英文、简中、繁中，未全局重写本地化目录。
+- 本轮收尾补强：开关切换旋转可见租约，撤销等待偏好恢复与排队启动的旧任务；
+  恢复合并保留即时关闭及其他实例的开关，持久化等待恢复且有写入 revision 门。
+  详情任务 key 改用当前实例 credential epoch（authRevision 仅驱动重绘），避免
+  其他账号认证更新误取消本页。Store/SwiftUI 接线仅静态检查，尚未 Apple SDK 运行。
+- 现有 CI 已有 TRAE `--require-swift` 与 Swift parse 步骤，本次仅加入当前 fix 分支
+  触发匹配并断言接线；未 push、未 dispatch、未运行 CI。
+
+---
+
+## 初版手动接入历史（以下“仅手动/无开关/旧测试数”已被上述修订替代）
+
 
 ## 参考和证据边界
 

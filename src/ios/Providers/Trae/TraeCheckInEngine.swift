@@ -1,11 +1,12 @@
 import Foundation
 
 /// Production state machine, injected for offline fixtures. No calendar/day
-/// inference, persistence, automatic mutation, or network implementation here.
+/// inference or network implementation here. Only per-instance opt-in flags
+/// may be persisted by the adapter; observations and cooldowns are in memory.
 @MainActor
 final class TraeCheckInEngine {
     typealias Wire = TraeCheckInProtocol
-    enum Intent { case status, manual }
+    enum Intent { case status, manual, automatic }
     struct Account: Equatable, Sendable {
         let id: String
         let identity: String
@@ -25,12 +26,35 @@ final class TraeCheckInEngine {
     private let transport: (Account, Wire.Endpoint) async throws -> Wire.Reply
     private var records: [String: (Account, Record)] = [:]
     private var flights: [String: Flight] = [:]
+    private var visible = Set<String>()
+    private var cooldowns: [String: (Account, Date)] = [:]
+    private(set) var automatic: [String: Bool] = [:]
+    private let now: () -> Date
     var changed: (() -> Void)?
 
-    init(account: @escaping (String) -> Account?,
+    init(account: @escaping (String) -> Account?, now: @escaping () -> Date = Date.init,
          transport: @escaping (Account, Wire.Endpoint) async throws -> Wire.Reply) {
         self.account = account
+        self.now = now
         self.transport = transport
+    }
+    func restoreAutomatic(_ flags: [String: Bool]) { automatic = flags }
+    func setAutomatic(_ enabled: Bool, id: String) {
+        automatic[id] = enabled
+        visible.remove(id)
+        // Synchronous revoke; even a transport that ignores cancellation cannot
+        // use a previously returned false to send a claim after opt-out.
+        flights.removeValue(forKey: id)?.task.cancel()
+        records.removeValue(forKey: id)
+        changed?()
+    }
+    func enterForeground(_ id: String) async {
+        guard visible.insert(id).inserted else { return }
+        await run(id, intent: .automatic)
+    }
+    func automaticCoolingDown(_ id: String) -> Bool {
+        guard automatic[id] == true, let acc = account(id), let value = cooldowns[id] else { return false }
+        return value.0 == acc && now() < value.1
     }
     func record(_ id: String) -> Record? {
         guard let pair = records[id], account(id) == pair.0 else { return nil }
@@ -41,22 +65,24 @@ final class TraeCheckInEngine {
         return account(id) == flight.account
     }
     func reset(_ id: String) {
+        visible.remove(id)
         flights.removeValue(forKey: id)?.task.cancel()
         records.removeValue(forKey: id)
         changed?()
     }
     func resetAll() {
-        for id in Set(records.keys).union(flights.keys) { reset(id) }
+        for id in Set(records.keys).union(flights.keys).union(visible) { reset(id) }
     }
     func reconcile(_ ids: Set<String>) {
-        for id in Set(records.keys).union(flights.keys) {
+        for id in Set(records.keys).union(flights.keys).union(visible) {
             if !ids.contains(id) || (flights[id].map { account(id) != $0.account } ?? false)
                 || (records[id].map { account(id) != $0.0 } ?? false) { reset(id) }
         }
     }
 
     func run(_ id: String, intent: Intent) async {
-        guard let acc = account(id) else { return }
+        guard !Task.isCancelled, let acc = account(id) else { return }
+        if intent == .automatic && !visible.contains(id) { return }
         if let old = flights[id] {
             if old.account == acc { return } // Single flight per identity/instance.
             reset(id)
@@ -69,7 +95,12 @@ final class TraeCheckInEngine {
                 try self.validate(acc, flightID)
                 let first = try Wire.checkedIn(try await self.transport(acc, .status))
                 try self.validate(acc, flightID)
-                if first || intent == .status {
+                // Each new visible foreground entry queries status, even when
+                // previously true. Cooldown gates claims, never invents a day.
+                let cooling = self.cooldowns[id].map { $0.0 == acc && self.now() < $0.1 } ?? false
+                let statusOnly = intent == .status || (intent == .automatic
+                    && (self.automatic[id] != true || cooling))
+                if first || statusOnly {
                     self.records[id] = (acc, Record(checkedIn: first))
                 } else {
                     // ONLY a successful status with a literal false reaches here.
@@ -83,8 +114,12 @@ final class TraeCheckInEngine {
             } catch {
                 // Cancellation/account changes never publish an old response.
                 guard (try? self.validate(acc, flightID)) != nil else { return }
-                if error is CancellationError { return }
-                self.records[id] = (acc, Record(error: error as? Wire.Failure ?? .network))
+                if let failure = Wire.failure(error) {
+                    self.records[id] = (acc, Record(error: failure))
+                    self.cooldowns[id] = (acc, self.now().addingTimeInterval(15 * 60))
+                } else {
+                    self.records[id] = nil
+                }
             }
             guard self.flights[id]?.id == flightID else { return }
             self.flights[id] = nil

@@ -1,6 +1,282 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+      "Checked in": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Checked in"
+            }
+          },
+          "zh-Hans": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "已签到"
+            }
+          },
+          "zh-Hant": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "已簽到"
+            }
+          }
+        }
+      },
+      "Not checked in": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Not checked in"
+            }
+          },
+          "zh-Hans": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "未签到"
+            }
+          },
+          "zh-Hant": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "未簽到"
+            }
+          }
+        }
+      },
+      "Queries when this detail page is visible in the foreground; checks in automatically if enabled and not checked in.": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Queries when this detail page is visible in the foreground; checks in automatically if enabled and not checked in."
+            }
+          },
+          "zh-Hans": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "在前台查看此详情页时查询；开启后，未签到则自动签到。"
+            }
+          },
+          "zh-Hant": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "在前景檢視此詳細頁時查詢；開啟後，未簽到則自動簽到。"
+            }
+          }
+        }
+      },
+      "Check-in is not available for TRAE international yet.": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Check-in is not available for TRAE international yet."
+            }
+          },
+          "zh-Hans": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "TRAE 国际版暂不支持签到。"
+            }
+          },
+          "zh-Hant": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "TRAE 國際版暫不支援簽到。"
+            }
+          }
+        }
+      },
+      "Sign in with a supported TRAE China account to check in.": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Sign in with a supported TRAE China account to check in."
+            }
+          },
+          "zh-Hans": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "请使用支持签到的 TRAE 国内账号登录。"
+            }
+          },
+          "zh-Hant": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "請使用支援簽到的 TRAE 國內帳號登入。"
+            }
+          }
+        }
+      },
+      "Unable to connect to TRAE. Please retry.": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Unable to connect to TRAE. Please retry."
+            }
+          },
+          "zh-Hans": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "暂时无法连接 TRAE，请重试。"
+            }
+          },
+          "zh-Hant": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "暫時無法連線 TRAE，請重試。"
+            }
+          }
+        }
+      },
+      "Network unavailable. Check your connection.": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Network unavailable. Check your connection."
+            }
+          },
+          "zh-Hans": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "网络不可用，请检查网络连接。"
+            }
+          },
+          "zh-Hant": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "網路無法使用，請檢查網路連線。"
+            }
+          }
+        }
+      },
+      "TRAE request timed out. Please retry.": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "TRAE request timed out. Please retry."
+            }
+          },
+          "zh-Hans": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "TRAE 请求超时，请重试。"
+            }
+          },
+          "zh-Hant": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "TRAE 請求逾時，請重試。"
+            }
+          }
+        }
+      },
+      "Could not establish a secure connection to TRAE.": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Could not establish a secure connection to TRAE."
+            }
+          },
+          "zh-Hans": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "无法与 TRAE 建立安全连接。"
+            }
+          },
+          "zh-Hant": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "無法與 TRAE 建立安全連線。"
+            }
+          }
+        }
+      },
+      "TRAE request failed. Please retry later.": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "TRAE request failed. Please retry later."
+            }
+          },
+          "zh-Hans": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "TRAE 请求失败，请稍后重试。"
+            }
+          },
+          "zh-Hant": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "TRAE 請求失敗，請稍後重試。"
+            }
+          }
+        }
+      },
+      "Unable to read TRAE check-in status. Please refresh.": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Unable to read TRAE check-in status. Please refresh."
+            }
+          },
+          "zh-Hans": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "无法读取 TRAE 签到状态，请刷新。"
+            }
+          },
+          "zh-Hant": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "無法讀取 TRAE 簽到狀態，請重新整理。"
+            }
+          }
+        }
+      },
+      "Credit details are not available yet.": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Credit details are not available yet."
+            }
+          },
+          "zh-Hans": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "积分明细暂不可用。"
+            }
+          },
+          "zh-Hant": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "積分明細暫時無法使用。"
+            }
+          }
+        }
+      },
     "TRAE check-in status" : {
       "extractionState" : "manual",
       "localizations" : {

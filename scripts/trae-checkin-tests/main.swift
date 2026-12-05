@@ -19,7 +19,8 @@ private final class Harness {
     var replies: [Wire.Reply]
     var endpoints: [String] = []
     var hook: ((TraeCheckInEngine.Account, Wire.Endpoint) async throws -> Void)?
-    lazy var engine = TraeCheckInEngine(account: { self.accounts[$0] }, transport: { acc, endpoint in
+    var instant = Date(timeIntervalSince1970: 1_700_000_000)
+    lazy var engine = TraeCheckInEngine(account: { self.accounts[$0] }, now: { self.instant }, transport: { acc, endpoint in
         self.endpoints.append(acc.id + ":" + endpoint.rawValue)
         try await self.hook?(acc, endpoint)
         guard !self.replies.isEmpty else { throw Wire.Failure.network }
@@ -95,7 +96,7 @@ private final class ConfigurationHarness {
 }
 
 @MainActor
-private func configurationCycle(_ intermediate: ConfigurationHarness.Configuration?) async {
+private func configurationCycle(_ intermediate: ConfigurationHarness.Configuration?, automatic: Bool = false) async {
     let h = ConfigurationHarness()
     h.prepare("a")
     h.prepare("b")
@@ -108,7 +109,12 @@ private func configurationCycle(_ intermediate: ConfigurationHarness.Configurati
     let unrelatedPreparation = h.preparations["b"]
     var unrelatedCancelled = false
     h.credentials.register(otherStamp, flight: UUID(), cancel: { unrelatedCancelled = true })
-    let run = Task { await h.engine.run("a", intent: .manual) }
+    let run = Task {
+        if automatic {
+            h.engine.setAutomatic(true, id: "a")
+            await h.engine.enterForeground("a")
+        } else { await h.engine.run("a", intent: .manual) }
+    }
     await h.waitForStatus()
     // No await/reconcile/save between assignments: the original High ABA.
     h.configurations = (intermediate.map { [$0] } ?? []) + [ConfigurationHarness.config("b")]
@@ -414,6 +420,168 @@ struct TraeCheckInFixtures {
             expect(!h.credentials.register(stamp, flight: UUID(), cancel: { cancelled = true }) && cancelled,
                    "stale preparation cannot register a flight")
             expect(h.endpoints.isEmpty, "preparation sends nothing")
+        }
+        await test("automatic defaults off and entry is status-only") {
+            let h = Harness([reply("{\"checked_in\":false}")])
+            expect(h.engine.automatic["a"] != true, "default off")
+            await h.engine.enterForeground("a")
+            expect(h.endpoints == ["a:status"], "no default claim")
+        }
+        await test("automatic on claims once and confirms; repeated render does nothing") {
+            let h = Harness([reply("{\"checked_in\":false}"), reply("{\"code\":0}"), reply("{\"checked_in\":true}")])
+            h.engine.setAutomatic(true, id: "a")
+            await h.engine.enterForeground("a")
+            await h.engine.enterForeground("a")
+            expect(h.endpoints == ["a:status", "a:claim", "a:status"], "single cycle")
+            expect(h.engine.record("a")?.checkedIn == true, "second status confirms")
+        }
+        await test("automatic true never claims and new entry queries again without day cache") {
+            let h = Harness([reply("{\"checked_in\":true}"), reply("{\"checked_in\":false}"), reply("{\"code\":0}"), reply("{\"checked_in\":true}")])
+            h.engine.setAutomatic(true, id: "a")
+            await h.engine.enterForeground("a")
+            expect(h.endpoints == ["a:status"], "true short-circuits")
+            h.engine.reset("a")
+            await h.engine.enterForeground("a")
+            expect(h.endpoints == ["a:status", "a:status", "a:claim", "a:status"], "same local day is not cached")
+        }
+        await test("automatic off does not claim") {
+            let h = Harness([reply("{\"checked_in\":false}")])
+            h.engine.setAutomatic(true, id: "a")
+            h.engine.setAutomatic(false, id: "a")
+            await h.engine.enterForeground("a")
+            expect(h.endpoints == ["a:status"], "off status only")
+        }
+        await test("automatic flags restore independently per instance") {
+            let h = Harness([reply("{\"checked_in\":false}")])
+            h.engine.restoreAutomatic(["b": true])
+            await h.engine.enterForeground("a")
+            expect(h.engine.automatic["b"] == true && h.engine.automatic["a"] != true, "isolated restored flags")
+            expect(h.endpoints == ["a:status"], "other instance opt-in cannot authorize a")
+        }
+        await test("automatic status failure never claims; retry is status first") {
+            for r in [reply("{\"code\":500}"), reply("{}"), reply("{\"checked_in\":false}", 500),
+                      reply("{\"code\":1001}"), reply("{\"checked_in\":0}"), reply("{\"code\":9095,\"checked_in\":false}")] {
+                let h = Harness([r])
+                h.engine.setAutomatic(true, id: "a")
+                await h.engine.enterForeground("a")
+                expect(h.endpoints == ["a:status"] && h.engine.record("a")?.error != nil, "status failure stops claim")
+            }
+            for code in [URLError.Code.notConnectedToInternet, .timedOut, .secureConnectionFailed] {
+                let h = Harness([])
+                h.hook = { _, _ in throw URLError(code) }
+                h.engine.setAutomatic(true, id: "a")
+                await h.engine.enterForeground("a")
+                expect(h.endpoints == ["a:status"] && h.engine.record("a")?.checkedIn == nil, "transport failure cannot claim")
+            }
+        }
+        await test("automatic failure backoff survives page reentry and expires") {
+            let h = Harness([reply("{\"checked_in\":false}"), reply("{\"code\":9}"), reply("{\"checked_in\":false}"), reply("{\"checked_in\":false}"), reply("{\"code\":0}"), reply("{\"checked_in\":true}")])
+            h.engine.setAutomatic(true, id: "a")
+            await h.engine.enterForeground("a")
+            h.engine.reset("a")
+            await h.engine.enterForeground("a")
+            expect(h.endpoints == ["a:status", "a:claim", "a:status"], "cooldown allows fresh status but no claim")
+            h.instant = h.instant.addingTimeInterval(901)
+            h.engine.reset("a")
+            await h.engine.enterForeground("a")
+            expect(h.endpoints == ["a:status", "a:claim", "a:status", "a:status", "a:claim", "a:status"], "retry after cooldown confirms")
+        }
+        await test("automatic unconfirmed claim remains unknown") {
+            let h = Harness([reply("{\"checked_in\":false}"), reply("{\"code\":0}"), reply("{\"checked_in\":false}")])
+            h.engine.setAutomatic(true, id: "a")
+            await h.engine.enterForeground("a")
+            expect(h.engine.record("a")?.checkedIn == nil && h.engine.record("a")?.error == .unconfirmed, "no fabricated success")
+        }
+        await test("automatic concurrent entry is singleflight") {
+            let h = Harness([reply("{\"checked_in\":false}"), reply("{\"code\":0}"), reply("{\"checked_in\":true}")])
+            h.engine.setAutomatic(true, id: "a")
+            async let first: Void = h.engine.enterForeground("a")
+            async let second: Void = h.engine.enterForeground("a")
+            _ = await (first, second)
+            expect(h.endpoints == ["a:status", "a:claim", "a:status"], "one flight")
+        }
+        await test("automatic off-on ABA, leave, background, account and configuration revoke suspended false") {
+            for action in ["off-on", "leave", "background", "account", "configuration"] {
+                let h = Harness([reply("{\"checked_in\":false}")])
+                var suspended: CheckedContinuation<Void, Never>?
+                h.hook = { _, _ in await withCheckedContinuation { suspended = $0 } }
+                h.engine.setAutomatic(true, id: "a")
+                let run = Task { await h.engine.enterForeground("a") }
+                for _ in 0..<1000 { if suspended != nil { break }; await Task.yield() }
+                expect(suspended != nil, "status suspended")
+                switch action {
+                case "off-on": h.engine.setAutomatic(false, id: "a"); h.engine.setAutomatic(true, id: "a")
+                case "leave": h.engine.reset("a")
+                case "background": h.engine.resetAll()
+                default:
+                    let old = h.accounts["a"]!
+                    h.accounts["a"] = .init(id: old.id, identity: action == "account" ? "synthetic-new" : old.identity,
+                                            generation: UUID(), configuration: UUID())
+                    h.engine.reconcile(["a"])
+                }
+                suspended!.resume()
+                await run.value
+                expect(h.endpoints == ["a:status"] && h.engine.record("a") == nil && !h.engine.busy("a"), "revoked false cannot claim or publish: " + action)
+            }
+        }
+        await test("automatic production config ABA fencing") {
+            for intermediate in [ConfigurationHarness.config(enabled: false), ConfigurationHarness.config(provider: "traeInternational"),
+                                 ConfigurationHarness.config(credential: "api_key"), ConfigurationHarness.config(customURL: "https://example.invalid"),
+                                 ConfigurationHarness.config(provider: "openai")] {
+                await configurationCycle(intermediate, automatic: true)
+            }
+            await configurationCycle(nil, automatic: true)
+        }
+        await test("manual retry bypasses automatic claim cooldown") {
+            let h = Harness([reply("{\"checked_in\":false}"), reply("{\"code\":9}"), reply("{\"checked_in\":false}"), reply("{\"code\":0}"), reply("{\"checked_in\":true}")])
+            h.engine.setAutomatic(true, id: "a")
+            await h.engine.enterForeground("a")
+            expect(h.engine.automaticCoolingDown("a"), "automatic failure cools down")
+            await h.engine.run("a", intent: .manual)
+            expect(h.endpoints == ["a:status", "a:claim", "a:status", "a:claim", "a:status"], "manual still starts with status")
+            expect(h.engine.record("a")?.checkedIn == true, "manual retry requires confirmation")
+        }
+        await test("cooldown is bound to account and never blocks another instance") {
+            let h = Harness([reply("{\"checked_in\":false}"), reply("{\"code\":9}"), reply("{\"checked_in\":false}"), reply("{\"code\":0}"), reply("{\"checked_in\":true}"), reply("{\"checked_in\":false}"), reply("{\"code\":0}"), reply("{\"checked_in\":true}")])
+            h.accounts["b"] = .init(id: "b", identity: "synthetic-b", generation: UUID(), configuration: UUID())
+            h.engine.restoreAutomatic(["a": true, "b": true])
+            await h.engine.enterForeground("a")
+            expect(h.engine.automaticCoolingDown("a") && !h.engine.automaticCoolingDown("b"), "isolated cooldown")
+            await h.engine.enterForeground("b")
+            h.accounts["a"] = .init(id: "a", identity: "synthetic-replacement", generation: UUID(), configuration: UUID())
+            h.engine.reconcile(["a", "b"])
+            expect(!h.engine.automaticCoolingDown("a"), "old identity cooldown not inherited")
+            await h.engine.enterForeground("a")
+            expect(h.endpoints == ["a:status", "a:claim", "b:status", "b:claim", "b:status", "a:status", "a:claim", "a:status"], "both independent claims confirm")
+            expect(h.engine.record("a")?.checkedIn == true && h.engine.record("b")?.checkedIn == true, "isolated observations")
+        }
+        await test("parent task cancellation revokes suspended automatic status") {
+            let h = Harness([reply("{\"checked_in\":false}")])
+            var suspended: CheckedContinuation<Void, Never>?
+            h.hook = { _, _ in await withCheckedContinuation { suspended = $0 } }
+            h.engine.setAutomatic(true, id: "a")
+            let run = Task { await h.engine.enterForeground("a") }
+            for _ in 0..<1000 { if suspended != nil { break }; await Task.yield() }
+            expect(suspended != nil, "status suspended")
+            run.cancel()
+            suspended!.resume()
+            await run.value
+            expect(h.endpoints == ["a:status"] && h.engine.record("a") == nil && !h.engine.busy("a"), "caller cancellation cannot claim or report error")
+            expect(!h.engine.automaticCoolingDown("a"), "cancellation is not failure backoff")
+        }
+        await test("URL errors use fixed safe categories and cancellation is silent") {
+            for (code, expected) in [(URLError.Code.notConnectedToInternet, Wire.Failure.offline), (.timedOut, .timeout),
+                                      (.secureConnectionFailed, .tls), (.cannotFindHost, .network)] {
+                let error = URLError(code, userInfo: [NSURLErrorFailingURLStringErrorKey: "https://secret.invalid/token-placeholder", NSLocalizedDescriptionKey: "body-placeholder"])
+                expect(Wire.failure(error) == expected, "fixed code only")
+            }
+            expect(Wire.failure(URLError(.cancelled)) == nil && Wire.failure(CancellationError()) == nil, "silent cancellation")
+        }
+        await test("URLSession cancellation never becomes connection failed") {
+            let h = Harness([])
+            h.hook = { _, _ in throw URLError(.cancelled) }
+            await h.engine.run("a", intent: .status)
+            expect(h.engine.record("a") == nil && !h.engine.busy("a"), "no visible error on cancellation")
         }
         print("PASS \(cases) production Swift offline fixture groups")
     }

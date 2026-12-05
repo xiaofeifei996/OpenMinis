@@ -14,7 +14,28 @@ enum TraeCheckInProtocol {
         let data: Data
     }
     enum Failure: Error, Equatable, Sendable {
-        case authentication, unsupportedAccount, network, server, invalidResponse, unconfirmed
+        case authentication, unsupportedAccount, network, offline, timeout, tls, server, invalidResponse, unconfirmed
+    }
+
+    /// Only fixed categories cross into presentation. Never inspect/reflect
+    /// NSError userInfo (which may contain URLs, headers or response bodies).
+    static func failure(_ error: Error) -> Failure? {
+        if error is CancellationError { return nil }
+        if let failure = error as? Failure { return failure }
+        if let error = error as? URLError {
+            switch error.code {
+            case .cancelled: return nil
+            case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed,
+                 .internationalRoamingOff, .callIsActive: return .offline
+            case .timedOut: return .timeout
+            case .secureConnectionFailed, .serverCertificateHasBadDate,
+                 .serverCertificateUntrusted, .serverCertificateHasUnknownRoot,
+                 .serverCertificateNotYetValid, .clientCertificateRejected,
+                 .clientCertificateRequired: return .tls
+            default: return .network
+            }
+        }
+        return .network
     }
     struct Credential: Sendable {
         let token: String

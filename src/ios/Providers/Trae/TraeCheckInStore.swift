@@ -4,7 +4,8 @@ import CryptoKit
 import UIKit
 
 /// Native integration. UI reads credential-free snapshots only. No secrets,
-/// status observations, opt-ins, or inferred check-in dates are persisted.
+/// status observations or inferred check-in dates are persisted. Only per-instance
+/// opt-in booleans are stored; all credential loading remains off MainActor.
 @MainActor
 final class TraeCheckInStore: ObservableObject {
     static let shared = TraeCheckInStore()
@@ -24,6 +25,9 @@ final class TraeCheckInStore: ObservableObject {
     }
     private var resolutions: [String: Resolution] = [:]
     private var preparations: [String: UUID] = [:]
+    private var visible: [String: UUID] = [:]
+    private var restoration: Task<Void, Never>?
+    private var preferenceRevision: UInt64 = 0
     private var observations = Set<AnyCancellable>()
     private var started = false
     private let session: URLSession = {
@@ -53,7 +57,7 @@ final class TraeCheckInStore: ObservableObject {
         return TraeCheckInConfigurationGate.shared.generation(for: instance.traeCheckInConfiguration)
     }
     private func currentAccount(_ id: String) -> TraeCheckInEngine.Account? {
-        guard let item = resolutions[id], Gate.shared.isCurrent(item.stamp),
+        guard visible[id] != nil, let item = resolutions[id], Gate.shared.isCurrent(item.stamp),
               configuration(id) == item.configuration else { return nil }
         return item.account
     }
@@ -69,6 +73,13 @@ final class TraeCheckInStore: ObservableObject {
     func start() {
         guard !started else { return }
         started = true
+        restoration = Task {
+            let flags = await TraeCheckInPreferences.shared.load()
+            // In-memory changes win if opt-out races preference restoration;
+            // preserve saved flags for every untouched instance.
+            engine.restoreAutomatic(flags.merging(engine.automatic) { _, current in current })
+            objectWillChange.send()
+        }
         engine.changed = { [weak self] in self?.objectWillChange.send() }
         ProviderConfigStore.shared.$config.dropFirst().sink { [weak self] _ in
             Task { @MainActor in
@@ -93,6 +104,7 @@ final class TraeCheckInStore: ObservableObject {
     /// shared Keychain helpers. Rotation conservatively revokes observations too.
     func credentialsReplaced(instanceId: String) { clear(instanceId) }
     func clear(_ id: String) {
+        visible[id] = nil
         preparations[id] = nil
         resolutions[id] = nil
         engine.reset(id)
@@ -101,20 +113,54 @@ final class TraeCheckInStore: ObservableObject {
     /// Called when leaving foreground. Returning never restores an old "signed"
     /// flag based on local date. Only a fresh status query can establish it.
     func suspend() {
+        visible.removeAll()
         preparations.removeAll()
         resolutions.removeAll()
         engine.resetAll()
         objectWillChange.send()
     }
+    /// Detail-only scheduling: no application-wide hook or timer is installed.
+    func enterForeground(_ id: String) async {
+        start()
+        guard configuration(id) != nil, visible[id] == nil else { return }
+        visible[id] = UUID()
+        await run(id, intent: .automatic)
+    }
+    func setAutomatic(_ enabled: Bool, id: String) {
+        guard !enabled || available(id) else { return }
+        // Rotate the visibility lease too: this revokes runs still awaiting
+        // preference restoration, before they have a preparation/engine flight.
+        if visible[id] != nil { visible[id] = UUID() }
+        let lease = visible[id]
+        preparations[id] = nil
+        engine.setAutomatic(enabled, id: id)
+        preferenceRevision += 1
+        let revision = preferenceRevision
+        Task {
+            await self.restoration?.value
+            guard self.preferenceRevision == revision else { return }
+            await TraeCheckInPreferences.shared.save(self.engine.automatic, revision: revision)
+        }
+        if enabled {
+            Task {
+                guard let lease, self.visible[id] == lease,
+                      self.engine.automatic[id] == true else { return }
+                await self.run(id, intent: .automatic)
+            }
+        }
+    }
     func run(_ id: String, intent: TraeCheckInEngine.Intent) async {
         start()
+        guard let lease = visible[id] else { return }
+        await restoration?.value
+        guard !Task.isCancelled, visible[id] == lease else { return }
         guard let config = configuration(id) else { clear(id); return }
         guard preparations[id] == nil, !engine.busy(id) else { return }
         let preparation = UUID()
         preparations[id] = preparation
         defer { if preparations[id] == preparation { preparations[id] = nil } }
         let snapshot = await Self.load(id)
-        guard !Task.isCancelled, preparations[id] == preparation, configuration(id) == config,
+        guard !Task.isCancelled, visible[id] == lease, preparations[id] == preparation, configuration(id) == config,
               Gate.shared.isCurrent(snapshot.stamp) else { return }
         let account: TraeCheckInEngine.Account? = snapshot.eligible
             ? .init(id: id, identity: snapshot.identity,
@@ -122,7 +168,8 @@ final class TraeCheckInStore: ObservableObject {
         resolutions[id] = Resolution(stamp: snapshot.stamp, configuration: config, account: account)
         objectWillChange.send()
         guard account != nil else { engine.reset(id); return }
-        await engine.run(id, intent: intent)
+        if intent == .automatic { await engine.enterForeground(id) }
+        else { await engine.run(id, intent: intent) }
     }
     private nonisolated static func load(_ id: String) async -> Snapshot {
         await Task.detached(priority: .userInitiated) {
@@ -185,5 +232,21 @@ private final class TraeCheckInRedirectBlocker: NSObject, URLSessionTaskDelegate
                     willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         completionHandler(nil)
+    }
+}
+
+/// The only durable TRAE check-in data: instance IDs -> opt-in booleans.
+/// Revision fencing prevents a delayed opt-in save from overwriting opt-out.
+private actor TraeCheckInPreferences {
+    static let shared = TraeCheckInPreferences()
+    private let key = "trae.checkin.automatic.v1"
+    private var revision: UInt64 = 0
+    func load() -> [String: Bool] {
+        UserDefaults.standard.dictionary(forKey: key) as? [String: Bool] ?? [:]
+    }
+    func save(_ flags: [String: Bool], revision: UInt64) {
+        guard revision > self.revision else { return }
+        self.revision = revision
+        UserDefaults.standard.set(flags, forKey: key)
     }
 }

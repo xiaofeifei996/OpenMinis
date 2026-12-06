@@ -39,6 +39,12 @@ struct VoiceUsageHintRegression {
     static var passed = 0
     static var failed = 0
 
+    static func report(_ message: String) {
+        // fatalError can terminate before piped stdout is flushed. Preserve
+        // each real case result and the summary in CI even on runtime failure.
+        FileHandle.standardError.write(Data((message + "\n").utf8))
+    }
+
     static func require(_ ok: Bool, _ message: String) throws {
         if !ok { throw RegressionFailure(description: message) }
     }
@@ -64,8 +70,9 @@ struct VoiceUsageHintRegression {
     }
     static func run(_ name: String, _ body: @MainActor () async throws -> Void) async {
         HintWrites.shown = []
-        do { try await body(); passed += 1; print("PASS runtime: \(name)") }
-        catch { failed += 1; print("FAIL runtime: \(name): \(error)") }
+        report("RUN runtime: \(name)")
+        do { try await body(); passed += 1; report("PASS runtime: \(name)") }
+        catch { failed += 1; report("FAIL runtime: \(name): \(error)") }
     }
 
     static func latestDuringDebounce() async throws {
@@ -276,7 +283,7 @@ struct VoiceUsageHintRegression {
         await run("active cancellation cleans own window", activeCancellationClearsWindow)
         await run("staged new generation survives old cleanup", stagedNewGenerationSurvivesOldCleanup)
         await run("staged new generation survives old expiry", stagedNewGenerationSurvivesOldExpiry)
-        print("SUMMARY runtime: \(passed) PASS, \(failed) FAIL")
+        report("SUMMARY runtime: \(passed) PASS, \(failed) FAIL")
         if failed != 0 { fatalError("Voice hint window regression failed") }
     }
 }

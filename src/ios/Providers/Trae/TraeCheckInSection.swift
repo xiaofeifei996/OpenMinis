@@ -73,9 +73,20 @@ struct TraeCheckInSection: View {
                 .disabled(busy || !available || !instance.isEnabled)
             }
         } footer: {
-            if let message = message(record) {
-                Text(message).foregroundStyle(.orange).font(.footnote)
+            VStack(alignment: .leading, spacing: 4) {
+                if international {
+                    Text("Check-in is not available for TRAE international yet.")
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text("Queries when this detail page is visible in the foreground; checks in automatically if enabled and not checked in.")
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let message = message(record) {
+                    Text(message).foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
+            .font(.footnote)
         }
         .task(id: observationKey) {
             if scenePhase == .active { await store.enterForeground(instance.id) }

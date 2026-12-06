@@ -115,13 +115,18 @@ check(re.findall(r'(?:Text|Toggle)\("([^"\\]+)"', rows)
 check('Self.amount(record?.balance)' in rows
       and 'Self.checkInStatus(record, checkedToday: checkedToday, international: international)' in rows,
       'single remaining value and separate server-confirmed regional daily status')
-check(not any(term in ui for term in [
+check(not any(term in rows for term in [
     'creditRow(', 'creditValues(', 'Plan credits', 'Extra credits', 'General credits', 'Work credits',
     'Total credits (all sources)', 'Used %@ / %@', 'Base + plan bonus', 'Purchased + platform rewards',
     'record?.credits', 'record?.credit', 'record?.streak', 'trialClaimed', 'one-time trial',
     'reward(', 'streak(', "Today's reward", 'Check-in streak', 'Reward not reported',
     'Runs on foreground entry', 'Resets at China time midnight']),
-      'no category, used/total, reward/streak, trial or permanent technical prose anywhere in WB UI')
+      'content contains only three functions, never category/reward/streak/trial/explanatory rows')
+check(not any(term in ui for term in [
+    'creditRow(', 'creditValues(', 'Plan credits', 'Extra credits', 'General credits', 'Work credits',
+    'Total credits (all sources)', 'Used %@ / %@', 'Base + plan bonus', 'Purchased + platform rewards',
+    'Plan and extra', 'Claim one-time trial', 'Trial already claimed', 'trialClaimed']),
+      'deleted category/total/used detail and trial entry remain absent throughout WB UI')
 row_heights = re.findall(r'\.frame\(minHeight:\s*(\d+)\)', ui)
 check(len(row_heights) == 3 and set(row_heights) == {'36'}
       and len(re.findall(r'\.frame\(minHeight:\s*36\)', rows)) == 3,
@@ -136,9 +141,38 @@ check('Text("Credits")' in header and 'arrow.clockwise' in header and 'ZStack' i
       'header refresh/spinner retain one constant slot and read-only refresh')
 footer = between(ui, '} footer:', '.task(id: record?.confirmedUntil)')
 check(re.search(r'if let message = Self\.status\(', footer) is not None
-      and footer.count('Text(') == 1 and 'Text(message)' in footer
-      and 'reservesSpace:' not in footer,
-      'footer exists only for an optional concise status; no persistent blank or technical lines')
+      and 'Text(message)' in footer and 'reservesSpace:' not in footer,
+      'footer preserves optional whitelisted error/auth status alongside permanent explanations')
+international_footer, domestic_footer = footer.split('} else {', 1)
+domestic_footer = domestic_footer[:domestic_footer.index('if let message = Self.status(')]
+check('if international {' in international_footer
+      and 'Text("WorkBuddy AI offers a one-time trial, not daily check-in.")' in international_footer
+      and not any(term in international_footer for term in ['Self.reward(', 'Self.streak('])
+      and 'Text("Runs on foreground entry for this account only when enabled. Resets at China time midnight; errors can be retried manually.")' in domestic_footer
+      and 'Text(Self.reward(record, checkedToday: checkedToday))' in domestic_footer
+      and 'Text(Self.streak(record?.streak))' in domestic_footer,
+      'footer keeps the exact complete domestic explanation/reward/streak and international-only explanation')
+footer_texts = re.findall(r'\bText\([^\n]*(?:\n\s*\.[^\n]+)*', footer)
+check(bool(footer_texts) and all(re.search(r'\.fixedSize\(horizontal:\s*false,\s*vertical:\s*true\)', text)
+                               for text in footer_texts)
+      and not re.search(r'\.(?:lineLimit|truncationMode|clipped|clipShape|mask|minimumScaleFactor)\b', footer)
+      and not re.search(r'\.frame\([^)]*\b(?:height|minHeight|maxHeight)\s*:', footer),
+      'every explanation/reward/streak/status Text expands vertically without truncation or fixed footer height')
+check(not re.search(r'\b(?:Button|Toggle|Link|NavigationLink)\b', footer)
+      and not any(term in footer for term in ['store.run(', 'setAutomatic(', 'Plan and extra',
+                                             'Plan credits', 'Extra credits', 'Total credits (all sources)']),
+      'footer is explanatory only: no trial/mutation/navigation entry or restored deleted-detail prose')
+reward = between(ui, 'private static func reward(', 'private static func streak(')
+streak = between(ui, 'private static func streak(', 'private static func checkInStatus(')
+check(re.search(r'if checkedToday\s*\{\s*guard let credit = record\?\.credit, credit\.isFinite, credit >= 0 else\s*\{\s*return String\(localized: "Reward not reported by server"\)\s*\}\s*return String\(format: String\(localized: "Today\'s reward: \+%@ credits"\), amount\(credit\)\)\s*\}\s*return String\(localized: "Today\'s reward: —"\)', reward)
+      and reward.count('record?.credit') == 1,
+      'reward uses only finite nonnegative server credit inside checkedToday; missing/expired values stay honest')
+check('guard let value, value >= 0 else { return String(localized: "Check-in streak: —") }' in streak
+      and 'return String(format: String(localized: "Check-in streak: %lld days"), Int64(value))' in streak,
+      'streak displays only nonnegative server streak, otherwise dash')
+check(not re.search(r'\b(?:100|33)(?:\.0+)?\b', reward + streak)
+      and not any(term in reward + streak for term in ['.balance', '.credits', '?? 0', 'checkedIn', 'Calendar', 'Date(']),
+      'reward/streak have no hardcoded awards, fake zero, balance substitution or locally invented streak')
 status = between(ui, 'private static func status(', 'private static func message(')
 check(re.search(r'\)\s*->\s*String\?', status) is not None
       and re.search(r'return nil\s*\}\s*$', status)

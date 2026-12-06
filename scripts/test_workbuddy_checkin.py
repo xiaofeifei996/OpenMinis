@@ -50,7 +50,8 @@ check('Today' not in ''.join(p.name for p in WB.glob('*CheckIn*')), 'no removed 
 for name in ['WorkBuddyCheckInEngine.swift', 'WorkBuddyCheckInStore.swift', 'WorkBuddyCheckInSection.swift']:
     check(project.count('/* ' + name + ' in Sources */') == 2 and project.count('path = ' + name + ';') == 1, 'Xcode source registered exactly once: ' + name)
 localized = json.loads((ROOT / 'src/ios/Localizable.xcstrings').read_text())['strings']
-# Derive only live labels; retired trial/reward keys must not keep zombie coverage.
+# Derive every live label, including restored explanations and dynamic helpers;
+# deleted plan/extra/trial-entry keys must not keep zombie coverage.
 keys = set(re.findall(r'(?:Text|Toggle|Label)\("([^"\\]+)"', ui))
 keys.update(re.findall(r'String\(localized: "([^"\\]+)"', ui))
 for key in sorted(keys):
@@ -67,9 +68,20 @@ check('guard !international else { return }' in ui
       and re.search(r'get:\s*\{\s*!international\s*&&', ui)
       and re.search(r'set:\s*\{\s*guard !international else \{ return \}', ui),
       'international manual mutation and automatic setter are fenced; displayed automatic is false')
-check(not any(term in ui for term in ['trialClaimed', 'Claim one-time trial', 'Trial already claimed',
-                                    'Self.reward(', 'Self.streak(', 'record?.credit', 'record?.streak']),
-      'no international trial entry, reward, streak or category UI is reachable')
+rows = ui[ui.index('Section {'):ui.index('} header:')]
+footer = ui[ui.index('} footer:'):ui.index('.task(id: record?.confirmedUntil)')]
+check(not any(term in rows for term in ['trialClaimed', 'one-time trial', 'Self.reward(',
+                                      'Self.streak(', 'record?.credit', 'record?.streak'])
+      and not any(term in ui for term in ['trialClaimed', 'Claim one-time trial', 'Trial already claimed']),
+      'three-row content has no reward/streak/trial entries; no trial action anywhere')
+international_footer, domestic_footer = footer.split('} else {', 1)
+check('if international {' in international_footer
+      and 'Text("WorkBuddy AI offers a one-time trial, not daily check-in.")' in international_footer
+      and not any(term in international_footer for term in ['Self.reward(', 'Self.streak(', 'Button', 'Toggle'])
+      and 'Text("Runs on foreground entry for this account only when enabled. Resets at China time midnight; errors can be retried manually.")' in domestic_footer
+      and 'Text(Self.reward(record, checkedToday: checkedToday))' in domestic_footer
+      and 'Text(Self.streak(record?.streak))' in domestic_footer,
+      'full domestic explanation and server reward/streak are restored only in footer; international is explanatory, not an entry')
 check(fixtures.count('try await test(') >= 20 and 'URLSession' not in fixtures, '20+ real Swift deterministic offline fixture cases')
 check('.task(id: record?.confirmedUntil)' in ui and 'Task.sleep(for: .seconds(remaining))' in ui
       and 'displayDate = Date()' in ui, 'visible day expires at reset via one local cancellable sleep')

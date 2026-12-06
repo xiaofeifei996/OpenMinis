@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Minimal shared card: remaining balance, daily check-in and its opt-in toggle.
+/// Three functional rows with the complete explanatory footer preserved.
 /// Unsupported regions never expose a one-time trial as a daily check-in.
 struct WorkBuddyCheckInSection: View {
     let instance: ProviderInstance
@@ -71,9 +71,24 @@ struct WorkBuddyCheckInSection: View {
                     .disabled(!instance.isEnabled || engine.busy(instance.id))
                 }
             } footer: {
-                if let message = Self.status(record, ready: ready, authenticated: authenticated) {
-                    Text(message).foregroundStyle(.orange).font(.footnote)
+                VStack(alignment: .leading, spacing: 4) {
+                    if international {
+                        Text("WorkBuddy AI offers a one-time trial, not daily check-in.")
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        Text("Runs on foreground entry for this account only when enabled. Resets at China time midnight; errors can be retried manually.")
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(Self.reward(record, checkedToday: checkedToday))
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(Self.streak(record?.streak))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let message = Self.status(record, ready: ready, authenticated: authenticated) {
+                        Text(message).foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
+                .font(.footnote)
             }
             .task(id: record?.confirmedUntil) {
                 displayDate = Date()
@@ -100,6 +115,19 @@ struct WorkBuddyCheckInSection: View {
     private static func amount(_ value: Double?) -> String {
         guard let value, value.isFinite, value >= 0 else { return "—" }
         return value.formatted(.number.precision(.fractionLength(0...2)))
+    }
+    private static func reward(_ record: WorkBuddyCheckInEngine.Record?, checkedToday: Bool) -> String {
+        if checkedToday {
+            guard let credit = record?.credit, credit.isFinite, credit >= 0 else {
+                return String(localized: "Reward not reported by server")
+            }
+            return String(format: String(localized: "Today's reward: +%@ credits"), amount(credit))
+        }
+        return String(localized: "Today's reward: —")
+    }
+    private static func streak(_ value: Int?) -> String {
+        guard let value, value >= 0 else { return String(localized: "Check-in streak: —") }
+        return String(format: String(localized: "Check-in streak: %lld days"), Int64(value))
     }
     private static func checkInStatus(_ record: WorkBuddyCheckInEngine.Record?, checkedToday: Bool,
                                       international: Bool) -> String {

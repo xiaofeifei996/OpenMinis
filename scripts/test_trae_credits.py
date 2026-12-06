@@ -156,14 +156,21 @@ check(re.findall(r'(?:Text|Toggle)\("([^"\\]+)"', rows)
       'only permanent functional labels, one remaining amount and one check-in state')
 check('TraeCreditDisplay.amount(credit?.summary?.traeRemainingBalance)' in rows,
       'the single remaining amount binds only pure TRAE balance, never combined all-source total')
-check(not any(term in ui for term in [
+check(not any(term in rows for term in [
     'creditRow(', 'creditValues(', 'TraeCreditDisplay.usedTotal', 'orderedEndpoints',
     'reportedCombinedBalance', 'Plan credits', 'Extra credits', 'General credits', 'Work credits',
     'Total credits (all sources)', 'Base + plan bonus', 'Purchased + platform rewards',
     'statusCredits', 'Check-in status credits', 'reward(', 'streak(', 'Check-in streak',
     'Queries when this detail page', 'Plan and extra show used / total.', 'Credit details come from',
     'hasUnreportedValues', 'Some credit details were not reported']),
-      'no plan/extra, used/total, endpoint/all-source, reward/streak or permanent technical display')
+      'three-row content excludes category/detail/reward/streak and explanatory rows')
+check(not any(term in ui for term in [
+    'creditRow(', 'creditValues(', 'TraeCreditDisplay.usedTotal', 'orderedEndpoints',
+    'reportedCombinedBalance', 'Plan credits', 'Extra credits', 'General credits', 'Work credits',
+    'Total credits (all sources)', 'Base + plan bonus', 'Purchased + platform rewards',
+    'statusCredits', 'Check-in status credits', 'reward(', 'streak(', 'Check-in streak',
+    'Plan and extra', 'Credit details come from', 'hasUnreportedValues', 'Some credit details were not reported']),
+      'deleted categories/all-source/used-total prose and fabricated TRAE rewards/streaks stay absent globally')
 row_heights = re.findall(r'\.frame\(minHeight:\s*(\d+)\)', ui)
 check(len(row_heights) == 3 and set(row_heights) == {'36'}
       and len(re.findall(r'\.frame\(minHeight:\s*36\)', rows)) == 3
@@ -177,10 +184,24 @@ check('Text("Credits")' in header and 'arrow.clockwise' in header and 'ZStack' i
       and 'intent: .status' in header,
       'read-only header refresh and busy spinner keep their stable 24-point slot')
 footer = ui[ui.index('} footer:'):ui.index('.task(id: observationKey)')]
-check('if let message = message(record)' in footer
-      and footer.count('Text(') == 1 and 'Text(message)' in footer
+check('if let message = message(record)' in footer and 'Text(message)' in footer
       and 'reservesSpace:' not in footer,
-      'footer renders only an optional concise status, no reserved empty/success lines')
+      'footer retains optional safe error/auth status without reserved empty or success lines')
+international_footer, domestic_footer = footer.split('} else {', 1)
+check('if international {' in international_footer
+      and 'Text("Check-in is not available for TRAE international yet.")' in international_footer
+      and 'Text("Queries when this detail page is visible in the foreground; checks in automatically if enabled and not checked in.")' in domestic_footer,
+      'TRAE full real foreground/automatic explanation and international-only explanation are not shortened')
+footer_texts = re.findall(r'\bText\([^\n]*(?:\n\s*\.[^\n]+)*', footer)
+check(bool(footer_texts) and all(re.search(r'\.fixedSize\(horizontal:\s*false,\s*vertical:\s*true\)', text)
+                               for text in footer_texts)
+      and not re.search(r'\.(?:lineLimit|truncationMode|clipped|clipShape|mask|minimumScaleFactor)\b', footer)
+      and not re.search(r'\.frame\([^)]*\b(?:height|minHeight|maxHeight)\s*:', footer),
+      'all TRAE explanation/status Texts grow vertically without line limits or height clipping')
+check(not re.search(r'\b(?:Button|Toggle|Link|NavigationLink)\b', footer)
+      and not any(term in footer for term in ['statusCredits', 'reward', 'streak', 'store.run(', 'setAutomatic(',
+                                             'traeRemainingBalance', 'Plan and extra']),
+      'TRAE footer stays explanatory, never a new entry or fabricated reward/streak/balance display')
 message = ui[ui.index('private func message('):]
 check(re.search(r'private func message\(_ record: TraeCheckInEngine\.Record\?\) -> String\?', message)
       and re.search(r'return nil\s*\}\s*\}\s*$', message)
@@ -215,8 +236,9 @@ for name in ["TraeCreditSummary", "TraeCreditRefreshEngine"]:
     check(len(ids) == len(set(ids)) == 2 and all(len(value) == 24 for value in ids),
           "valid unique PBX IDs: " + name)
 check("python3 scripts/test_trae_credits.py --require-swift" in workflow
-      and "- fix/checkin-three-functions-20261206" in workflow,
-      "three-function branch is wired to required credit fixtures; CI not run")
+      and "- fix/checkin-three-functions-20261206" in workflow
+      and "- fix/checkin-full-notes-20261206" in workflow,
+      "three-function and full-notes branches are wired to required credit fixtures; CI not run")
 for path in re.findall(r"python3 (scripts/test_trae[^\s]+\.py)", workflow):
     check((ROOT / path).is_file(), "workflow TRAE test entry exists: " + path)
 for name in ["TraeCreditSummary.swift", "TraeCreditRefreshEngine.swift"]:

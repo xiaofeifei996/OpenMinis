@@ -63,7 +63,7 @@ for label in ['disable-enable ABA', 'CN-international-CN ABA', 'delete-restore A
     check(label in fixture, 'real config transition fixture: ' + label)
 check('stale false sends zero claims' in fixture and 'stale false never published' in fixture and 'unrelated instance untouched' in fixture, 'ABA fixtures require no claims/no stale publication and preserve other instances')
 check('production config unchanged projection preserves epoch and observation' in fixture and 'stale preparation cannot register a flight' in fixture, 'unchanged configuration and stale preparation registration covered')
-check('- feature/trae-checkin-20261205' in workflow and '- fix/trae-checkin-ui-20261205' in workflow and '- fix/trae-credit-missing-usage-20261206' in workflow and '- fix/trae-direct-balance-20261206' in workflow and '- fix/checkin-three-functions-20261206' in workflow and 'python3 scripts/test_trae_checkin.py --require-swift' in workflow, 'TRAE feature/fix and three-function branch pushes require Swift fixtures (not executed locally)')
+check('- feature/trae-checkin-20261205' in workflow and '- fix/trae-checkin-ui-20261205' in workflow and '- fix/trae-credit-missing-usage-20261206' in workflow and '- fix/trae-direct-balance-20261206' in workflow and '- fix/checkin-three-functions-20261206' in workflow and '- fix/checkin-full-notes-20261206' in workflow and 'python3 scripts/test_trae_checkin.py --require-swift' in workflow, 'TRAE feature/fix, three-function and full-notes branch pushes require Swift fixtures (not executed locally)')
 check('github.event_name == \'push\'' in workflow and 'Build Minis for generic iOS device' in workflow and 'Package TrollStore-compatible IPA' in workflow, 'same push workflow retains complete native dependency/app/IPA build')
 check('snapshot.identity == account.identity' in store and 'fresh.identity == account.identity' in store, 'fresh secret fingerprint compared before send and after reply')
 check('self.currentAccount(account.id) == account' in store, 'send child rechecks live instance before transmission')
@@ -111,12 +111,30 @@ check(not any(term in ui for term in ['creditRow(', 'creditValues(', 'usedTotal(
                                     'reportedCombinedBalance', 'Plan credits', 'Extra credits', 'General credits',
                                     'Work credits', 'Total credits (all sources)', 'reward(', 'streak(']),
       'no hidden plan/extra/endpoint/all-source/reward presentation helpers remain')
+check(not any(term in rows for term in ['Queries when this detail page', 'Check-in is not available for TRAE international yet.',
+                                       'reward(', 'streak(', 'statusCredits']),
+      'three-row content excludes explanations and fabricated rewards/streaks/status-credit amounts')
+footer = ui[ui.index('} footer:'):ui.index('.task(id: observationKey)')]
+international_footer, domestic_footer = footer.split('} else {', 1)
+check('if international {' in international_footer
+      and 'Text("Check-in is not available for TRAE international yet.")' in international_footer
+      and 'Text("Queries when this detail page is visible in the foreground; checks in automatically if enabled and not checked in.")' in domestic_footer,
+      'TRAE preserves the exact real foreground/automatic explanation and separate international explanation')
 check('Based on the check-in desk reference' not in ui and 'Manual only.' not in ui
-      and 'Queries when this detail page' not in ui and 'Credit details come from' not in ui,
-      'technical protocol, scheduling and healthy-success prose removed from main card')
+      and 'Credit details come from' not in ui and 'Plan and extra' not in ui,
+      'deleted protocol/category-detail prose stays removed without shortening the real check-in explanation')
 check(re.search(r'private func message\(_ record: TraeCheckInEngine\.Record\?\) -> String\?', ui)
-      and re.search(r'if let message = message\(record\)', ui),
-      'TRAE footer is an optional concise status, not a permanent explanation')
+      and re.search(r'if let message = message\(record\)', footer) and 'Text(message)' in footer,
+      'TRAE keeps optional safe error/auth status alongside complete explanatory footer')
+footer_texts = re.findall(r'\bText\([^\n]*(?:\n\s*\.[^\n]+)*', footer)
+check(bool(footer_texts) and all(re.search(r'\.fixedSize\(horizontal:\s*false,\s*vertical:\s*true\)', text)
+                               for text in footer_texts)
+      and not re.search(r'\.(?:lineLimit|truncationMode|clipped|clipShape|mask|minimumScaleFactor)\b', footer)
+      and not re.search(r'\.frame\([^)]*\b(?:height|minHeight|maxHeight)\s*:', footer),
+      'all TRAE explanation/status Texts expand vertically without truncation or fixed footer height')
+check(not re.search(r'\b(?:Button|Toggle|Link|NavigationLink)\b', footer)
+      and not any(term in footer for term in ['statusCredits', 'reward', 'streak', 'store.run(', 'setAutomatic(']),
+      'TRAE footer has no unsupported action, status-credit reward, remaining balance or fake streak')
 check('let lease = visible[id]' in store and 'visible[id] == lease' in store and 'visible[id] = nil' in store and 'visible.removeAll()' in store, 'detail lease fences preparation, exit and background synchronously')
 check('if visible[id] != nil { visible[id] = UUID() }' in store and 'self.visible[id] == lease' in store and 'self.engine.automatic[id] == true' in store, 'toggle rotates lease and fences queued opt-in tasks before preparation')
 check('flags.merging(engine.automatic) { _, current in current }' in store and 'await self.restoration?.value' in store and 'self.preferenceRevision == revision' in store and 'guard revision > self.revision' in store, 'restoration preserves current edits and other instances; writes fence delayed saves')

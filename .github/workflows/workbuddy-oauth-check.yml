@@ -15,6 +15,7 @@ on:
       - fix/trae-direct-balance-20261206
       - fix/checkin-card-spacing-20261206
       - fix/checkin-three-functions-20261206
+      - fix/checkin-full-notes-20261206
   pull_request:
     branches:
       - main

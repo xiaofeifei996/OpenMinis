@@ -86,9 +86,12 @@ enum NativeBalanceConfigurationGate {
                                uniquingKeysWith: { first, _ in first })
         for id in Set(before.keys).union(after.keys) {
             guard before[id] != after[id] else { continue }
-            let native = [before[id], after[id]].compactMap { $0 }.contains {
-                $0.providerKind == .workBuddyChina || $0.providerKind == .workBuddyAI
-                    || $0.providerKind == .trae || $0.providerKind == .traeInternational
+            let changedDescriptors: [QuotaInstanceDescriptor] = [before[id], after[id]].compactMap { $0 }
+            let native = changedDescriptors.contains { descriptor in
+                switch descriptor.providerKind {
+                case .workBuddyChina, .workBuddyAI, .trae, .traeInternational: return true
+                default: return false
+                }
             }
             if native { generations[id] = UUID() }
         }

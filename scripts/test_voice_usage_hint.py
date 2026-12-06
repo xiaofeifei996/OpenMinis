@@ -135,10 +135,11 @@ def fixture_contracts(fixture):
             all("try await whilePending(owner) {" in cases[name] and "pause(" not in cases[name]
                 for name in ["latestDuringDebounce", "nilClearsPending", "recordingConsumesPending",
                              "canceledOldTaskCannotClearNew"])
+            and "try require(owner.visibleHint == nil," in cases["latestDuringDebounce"]
             and bool(re.search(r"whilePending\(owner\)\s*\{\s*owner.refresh\(nil\)\s*\}", cases["nilClearsPending"]))
             and bool(re.search(r"whilePending\(owner\)\s*\{\s*owner.setRecording\(true\)\s*"
                                r"owner.setRecording\(false\)\s*\}", cases["recordingConsumesPending"]))
-            and bool(re.search(r"whilePending\(owner\)\s*\{\s*try require\([^\n]+\)\s*"
+            and bool(re.search(r"whilePending\(owner\)\s*\{\s*try require\(owner.visibleHint == nil,\s*\)\s*"
                                r"owner.refresh\(hint\(1,\s*\)\)\s*\}", cases["latestDuringDebounce"]))
             and bool(re.search(r"whilePending\(owner\)\s*\{\s*launch\(owner, hint\(2,\s*\)\)\s*\}",
                                cases["canceledOldTaskCannotClearNew"])),
@@ -168,8 +169,7 @@ def fixture_contracts(fixture):
             and "try require(HintWrites.shown == [hint(1," in cases["latestDuringDebounce"],
         "fixture refresh timing uses actual monotonic publication/clear, unchanged bound":
             "HintWrites.transitions.append(HintTransition(hint: hint, at: ProcessInfo.processInfo.systemUptime))" in code
-            and "duration: 0.40" in timing and "try await pause(0.24)" in timing
-            and "try require(owner.visibleHint == hint()," in timing
+            and "duration: 0.40" in timing
             and "let refreshedIndex = HintWrites.transitions.count - 1" in timing
             and "HintWrites.transitions[refreshedIndex].hint == refreshed" in timing
             and "HintWrites.transitions.dropFirst(refreshedIndex + 1).first(where: { $0.hint == nil })" in timing
@@ -177,6 +177,34 @@ def fixture_contracts(fixture):
             and "try require(cleared.at - refreshedAt < 0.30," in timing
             and "try require(HintWrites.shown == [hint(), refreshed]," in timing
             and "Date(" not in timing,
+        "fixture refresh boundary uses original publication and delayed atomic live operation":
+            "let publicationDeadline = ProcessInfo.processInfo.systemUptime + 0.6" in timing
+            and bool(re.search(r"while owner.visibleHint == nil && ProcessInfo.processInfo.systemUptime < publicationDeadline\s*"
+                               r"\{\s*await Task.yield\(\)\s*\}", timing))
+            and "let original = HintWrites.transitions.first(where: { $0.hint == hint() })" in timing
+            and "let originalDeadline = original.at + 0.40" in timing
+            and "let refreshTarget = original.at + 0.24" in timing
+            and "while ProcessInfo.processInfo.systemUptime < refreshTarget { await Task.yield() }" in timing
+            and "try require(ProcessInfo.processInfo.systemUptime < originalDeadline," in timing
+            and "try require(refreshedAt >= refreshTarget && refreshedAt < originalDeadline," in timing
+            and bool(re.search(r"try require\(owner.visibleHint == hint\(\),\s*\)\s*"
+                               r"owner.refresh\(refreshed\)\s*"
+                               r"try require\(owner.visibleHint == refreshed,\s*\)", timing))
+            and "pause(" not in timing and "await visible(" not in timing,
+        "fixture expiry observed with bounded yielding before any task join or cancellation":
+            "let expiryDeadline = refreshedAt + 0.30" in timing
+            and bool(re.search(r"while owner.visibleHint != nil && ProcessInfo.processInfo.systemUptime < expiryDeadline\s*"
+                               r"\{\s*await Task.yield\(\)\s*\}", timing))
+            and timing.count("await task.value") == 1
+            and 0 <= timing.find("try require(cleared.at - refreshedAt < 0.30,") < timing.find("await task.value")
+            and not re.search(r"\.(?:cancel|consume|announce|setRecording)\(", timing)
+            and timing.count("owner.refresh(") == 1,
+        "fixture expiry postconditions reject early clear and drain uncancelled producer":
+            "try require(cleared.at >= originalDeadline," in timing
+            and bool(re.search(r"try require\(owner.visibleHint == nil,\s*\)\s*"
+                               r"try require\(!task.isCancelled,\s*\)\s*await task.value\s*"
+                               r"try require\(owner.visibleHint == nil,\s*\)\s*"
+                               r"try require\(HintWrites.shown == \[hint\(\), refreshed\],\s*\)", timing)),
     }
 
 
@@ -191,12 +219,17 @@ MUTANTS = [
     ("cleanup ignores window ownership", "owner", "guard activeWindow == token else { return }", "", "window uses"),
     ("replay consumed generation", "owner", "guard handledGeneration != hint.generation else { return }", "", "window uses"),
     ("allow recording at task start", "owner", "guard !recording, !isRecording else { return }", "", "recording consumes"),
+    ("refresh restarts window ownership", "owner", "visibleHint = hint",
+     "activeWindow = UUID()\n        visibleHint = hint", "same-generation refresh"),
 ]
 
 
 # These mutate only in-memory fixture copies. Each must hit one real site and
 # fail its intended contract; they are static negative controls, not Swift runs.
 FIXTURE_MUTANTS = [
+    ("lost original debounce-bypass guard",
+     'try require(owner.visibleHint == nil, "debounce was bypassed")',
+     'try require(true, "debounce was bypassed")', "fixture pending cases"),
     ("missing pending token", "activeWindow != nil && handledGeneration == generation",
      "handledGeneration == generation", "fixture pending probes"),
     ("wrong pending generation", "activeWindow != nil && handledGeneration == generation",
@@ -227,9 +260,39 @@ FIXTURE_MUTANTS = [
      "ProcessInfo.processInfo.systemUptime - refreshedAt < 0.30", "fixture refresh timing"),
     ("relaxed refresh deadline", "cleared.at - refreshedAt < 0.30",
      "cleared.at - refreshedAt < 0.50", "fixture refresh timing"),
-    ("lost real refresh delay", "try await pause(0.24)", "", "fixture refresh timing"),
+    # The delay is still 0.24 real seconds; only its observation mechanism
+    # changes from a relative sleep to an absolute publication-based yield.
+    ("lost real refresh delay", "while ProcessInfo.processInfo.systemUptime < refreshTarget { await Task.yield() }",
+     "", "fixture refresh boundary"),
     ("fabricated transition clock", "at: ProcessInfo.processInfo.systemUptime",
      "at: 0", "fixture refresh timing"),
+    ("continuation-based original deadline", "let originalDeadline = original.at + 0.40",
+     "let originalDeadline = ProcessInfo.processInfo.systemUptime + 0.40", "fixture refresh boundary"),
+    ("shortened real refresh delay", "let refreshTarget = original.at + 0.24",
+     "let refreshTarget = original.at + 0.12", "fixture refresh boundary"),
+    ("unbounded publication observation", "owner.visibleHint == nil && ProcessInfo.processInfo.systemUptime < publicationDeadline",
+     "owner.visibleHint == nil", "fixture refresh boundary"),
+    ("suspension between live check and refresh", "        owner.refresh(refreshed)",
+     "        await Task.yield(); owner.refresh(refreshed)", "fixture refresh boundary"),
+    ("late refresh accepts missed original deadline", "refreshedAt >= refreshTarget && refreshedAt < originalDeadline",
+     "refreshedAt >= refreshTarget", "fixture refresh boundary"),
+    ("unbounded expiry observation", "owner.visibleHint != nil && ProcessInfo.processInfo.systemUptime < expiryDeadline",
+     "owner.visibleHint != nil", "fixture expiry observed"),
+    ("relaxed expiry polling bound", "let expiryDeadline = refreshedAt + 0.30",
+     "let expiryDeadline = refreshedAt + 0.50", "fixture expiry observed"),
+    ("task awaited before expiry evidence", "        let expiryDeadline = refreshedAt + 0.30",
+     "        await task.value\n        let expiryDeadline = refreshedAt + 0.30", "fixture expiry observed"),
+    ("cancel supplies expiry evidence", "        let expiryDeadline = refreshedAt + 0.30",
+     "        task.cancel()\n        let expiryDeadline = refreshedAt + 0.30", "fixture expiry observed"),
+    ("shortened duration accepted as expiry",
+     '        try require(cleared.at >= originalDeadline, "original visible duration was shortened")',
+     "", "fixture expiry postconditions"),
+    ("cancelled producer accepted",
+     '        try require(!task.isCancelled, "cancellation supplied expiry evidence")',
+     "", "fixture expiry postconditions"),
+    ("completion replay not checked",
+     '        try require(owner.visibleHint == nil, "task completion revived expired content")',
+     "", "fixture expiry postconditions"),
 ]
 
 

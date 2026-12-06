@@ -147,24 +147,52 @@ struct VoiceUsageHintRegression {
     static func visibleRefreshDoesNotExtend() async throws {
         let owner = VoiceUsageHintPresentation()
         let task = launch(owner, hint(), duration: 0.40)
-        try await visible(owner)
-        try await pause(0.24)
+        // Observe the real publication, not the continuation after a fixed
+        // visibility sleep. All three waits use the real monotonic clock and
+        // yield the MainActor, keeping expiry runnable instead of putting both
+        // the observer and producer to sleep until competing timer callbacks.
+        let publicationDeadline = ProcessInfo.processInfo.systemUptime + 0.6
+        while owner.visibleHint == nil && ProcessInfo.processInfo.systemUptime < publicationDeadline {
+            await Task.yield()
+        }
+        guard let original = HintWrites.transitions.first(where: { $0.hint == hint() }) else {
+            throw RegressionFailure(description: "original hint never published within 0.6s")
+        }
+        let originalDeadline = original.at + 0.40
+        let refreshTarget = original.at + 0.24
+        // Preserve the full 0.24s real delay, now relative to publication.
+        // A missed window fails; it is never retried or manufactured.
+        while ProcessInfo.processInfo.systemUptime < refreshTarget { await Task.yield() }
         let refreshed = hint(1, "context only; quota removed")
+        try require(ProcessInfo.processInfo.systemUptime < originalDeadline, "missed original window before refresh boundary")
+        // The live check, refresh and immediate publication check are atomic
+        // on MainActor: no await may be inserted between them.
         try require(owner.visibleHint == hint(), "original window expired before refresh boundary")
         owner.refresh(refreshed)
         try require(owner.visibleHint == refreshed, "visible content was not replaced immediately")
         let refreshedIndex = HintWrites.transitions.count - 1
         try require(HintWrites.transitions[refreshedIndex].hint == refreshed, "refresh publication not recorded")
-        await task.value
-        // Keep the same <0.30s bound: an extending implementation would live
-        // 0.40s after refresh instead of the original remaining ~0.16s. Measure
-        // actual publication -> clear, NOT when this await continuation runs.
-        guard let cleared = HintWrites.transitions.dropFirst(refreshedIndex + 1).first(where: { $0.hint == nil }) else {
-            throw RegressionFailure(description: "no clear publication after refresh")
-        }
         let refreshedAt = HintWrites.transitions[refreshedIndex].at
+        try require(refreshedAt >= refreshTarget && refreshedAt < originalDeadline, "refresh missed the real delayed live boundary")
+        // Keep the same strict <0.30s bound. Original expiry is ~0.16s
+        // away; a refreshed full window cannot end until >=0.40s from now.
+        // Observe expiry BEFORE awaiting the producer or runner cancel/join:
+        // neither late task continuations nor cleanup can provide a passing nil.
+        let expiryDeadline = refreshedAt + 0.30
+        while owner.visibleHint != nil && ProcessInfo.processInfo.systemUptime < expiryDeadline {
+            await Task.yield()
+        }
+        guard let cleared = HintWrites.transitions.dropFirst(refreshedIndex + 1).first(where: { $0.hint == nil }) else {
+            throw RegressionFailure(description: "no clear publication before original-window observation bound")
+        }
+        try require(cleared.at >= originalDeadline, "original visible duration was shortened")
         try require(cleared.at - refreshedAt < 0.30, "refresh extended original visible deadline")
-        try require(owner.visibleHint == nil, "refresh left content visible beyond original task")
+        try require(owner.visibleHint == nil, "refresh left content visible beyond original deadline")
+        try require(!task.isCancelled, "cancellation supplied expiry evidence")
+        await task.value
+        // Joining the uncancelled task drains its defer; it may not replay or
+        // replace the expiry evidence that was checked above.
+        try require(owner.visibleHint == nil, "task completion revived expired content")
         try require(HintWrites.shown == [hint(), refreshed], "refresh publication history changed")
     }
     static func consumedRefreshNeverRevives() async throws {

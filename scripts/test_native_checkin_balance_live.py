@@ -72,8 +72,8 @@ def build(p, fixture):
     old_fixture = native.FIXTURE.read_text()
     helpers = "\n".join(declaration(old_fixture, "static func " + name + "(")
                          for name in ("setup", "ticket"))
-    # declaration() begins at func, so keep its original MainActor isolation.
-    helpers = helpers.replace("static func ", "@MainActor static func ")
+    # declaration() preserves the original line, including @MainActor. Do not
+    # prepend another actor attribute to these byte-exact fixture helpers.
     for marker, value in [("NATIVE_SUPPORT", support), ("HELPERS", helpers)]:
         token = "/*@@" + marker + "@@*/"
         if fixture.count(token) != 1:
@@ -235,6 +235,16 @@ def manifest(s, paths, p, program, out):
     print("EMIT " + str(path), flush=True)
 
 
+def runtime_output_accepted(returncode, stdout, stderr, expected_failure=None):
+    """Read both streams; success text never overrides an unsuccessful exit."""
+    output = stdout + "\n" + stderr
+    if expected_failure:
+        return returncode == 1 and "FAIL runtime: " + expected_failure + ":" in output
+    return returncode == 0 and re.search(
+        r"^SUMMARY runtime: (?:\d+ PASS, 0 FAIL|\d+ cases, \d+ assertions, 0 failures)$",
+        output, re.MULTILINE) is not None
+
+
 def compile_run(swiftc, swift, binary, expected_failure=None):
     try:
         compiled = subprocess.run([swiftc, "-swift-version", "5", "-parse-as-library",
@@ -246,9 +256,7 @@ def compile_run(swiftc, swift, binary, expected_failure=None):
         run = subprocess.run([str(binary)], capture_output=True, text=True, timeout=90)
         (swift.parent / (swift.stem + ".runtime.log")).write_text(run.stdout + run.stderr)
         print(run.stdout + run.stderr, end="", flush=True)
-        if expected_failure:
-            return run.returncode == 1 and "FAIL runtime: " + expected_failure + ":" in run.stdout
-        return run.returncode == 0 and "SUMMARY runtime:" in run.stdout
+        return runtime_output_accepted(run.returncode, run.stdout, run.stderr, expected_failure)
     except (OSError, subprocess.TimeoutExpired) as error:
         print("FAIL runtime tool invocation: " + str(error), flush=True)
         return False
@@ -286,6 +294,20 @@ def execute(args, out):
         check(all(program.count(value) == 1 for value in p.values()),
               f"STATIC all {len(p)} production fragments injected byte-exactly once")
         check(native.balanced_swift_delimiters(program), "STATIC whole harness balanced (NOT typecheck)")
+        check(all(declaration(program, "static func " + name + "(").count("@MainActor") == 1
+                  for name in ("setup", "ticket")),
+              "STATIC reused helpers preserve exactly one MainActor attribute")
+        success = "SUMMARY runtime: 17 PASS, 0 FAIL\n"
+        check(runtime_output_accepted(0, success, "") and runtime_output_accepted(0, "", success)
+              and runtime_output_accepted(0, "SUMMARY runtime: 19 cases, 88 assertions, 0 failures\n", ""),
+              "STATIC runner accepts explicit zero-failure summaries on stdout or stderr (NOT Swift execution)")
+        check(not runtime_output_accepted(1, success, "")
+              and not runtime_output_accepted(0, "SUMMARY runtime: 16 PASS, 1 FAIL\n", "")
+              and not runtime_output_accepted(0, "all done", "")
+              and runtime_output_accepted(1, "", "FAIL runtime: target: assertion", "target")
+              and not runtime_output_accepted(0, "FAIL runtime: target: assertion", "", "target")
+              and not runtime_output_accepted(1, "FAIL runtime: wrong: assertion", "", "target"),
+              "STATIC runner rejects unsuccessful missing-summary or wrong-mutant outputs (NOT Swift execution)")
         check(not any(t in code_mask(program) for t in ["URLSession", "SecItem", "ProviderKeychainHelper", "import UIKit", "import SwiftUI"]),
               "STATIC Foundation-only harness has no network Keychain or UI implementation")
         names = re.findall(r'await run\("[^\n]*", (\w+)\)', fixture)

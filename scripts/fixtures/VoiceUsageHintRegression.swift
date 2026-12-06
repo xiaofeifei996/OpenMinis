@@ -10,7 +10,9 @@ protocol ObservableObject: AnyObject {}
         didSet {
             // Record every nonnil publication, so a brief erroneous replay
             // cannot hide behind the final nil after awaiting task.value.
-            if let hint = wrappedValue as? ContextUsageHint { HintWrites.shown.append(hint) }
+            let hint = wrappedValue as? ContextUsageHint
+            HintWrites.transitions.append(HintTransition(hint: hint, at: ProcessInfo.processInfo.systemUptime))
+            if let hint { HintWrites.shown.append(hint) }
         }
     }
     init(wrappedValue: Value) { self.wrappedValue = wrappedValue }
@@ -23,11 +25,28 @@ struct ContextUsageHint: Equatable {
     let generation: Int
     let text: String
 }
+struct HintTransition {
+    let hint: ContextUsageHint?
+    let at: TimeInterval
+}
 @MainActor enum HintWrites {
     static var shown: [ContextUsageHint] = []
+    static var transitions: [HintTransition] = []
 }
 
 /*@@PRESENTATION@@*/
+
+// Same-file extension can READ private production state without instrumenting
+// announce, changing its sleeps, or manufacturing a pending/visible state.
+extension VoiceUsageHintPresentation {
+    fileprivate func regressionPending(_ generation: Int) -> Bool {
+        activeWindow != nil && handledGeneration == generation
+            && latestHint?.generation == generation && visibleHint == nil
+    }
+    fileprivate func regressionStarted(_ generation: Int) -> Bool {
+        handledGeneration == generation
+    }
+}
 
 struct RegressionFailure: Error, CustomStringConvertible {
     let description: String
@@ -54,12 +73,36 @@ struct VoiceUsageHintRegression {
     static func hint(_ generation: Int = 1, _ text: String = "context + old balance") -> ContextUsageHint {
         ContextUsageHint(generation: generation, text: text)
     }
+    // All unstructured children, including tasks whose case throws early, are
+    // joined by run before the next case is allowed to clear either recorder.
+    static var children: [Task<Void, Never>] = []
+
     static func launch(_ owner: VoiceUsageHintPresentation, _ value: ContextUsageHint?,
                        debounce: TimeInterval = 0.06, duration: TimeInterval = 0.24,
                        recording: Bool = false) -> Task<Void, Never> {
-        Task { @MainActor in
+        let child = Task { @MainActor in
             await owner.announce(value, debounce: debounce, duration: duration, isRecording: recording)
         }
+        children.append(child)
+        return child
+    }
+    static func joinChildren() async {
+        for child in children { child.cancel() }
+        for child in children { await child.value }
+        children.removeAll()
+    }
+    // Observe real startup, not elapsed time since Task creation. The check and
+    // operation are one MainActor turn: returning to the caller first would
+    // introduce another suspension at which debounce could finish. Yield only
+    // while not started; a missed/invalid pending boundary fails explicitly.
+    static func whilePending<Result>(_ owner: VoiceUsageHintPresentation, generation: Int = 1,
+                                     _ operation: @MainActor () throws -> Result) async throws -> Result {
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.6
+        while !owner.regressionStarted(generation) && ProcessInfo.processInfo.systemUptime < deadline {
+            await Task.yield()
+        }
+        try require(owner.regressionPending(generation), "active generation never observed pending before operation")
+        return try operation()
     }
     // Poll only for actual visibility, never simulate production sleep/timer.
     // The deadline turns missing-show regressions into failures, not hangs.
@@ -69,36 +112,60 @@ struct VoiceUsageHintRegression {
         try require(owner.visibleHint != nil, "hint never became visible within 0.6s")
     }
     static func run(_ name: String, _ body: @MainActor () async throws -> Void) async {
+        precondition(children.isEmpty, "previous case left an unjoined child")
         HintWrites.shown = []
+        HintWrites.transitions = []
         report("RUN runtime: \(name)")
-        do { try await body(); passed += 1; report("PASS runtime: \(name)") }
-        catch { failed += 1; report("FAIL runtime: \(name): \(error)") }
+        var failure: String?
+        do { try await body() }
+        catch { failure = String(describing: error) }
+        // Swift defer cannot await. Keep the join outside do/catch so both
+        // success and thrown assertions drain children before reporting/return.
+        await joinChildren()
+        if let failure {
+            failed += 1
+            report("FAIL runtime: \(name): \(failure)")
+        } else {
+            passed += 1
+            report("PASS runtime: \(name)")
+        }
     }
 
     static func latestDuringDebounce() async throws {
         let owner = VoiceUsageHintPresentation()
         let task = launch(owner, hint())
-        try await pause(0.015)
-        try require(owner.visibleHint == nil, "debounce was bypassed")
-        owner.refresh(hint(1, "context + refreshed balance"))
+        try await whilePending(owner) {
+            try require(owner.visibleHint == nil, "debounce was bypassed")
+            owner.refresh(hint(1, "context + refreshed balance"))
+        }
         try await visible(owner)
         try require(owner.visibleHint == hint(1, "context + refreshed balance"), "captured stale debounce payload")
         await task.value
         try require(owner.visibleHint == nil, "window did not expire")
+        try require(HintWrites.shown == [hint(1, "context + refreshed balance")], "stale debounce content was briefly published")
     }
     static func visibleRefreshDoesNotExtend() async throws {
         let owner = VoiceUsageHintPresentation()
         let task = launch(owner, hint(), duration: 0.40)
         try await visible(owner)
         try await pause(0.24)
-        let refreshedAt = Date()
-        owner.refresh(hint(1, "context only; quota removed"))
-        try require(owner.visibleHint == hint(1, "context only; quota removed"), "visible content was not replaced immediately")
+        let refreshed = hint(1, "context only; quota removed")
+        try require(owner.visibleHint == hint(), "original window expired before refresh boundary")
+        owner.refresh(refreshed)
+        try require(owner.visibleHint == refreshed, "visible content was not replaced immediately")
+        let refreshedIndex = HintWrites.transitions.count - 1
+        try require(HintWrites.transitions[refreshedIndex].hint == refreshed, "refresh publication not recorded")
         await task.value
-        // An extending implementation would live 0.40s after refresh instead
-        // of the original remaining ~0.16s; leave a generous ~0.14s margin.
-        try require(Date().timeIntervalSince(refreshedAt) < 0.30, "refresh extended original visible deadline")
+        // Keep the same <0.30s bound: an extending implementation would live
+        // 0.40s after refresh instead of the original remaining ~0.16s. Measure
+        // actual publication -> clear, NOT when this await continuation runs.
+        guard let cleared = HintWrites.transitions.dropFirst(refreshedIndex + 1).first(where: { $0.hint == nil }) else {
+            throw RegressionFailure(description: "no clear publication after refresh")
+        }
+        let refreshedAt = HintWrites.transitions[refreshedIndex].at
+        try require(cleared.at - refreshedAt < 0.30, "refresh extended original visible deadline")
         try require(owner.visibleHint == nil, "refresh left content visible beyond original task")
+        try require(HintWrites.shown == [hint(), refreshed], "refresh publication history changed")
     }
     static func consumedRefreshNeverRevives() async throws {
         let owner = VoiceUsageHintPresentation()
@@ -115,8 +182,7 @@ struct VoiceUsageHintRegression {
     static func nilClearsPending() async throws {
         let owner = VoiceUsageHintPresentation()
         let task = launch(owner, hint())
-        try await pause(0.015)
-        owner.refresh(nil)
+        try await whilePending(owner) { owner.refresh(nil) }
         await task.value
         try require(owner.visibleHint == nil, "nil did not invalidate pending debounce")
         try require(HintWrites.shown.isEmpty, "nil-cleared pending hint flashed briefly")
@@ -133,8 +199,9 @@ struct VoiceUsageHintRegression {
     static func canceledOldTaskCannotClearNew() async throws {
         let owner = VoiceUsageHintPresentation()
         let old = launch(owner, hint(1), debounce: 0.30)
-        try await pause(0.015)
-        let newer = launch(owner, hint(2, "new generation"))
+        let newer = try await whilePending(owner) {
+            launch(owner, hint(2, "new generation"))
+        }
         try await visible(owner)
         old.cancel()
         await old.value
@@ -156,9 +223,10 @@ struct VoiceUsageHintRegression {
     static func recordingConsumesPending() async throws {
         let owner = VoiceUsageHintPresentation()
         let task = launch(owner, hint())
-        try await pause(0.015)
-        owner.setRecording(true)
-        owner.setRecording(false)
+        try await whilePending(owner) {
+            owner.setRecording(true)
+            owner.setRecording(false)
+        }
         await task.value
         owner.refresh(hint(1, "late after recording"))
         await owner.announce(hint(), debounce: 0.01, duration: 0.02, isRecording: false)

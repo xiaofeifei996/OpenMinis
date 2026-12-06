@@ -92,6 +92,94 @@ def contracts(source, presentation):
     }
 
 
+SCENARIOS = (
+    "latestDuringDebounce", "visibleRefreshDoesNotExtend", "consumedRefreshNeverRevives",
+    "nilClearsPending", "nilClearsVisible", "canceledOldTaskCannotClearNew",
+    "expiredOldTaskCannotClearNew", "recordingConsumesPending", "recordingConsumesVisible",
+    "recordingAtStartRefusesShow", "restoreSameGenerationDoesNotReplay",
+    "stagedChangeBeatsTaskCapture", "newGenerationIsIndependent", "nilAnnounceClearsWindow",
+    "activeCancellationClearsWindow", "stagedNewGenerationSurvivesOldCleanup",
+    "stagedNewGenerationSurvivesOldExpiry",
+)
+
+
+def fixture_contracts(fixture):
+    code = code_mask(fixture)
+    pending = code_mask(declaration(fixture, "fileprivate func regressionPending("))
+    started = code_mask(declaration(fixture, "fileprivate func regressionStarted("))
+    boundary = code_mask(declaration(fixture, "static func whilePending<Result>("))
+    launch = code_mask(declaration(fixture, "static func launch("))
+    join = code_mask(declaration(fixture, "static func joinChildren("))
+    run = code_mask(declaration(fixture, "static func run("))
+    timing = code_mask(declaration(fixture, "static func visibleRefreshDoesNotExtend("))
+    cases = {name: code_mask(declaration(fixture, "static func " + name + "(")) for name in SCENARIOS}
+    names = re.findall(r'await run\("[^"\n]+", (\w+)\)', fixture)
+    return {
+        "fixture retains all 17 registered async scenarios":
+            tuple(names) == SCENARIOS
+            and all("static func " + name + "() async throws" in code for name in names),
+        "fixture pending probes read real token/generation/payload/visibility only":
+            all(s in pending for s in ["activeWindow != nil", "handledGeneration == generation",
+                                      "latestHint?.generation == generation", "visibleHint == nil"])
+            and "handledGeneration == generation" in started
+            and not re.search(r"(?<![=!<>])=(?!=)|\b(?:Task|consume|refresh|announce)\b", pending + started),
+        "fixture pending operation shares observed MainActor turn":
+            "_ operation: @MainActor () throws -> Result" in boundary
+            and "while !owner.regressionStarted(generation)" in boundary
+            and "ProcessInfo.processInfo.systemUptime < deadline" in boundary
+            and "await Task.yield()" in boundary
+            and bool(re.search(r"try require\(owner\.regressionPending\(generation\),\s*\)\s*"
+                               r"return try operation\(\)", boundary))
+            and "pause(" not in boundary,
+        "fixture pending cases operate inside observed boundary, not short sleeps":
+            all("try await whilePending(owner) {" in cases[name] and "pause(" not in cases[name]
+                for name in ["latestDuringDebounce", "nilClearsPending", "recordingConsumesPending",
+                             "canceledOldTaskCannotClearNew"])
+            and bool(re.search(r"whilePending\(owner\)\s*\{\s*owner.refresh\(nil\)\s*\}", cases["nilClearsPending"]))
+            and bool(re.search(r"whilePending\(owner\)\s*\{\s*owner.setRecording\(true\)\s*"
+                               r"owner.setRecording\(false\)\s*\}", cases["recordingConsumesPending"]))
+            and bool(re.search(r"whilePending\(owner\)\s*\{\s*try require\([^\n]+\)\s*"
+                               r"owner.refresh\(hint\(1,\s*\)\)\s*\}", cases["latestDuringDebounce"]))
+            and bool(re.search(r"whilePending\(owner\)\s*\{\s*launch\(owner, hint\(2,\s*\)\)\s*\}",
+                               cases["canceledOldTaskCannotClearNew"])),
+        "fixture every child is registered and cancel-joined before registry reset":
+            code.count("Task { @MainActor in") == 1
+            and not re.search(r"Task\.(?:detached|init)|with(?:Throwing)?TaskGroup|async let", code)
+            and "let child = Task { @MainActor in" in launch
+            and bool(re.search(r"children.append\(child\)\s*return child", launch))
+            and bool(re.search(r"for child in children \{ child.cancel\(\) \}\s*"
+                               r"for child in children \{ await child.value \}\s*children.removeAll\(\)", join)),
+        "fixture success and failure both join before result or next recorder reset":
+            bool(re.search(r"precondition\(children.isEmpty,\s*\)\s*HintWrites.shown = \[\]\s*"
+                           r"HintWrites.transitions = \[\]", run))
+            and bool(re.search(r"do \{ try await body\(\) \}\s*"
+                               r"catch \{ failure = String\(describing: error\) \}\s*"
+                               r"await joinChildren\(\)\s*if let failure", run))
+            and run.index("await joinChildren()") < run.index("failed += 1")
+            and run.index("await joinChildren()") < run.index("passed += 1")
+            and code.count("HintWrites.shown = []") == 1
+            and code.count("HintWrites.transitions = []") == 1,
+        "fixture history still detects transient replay, nil and recording flashes":
+            "if let hint { HintWrites.shown.append(hint) }" in code
+            and all("try require(HintWrites.shown.isEmpty," in cases[name] for name in
+                    ["nilClearsPending", "recordingConsumesPending", "recordingAtStartRefusesShow"])
+            and all("try require(HintWrites.shown == [hint()]," in cases[name] for name in
+                    ["consumedRefreshNeverRevives", "restoreSameGenerationDoesNotReplay"])
+            and "try require(HintWrites.shown == [hint(1," in cases["latestDuringDebounce"],
+        "fixture refresh timing uses actual monotonic publication/clear, unchanged bound":
+            "HintWrites.transitions.append(HintTransition(hint: hint, at: ProcessInfo.processInfo.systemUptime))" in code
+            and "duration: 0.40" in timing and "try await pause(0.24)" in timing
+            and "try require(owner.visibleHint == hint()," in timing
+            and "let refreshedIndex = HintWrites.transitions.count - 1" in timing
+            and "HintWrites.transitions[refreshedIndex].hint == refreshed" in timing
+            and "HintWrites.transitions.dropFirst(refreshedIndex + 1).first(where: { $0.hint == nil })" in timing
+            and "let refreshedAt = HintWrites.transitions[refreshedIndex].at" in timing
+            and "try require(cleared.at - refreshedAt < 0.30," in timing
+            and "try require(HintWrites.shown == [hint(), refreshed]," in timing
+            and "Date(" not in timing,
+    }
+
+
 MUTANTS = [
     ("removed status property", "source", "if let hint = voiceUsagePresentation.visibleHint", "if let hint = voiceUsageHint", "UI has no removed"),
     ("content-keyed task", "source", ".task(id: contextUsageHint?.generation)", ".task(id: contextUsageHint)", "task identity"),
@@ -103,6 +191,45 @@ MUTANTS = [
     ("cleanup ignores window ownership", "owner", "guard activeWindow == token else { return }", "", "window uses"),
     ("replay consumed generation", "owner", "guard handledGeneration != hint.generation else { return }", "", "window uses"),
     ("allow recording at task start", "owner", "guard !recording, !isRecording else { return }", "", "recording consumes"),
+]
+
+
+# These mutate only in-memory fixture copies. Each must hit one real site and
+# fail its intended contract; they are static negative controls, not Swift runs.
+FIXTURE_MUTANTS = [
+    ("missing pending token", "activeWindow != nil && handledGeneration == generation",
+     "handledGeneration == generation", "fixture pending probes"),
+    ("wrong pending generation", "activeWindow != nil && handledGeneration == generation",
+     "activeWindow != nil && handledGeneration != nil", "fixture pending probes"),
+    ("missing pending payload", "&& latestHint?.generation == generation && visibleHint == nil",
+     "&& visibleHint == nil", "fixture pending probes"),
+    ("pending accepts visible", "&& latestHint?.generation == generation && visibleHint == nil",
+     "&& latestHint?.generation == generation", "fixture pending probes"),
+    ("suspension between pending check and operation", "return try operation()",
+     "await Task.yield(); return try operation()", "fixture pending operation"),
+    ("short-sleep pending assumption", "try await whilePending(owner) { owner.refresh(nil) }",
+     "try await pause(0.015); owner.refresh(nil)", "fixture pending cases"),
+    ("recording moved outside pending turn",
+     "try await whilePending(owner) {\n            owner.setRecording(true)\n            owner.setRecording(false)\n        }",
+     "try await whilePending(owner) {}\n        owner.setRecording(true)\n        owner.setRecording(false)",
+     "fixture pending cases"),
+    ("unregistered child", "children.append(child)", "", "fixture every child"),
+    ("children not canceled", "for child in children { child.cancel() }", "", "fixture every child"),
+    ("children not awaited", "for child in children { await child.value }", "", "fixture every child"),
+    ("failure skips cleanup", "catch { failure = String(describing: error) }",
+     "catch { failure = String(describing: error); return }", "fixture success and failure"),
+    ("runner skips cleanup", "await joinChildren()", "", "fixture success and failure"),
+    ("missing scenario registration", 'await run("nil clears pending", nilClearsPending)',
+     "", "fixture retains all 17"),
+    ("discarded publication history", "if let hint { HintWrites.shown.append(hint) }",
+     "", "fixture history"),
+    ("continuation-time deadline", "cleared.at - refreshedAt < 0.30",
+     "ProcessInfo.processInfo.systemUptime - refreshedAt < 0.30", "fixture refresh timing"),
+    ("relaxed refresh deadline", "cleared.at - refreshedAt < 0.30",
+     "cleared.at - refreshedAt < 0.50", "fixture refresh timing"),
+    ("lost real refresh delay", "try await pause(0.24)", "", "fixture refresh timing"),
+    ("fabricated transition clock", "at: ProcessInfo.processInfo.systemUptime",
+     "at: 0", "fixture refresh timing"),
 ]
 
 
@@ -145,16 +272,21 @@ def main():
             result = contracts(changed if target == "source" else source,
                                changed if target == "owner" else presentation)
             check(old in original and not result[label], "negative control rejects " + name)
+        fixture_checks = fixture_contracts(fixture)
+        for label, ok in fixture_checks.items():
+            check(ok, label)
+        for name, old, new, prefix in FIXTURE_MUTANTS:
+            label = next(k for k in fixture_checks if k.startswith(prefix))
+            changed = fixture.replace(old, new)
+            result = fixture_contracts(changed)
+            check(fixture.count(old) == 1 and changed != fixture and not result[label],
+                  "negative fixture control rejects " + name)
         program = build(presentation, fixture)
         check(program.count(presentation) == 1,
               "class injected once with no timing/body/isolation substitutions")
         check(set(re.findall(r"^import (\w+)", program, re.M)) == {"Foundation"}
               and not re.search(r"\b(?:URLSession|SecItem|UIKit|SwiftUI)\b", code_mask(program)),
               "Foundation-only harness has no network/credentials/UI dependencies")
-        names = re.findall(r'await run\("[^"\n]+", (\w+)\)', fixture)
-        check(len(names) >= 12 and len(names) == len(set(names))
-              and all("static func " + name + "() async throws" in code_mask(fixture) for name in names),
-              "12+ distinct registered async runtime scenario bodies (NOT executed by static checks)")
         check("@MainActor\n@main" in fixture and "Task.sleep(nanoseconds:" in fixture
               and "Task { @MainActor in" in fixture,
               "fixture entry/tasks are MainActor; real sleeps are bounded by runner timeout")

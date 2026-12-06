@@ -62,14 +62,27 @@ def extract(s):
     p["REQUEST"] = declaration(s["store"], "static func credentialForRequest(")
     for name in ("ContextUsage", "ContextUsageHint", "TokenCountFormatter"):
         keyword = "enum" if name == "TokenCountFormatter" else "struct"
-        p[name] = declaration(s["models"], keyword + " " + name + (" {" if keyword == "enum" else ":"))
+        p[name] = declaration(s["models"], keyword + " " + name + (" " if keyword == "enum" else ":"))
     # Whole pure production files, including their unchanged import Foundation.
     p["QUOTA_MODELS"] = s["quota_models"]
     p["RULES"] = s["rules"]
     for name in DISPLAY_TYPES:
         p[name] = declaration(s["display"], "enum " + name + (":" if name in
-            ("QuotaTone", "QuotaLevel") else " {"))
+            ("QuotaTone", "QuotaLevel") else " "))
     return p
+
+
+def balanced_swift_delimiters(text):
+    """Structural extraction check only, not a Swift parser or compilation."""
+    stack = []
+    pairs = {"}": "{", ")": "(", "]": "["}
+    for char in code_mask(text):
+        if char in "{([":
+            stack.append(char)
+        elif char in pairs:
+            if not stack or stack.pop() != pairs[char]:
+                return False
+    return not stack
 
 
 def contracts(p, s):
@@ -89,6 +102,16 @@ def contracts(p, s):
     due = code_mask(declaration(s["store"], "func refreshIfDue("))
     observation = code_mask(declaration(s["store"], "func observeSubscriptionHeaders("))
     return {
+        "complete declarations are balanced and include every shared display method":
+            all(balanced_swift_delimiters(value) for value in p.values())
+            and all(method in c[key] for key, method in [
+                ("QuotaFormat", "static func shortText("),
+                ("QuotaPickerHintRules", "static func memberPill("),
+                ("QuotaComposerHintRules", "static func segment("),
+                ("QuotaComposerHintRules", "static func windowsFigure("),
+                ("QuotaToneRules", "static func pillTone("),
+                ("QuotaLevelRules", "static func level("),
+                ("TokenCountFormatter", "static func short(")]),
         "refresh only an existing hint; nil cancels local expiry":
             "guard let previous = contextUsageHint else {" in refresh
             and "return" in nil_branch and "composerQuotaExpiryTask?.cancel()" in nil_branch,
@@ -207,6 +230,9 @@ def contracts(p, s):
 
 
 MUTANTS = [
+    ("truncated enum", "QuotaFormat", "enum QuotaFormat {", "enum QuotaFormat {{", "complete declarations"),
+    ("missing display method", "QuotaComposerHintRules", "static func windowsFigure(", "static func missingFigure(", "complete declarations"),
+    ("truncated formatter", "TokenCountFormatter", "enum TokenCountFormatter {", "enum TokenCountFormatter {{", "complete declarations"),
     ("generation advance", "REFRESH", "generation: previous.generation", "generation: previous.generation + 1", "refresh retains"),
     ("announce from nil", "REFRESH", "guard let previous = contextUsageHint else {", "if let previous = contextUsageHint {", "refresh only"),
     ("skip changed-only publish", "REFRESH", "if next != previous", "if true", "refresh clears"),
@@ -293,6 +319,8 @@ def main():
         program = build(p, template)
         check(all(program.count(v) == 1 for v in p.values()),
               "each injected declaration appears exactly once, without body/timing rewrites")
+        check(balanced_swift_delimiters(program),
+              "complete emitted Swift is delimiter-balanced (structural only, not compilation)")
         check(set(re.findall(r"^import (\w+)", program, re.M)) == {"Foundation"}
               and all(t not in code_mask(program) for t in ["URLSession", "SecItem", "import UIKit"]),
               "generated harness is Foundation-only without network/Keychain entry points")

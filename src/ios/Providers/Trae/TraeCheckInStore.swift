@@ -204,6 +204,13 @@ final class TraeCheckInStore: ObservableObject {
             QuotaStore.shared.invalidateNativeBalance(instanceId: id)
             engine.reset(id); creditEngine.reset(id); return
         }
+        // This preparation owns the refresh. Revoke both presentation paths
+        // BEFORE status/claim suspends; cancellation or a failed confirmation
+        // must not leave the pre-check-in amount visible in the composer.
+        // Busy/late callers return above and cannot clear another run's result.
+        pendingBalanceObservations[id] = nil
+        QuotaStore.shared.invalidateNativeBalance(instanceId: id)
+        creditEngine.reset(id)
         if intent == .automatic { await engine.enterForeground(id) }
         else { await engine.run(id, intent: intent) }
         // No entitlement request exists in TraeAPI/AccountManager/quota. Reuse

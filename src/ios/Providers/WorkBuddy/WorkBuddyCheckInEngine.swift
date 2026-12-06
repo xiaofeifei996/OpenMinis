@@ -17,6 +17,8 @@ final class WorkBuddyCheckInEngine {
         let authenticated: Bool
         /// Process-local revocation epoch, not persisted and not a credential.
         var credentialVersion: UUID? = nil
+        /// Credential-free configuration epoch, including enable/endpoint ABA.
+        var configurationVersion: UUID? = nil
     }
     struct Record: Codable, Equatable, Sendable {
         var identity: String
@@ -41,6 +43,7 @@ final class WorkBuddyCheckInEngine {
     typealias Transport = (Account, String) async throws -> Reply
     private struct Flight {
         let generation: UUID
+        let account: Account
         let intent: Intent
         let task: Task<Void, Never>
         var waiters: Set<UUID>
@@ -126,21 +129,25 @@ final class WorkBuddyCheckInEngine {
         if records[id] == nil { records[id] = Record(identity: acc.identity) }
         if intent == .automatic {
             guard acc.region == .china, records[id]?.automatic == true,
-                  !checkedToday(id), (records[id]?.retryAfter ?? .distantPast) <= now() else { return }
+                  (records[id]?.retryAfter ?? .distantPast) <= now() else { return }
         }
+        // A checked day suppresses another claim, not a foreground balance read.
+        // Never join a request accepted for an earlier account/configuration.
+        if let flight = flights[id], flight.account != acc { cancel(id) }
         let waiter = UUID()
         if let flight = flights[id] {
             flights[id]?.waiters.insert(waiter)
             await wait(id, flight: flight, waiter: waiter)
             // A status-only view refresh must not swallow an explicit check-in.
-            if flight.intent == .status && intent != .status && !Task.isCancelled {
+            if flight.intent == .status && intent != .status && !Task.isCancelled,
+               account(id) == acc {
                 await run(id, intent: intent)
             }
             return
         }
         let generation = UUID()
         let task = Task { await self.perform(acc, intent: intent, generation: generation) }
-        let flight = Flight(generation: generation, intent: intent, task: task, waiters: [waiter])
+        let flight = Flight(generation: generation, account: acc, intent: intent, task: task, waiters: [waiter])
         flights[id] = flight
         changed?()
         await wait(id, flight: flight, waiter: waiter)
@@ -170,8 +177,14 @@ final class WorkBuddyCheckInEngine {
         let id = acc.id
         do {
             guard valid(acc, intent, generation) else { return }
+            // A restored/confirmed day permits a read, never an extra automatic
+            // claim, even if this flight's status later reports false.
+            let mayClaim = intent != .status && (intent != .automatic || !checkedToday(id))
             balanceRefreshStarted?(acc)
             records[id]?.error = nil
+            records[id]?.balance = nil
+            records[id]?.credits = nil
+            changed?() // Failure/cancellation must not leave the old amount on screen.
             if acc.region == .international {
                 // Never invoked by the daily scheduler. No daily status endpoint exists.
                 if intent == .manual && records[id]?.trialClaimed != true {
@@ -185,7 +198,7 @@ final class WorkBuddyCheckInEngine {
             } else {
                 try await status(acc, intent, generation)
                 guard valid(acc, intent, generation) else { return }
-                if intent != .status && !checkedToday(id) {
+                if mayClaim && !checkedToday(id) {
                     let reply = try await transport(acc, "/billing/meter/daily-checkin")
                     guard valid(acc, intent, generation) else { return }
                     let json = try Self.decode(reply)

@@ -284,6 +284,7 @@ def wiring(s):
     """Extracted for STATIC checks only, never injected or called in Swift."""
     s = dict(s, detail_view=declaration(s["detail"], "struct QuotaDetailSheet:"))
     needles = {
+        "WB_CURRENT": ("wb", "private func currentAccount("),
         "WB_REQUEST": ("wb", "private func request(_ acc:"),
         "WB_CALLBACK": ("wb", "private(set) lazy var engine:"),
         "WB_PERFORM": ("wb_engine", "private func perform("),
@@ -330,12 +331,17 @@ def wiring_contracts(w):
             and "guard Self.code(json) == 0" in c["WB_PERFORM"]
             and "pending.0 == account" in c["WB_CALLBACK"]
             and "observeNativeBalance(pending.1, remaining: remaining)" in c["WB_CALLBACK"],
+        "WB STATIC account wrapper preserves cache identity and captures config ABA epoch without IO":
+            ordered(c["WB_CURRENT"], "guard var account = accounts.account(id)",
+                "account.configurationVersion = NativeBalanceConfigurationGate.generation(id)", "return account")
+            and "self?.currentAccount($0)" in c["WB_CALLBACK"]
+            and not any(t in c["WB_CURRENT"] for t in ["await ", "ProviderKeychainHelper", "Task {"]),
         "WB STATIC request identity captured after token before network and revalidated after await":
-            ordered(wb, "accounts.account(acc.id) == acc", "validAccessToken(",
+            ordered(wb, "currentAccount(acc.id) == acc", "validAccessToken(",
                 "let balanceCredentialStamp =", "await accounts.resolve(acc.id, force: true)",
-                "accounts.account(acc.id) == acc", "beginNativeBalanceObservation(",
+                "currentAccount(acc.id) == acc", "beginNativeBalanceObservation(",
                 "pendingBalanceObservations[acc.id] =", "try await session.data(for: request)",
-                "await accounts.resolve(acc.id, force: true)", "accounts.account(acc.id) == acc", "return reply")
+                "await accounts.resolve(acc.id, force: true)", "currentAccount(acc.id) == acc", "return reply")
             and "== balanceCredentialStamp" in wb and "stamp.generation == acc.credentialVersion" in wb,
         "TRAE STATIC credits-only transport carries pure TRAE balance and pack expiry":
             "case .checkIn: balanceObservation = nil" in trae
@@ -369,7 +375,7 @@ def wiring_contracts(w):
             ordered(c["WB_PERFORM"], "guard valid(acc, intent, generation)",
                 "balanceRefreshStarted?(acc)", "records[id]?.error = nil")
             and ordered(c["WB_CALLBACK"], "engine.balanceRefreshStarted =",
-                "self.accounts.account(account.id) == account",
+                "self.currentAccount(account.id) == account",
                 "self.pendingBalanceObservations[account.id] = nil",
                 "invalidateNativeBalance(instanceId: account.id)")
             and all("invalidateNativeBalance(" not in c[k] for k in ["WB_RUN", "WB_AUTOMATIC"]),
@@ -418,6 +424,8 @@ def wiring_contracts(w):
 
 
 WIRING_MUTANTS = [
+    ("WB_CURRENT", "account.configurationVersion = NativeBalanceConfigurationGate.generation(id)", "account.configurationVersion = nil", "WB STATIC account wrapper"),
+    ("WB_CURRENT", "guard var account = accounts.account(id)", "guard var account = optionalUnrelatedSnapshot(id)", "WB STATIC account wrapper"),
     ("WB_REQUEST", 'if path == "/billing/meter/get-user-resource-summary"', 'if path == "/billing/checkin"', "WB STATIC transport"),
     ("WB_PERFORM", "balanceObserved?(acc, credits.remainingCredits)", "balanceObserved?(acc, records[id]?.credit)", "WB STATIC transport"),
     ("WB_CALLBACK", "pending.0 == account", "true", "WB STATIC transport"),

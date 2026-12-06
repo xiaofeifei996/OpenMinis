@@ -14,8 +14,15 @@ final class WorkBuddyCheckInStore: ObservableObject {
     private var revision: UInt64 = 0
     private var persisted: [String: WorkBuddyCheckInEngine.Record] = [:]
     private var pendingBalanceObservations: [String: (WorkBuddyCheckInEngine.Account, NativeBalanceObservation)] = [:]
-    private let session = URLSession(configuration: .ephemeral,
-                                     delegate: WorkBuddyBillingRedirectBlocker(), delegateQueue: nil)
+    private let session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        // Ephemeral still has a memory URLCache. Billing status/remaining must
+        // come from the server after a claim, never a cached POST response.
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: configuration,
+                          delegate: WorkBuddyBillingRedirectBlocker(), delegateQueue: nil)
+    }()
     private lazy var accounts = WorkBuddyCheckInAccountCache(descriptor: Self.descriptor, load: { descriptor in
         // The cache keeps only a digest/stamp. Secret bytes never return to UI.
         await Task.detached(priority: .userInitiated) {
@@ -32,13 +39,13 @@ final class WorkBuddyCheckInStore: ObservableObject {
         }.value
     })
     private(set) lazy var engine: WorkBuddyCheckInEngine = {
-        let engine = WorkBuddyCheckInEngine(account: { [weak self] in self?.accounts.account($0) }) { [weak self] acc, path in
+        let engine = WorkBuddyCheckInEngine(account: { [weak self] in self?.currentAccount($0) }) { [weak self] acc, path in
             guard let self else { throw CancellationError() }
             return try await self.request(acc, path: path)
         }
         engine.changed = { [weak self] in self?.publish() }
         engine.balanceRefreshStarted = { [weak self] account in
-            guard let self, self.accounts.account(account.id) == account else { return }
+            guard let self, self.currentAccount(account.id) == account else { return }
             self.pendingBalanceObservations[account.id] = nil
             QuotaStore.shared.invalidateNativeBalance(instanceId: account.id)
         }
@@ -70,6 +77,14 @@ final class WorkBuddyCheckInStore: ObservableObject {
     /// Synchronous UI/engine access reads only the credential-free snapshot.
     func authenticated(_ id: String) -> Bool { accounts.account(id)?.authenticated == true }
     func resolved(_ id: String) -> Bool { accounts.account(id) != nil }
+
+    /// No Keychain access: extend the native snapshot with the synchronous
+    /// generic config epoch so A→B→A cannot revive a pre-summary flight.
+    private func currentAccount(_ id: String) -> WorkBuddyCheckInEngine.Account? {
+        guard var account = accounts.account(id) else { return nil }
+        account.configurationVersion = NativeBalanceConfigurationGate.generation(id)
+        return account
+    }
 
     private static func descriptor(_ id: String) -> WorkBuddyCheckInAccountCache.Descriptor? {
         guard let instance = ProviderConfigStore.shared.instance(for: id), supports(instance) else { return nil }
@@ -173,7 +188,7 @@ final class WorkBuddyCheckInStore: ObservableObject {
 
     private func request(_ acc: WorkBuddyCheckInEngine.Account, path: String) async throws -> WorkBuddyCheckInEngine.Reply {
         try Task.checkCancellation()
-        guard accounts.account(acc.id) == acc else { throw CancellationError() }
+        guard currentAccount(acc.id) == acc else { throw CancellationError() }
         let token: String
         do {
             token = try await WorkBuddyChinaOAuthManager.shared.validAccessToken(instanceId: acc.id)
@@ -189,10 +204,10 @@ final class WorkBuddyCheckInStore: ObservableObject {
         try Task.checkCancellation()
         // Refresh can suspend; recheck disable/logout/account changes BEFORE
         // transmitting a billing mutation with the refreshed token.
-        guard accounts.account(acc.id) == acc else { throw CancellationError() }
+        guard currentAccount(acc.id) == acc else { throw CancellationError() }
         let host = acc.region == .china ? "https://www.codebuddy.cn" : "https://www.workbuddy.ai"
         guard let url = URL(string: host + path) else { throw WorkBuddyCheckInEngine.Failure.invalidResponse }
-        var request = URLRequest(url: url, timeoutInterval: 20)
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         request.httpMethod = "POST"
         request.httpBody = Data("{}".utf8)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -217,7 +232,7 @@ final class WorkBuddyCheckInStore: ObservableObject {
         if balanceObservation != nil {
             await accounts.resolve(acc.id, force: true)
             try Task.checkCancellation()
-            guard accounts.account(acc.id) == acc else { throw CancellationError() }
+            guard currentAccount(acc.id) == acc else { throw CancellationError() }
         }
         guard let http = response as? HTTPURLResponse else { throw WorkBuddyCheckInEngine.Failure.invalidResponse }
         let formatter = DateFormatter()

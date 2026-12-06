@@ -54,8 +54,14 @@ check('current == entry.descriptor' in snapshot and 'gate.isCurrent(entry.resolu
       'sync snapshot validates current provider/region/enabled and revocation epoch')
 check('credentialVersion: entry.resolution.stamp.generation' in snapshot and 'credentialVersion: UUID?' in engine,
       'request equality also fences same-UID credential replacement')
-check('WorkBuddyCheckInEngine(account:' in store and 'self?.accounts.account($0)' in store and 'Self.account(' not in store,
-      'production engine is actually wired to credential-free account cache')
+check('WorkBuddyCheckInEngine(account:' in store and 'self?.currentAccount($0)' in store and 'Self.account(' not in store,
+      'production engine is wired to credential-free account cache with config epoch')
+current_account = between(store, 'private func currentAccount(', 'private static func descriptor(')
+check('guard var account = accounts.account(id)' in current_account
+      and 'account.configurationVersion = NativeBalanceConfigurationGate.generation(id)' in current_account
+      and 'return account' in current_account
+      and not any(token in swift_code(current_account) for token in ['ProviderKeychainHelper', 'await ', 'Task {']),
+      'account wrapper preserves native cache snapshot and synchronously captures ABA config generation')
 check('accounts.account(id)?.authenticated' in store and 'func resolved(' in store,
       'UI auth/loading getters are memory-only')
 check('ProviderKeychainHelper' not in ui and 'Keychain' not in engine and 'engine.run(' not in ui,
@@ -86,7 +92,7 @@ check('return gate.commit(stamp, write:' in manager and 'guard read(instanceId) 
       'background refresh retains indivisible snapshot comparison + rotated writes')
 request = between(store, 'private func request(', '\n}\n\n/// Never forward')
 identity_checks = [match.start() for match in re.finditer(
-    re.escape('guard accounts.account(acc.id) == acc'), request)]
+    re.escape('guard currentAccount(acc.id) == acc'), request)]
 resolutions = [match.start() for match in re.finditer(
     re.escape('await accounts.resolve(acc.id, force: true)'), request)]
 token_at = request.index('validAccessToken(')

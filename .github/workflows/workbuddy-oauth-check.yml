@@ -21,6 +21,7 @@ on:
       - fix/composer-balance-state-20261206
       - feature/native-composer-credits-20261206
       - feature/auto-compact-100-turns-20261206
+      - fix/native-checkin-balance-live-20261207
   pull_request:
     branches:
       - main
@@ -51,6 +52,30 @@ jobs:
         run: |
           xcodebuild -version
           swift --version
+
+      - name: Test live native check-in balances with actual Swift
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/native-checkin-balance-live
+          python3 scripts/test_native_checkin_balance_live.py --require-swift --output-dir build/native-checkin-balance-live 2>&1 | tee build/native-checkin-balance-live/tests.log
+          for file in \
+            src/ios/Providers/WorkBuddy/WorkBuddyCheckInEngine.swift \
+            src/ios/Providers/WorkBuddy/WorkBuddyCheckInStore.swift \
+            src/ios/Providers/Trae/TraeCheckInStore.swift \
+            src/ios/Providers/Trae/TraeCreditRefreshEngine.swift
+          do
+            swiftc -frontend -parse "$file"
+          done
+
+      - name: Upload live native check-in balance regression evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-checkin-balance-live-${{ github.sha }}
+          path: build/native-checkin-balance-live/
+          if-no-files-found: error
 
       - name: Test automatic model-turn compaction with actual Swift
         timeout-minutes: 10

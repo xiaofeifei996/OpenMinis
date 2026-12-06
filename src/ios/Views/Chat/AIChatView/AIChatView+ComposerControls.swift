@@ -109,6 +109,37 @@ extension AIChatView {
         .accessibilityLabel(Text("Rewrite prompt"))
     }
 
+    /// Build a prompt-rewrite snapshot only from safe, already-loaded chat prose.
+    private func promptRewriteContextSnapshot(from messages: [ChatMessage]) -> PromptRewriteContext {
+        let source = messages.compactMap { message -> PromptRewriteSourceMessage? in
+            guard !message.isQueued, !message.isCompactedHistory, !message.isInternalBridge else { return nil }
+            switch message.role {
+            case .user:
+                let body = message.content
+                guard message.isUserTurnAnchor,
+                      !AgentCallback.isCallbackText(body),
+                      !body.hasPrefix("[Course correction from the delegating agent]"),
+                      body != "The delegating agent has sent you a course correction. Read it and continue.",
+                      !body.hasPrefix("[This run was interrupted and has been resumed.") else { return nil }
+                return PromptRewriteSourceMessage(role: .user, text: body)
+            case .assistant:
+                let text: String
+                if message.blocks.isEmpty {
+                    text = message.content
+                } else {
+                    // Existing blocks are authoritative. Never fall back to content
+                    // when the blocks contain only tools, thinking or info payloads.
+                    text = message.blocks.filter { $0.kind == .text }
+                        .map(\.content).joined(separator: "\n")
+                }
+                return PromptRewriteSourceMessage(role: .assistant, text: text)
+            case .compactDivider, .systemInfo:
+                return nil
+            }
+        }
+        return PromptRewriteContextBuilder.build(source)
+    }
+
     @MainActor
     private func runOptimizePrompt() async {
         guard !optimizingPrompt else { return }
@@ -122,17 +153,21 @@ extension AIChatView {
         }
         let originalSessionId = vm.sessionId
         let originalDraftId = vm.draftId
+        let originalContext = promptRewriteContextSnapshot(from: vm.messages)
+        let originalScope = PromptRewriteScope(sessionId: originalSessionId, draftId: originalDraftId)
         optimizingPrompt = true
         defer { optimizingPrompt = false }
         // Candidate responses are already buffered and validated by the
         // optimizer. Apply the complete winner once, not its first delta:
         // a partial self-write must not be mistaken for a user's edit.
         do {
-            let rewritten = try await ChatOptimizer.shared.optimize(original, using: entry)
+            let rewritten = try await ChatOptimizer.shared.optimize(original, using: entry,
+                                                                    context: originalContext, scope: originalScope)
             try Task.checkCancellation()
             guard vm.sessionId == originalSessionId,
                   vm.draftId == originalDraftId,
-                  vm.resolveCurrentEntry()?.id == entry.id else { return }
+                  vm.resolveCurrentEntry()?.id == entry.id,
+                  promptRewriteContextSnapshot(from: vm.messages) == originalContext else { return }
             if vm.inputText == original {
                 vm.inputText = rewritten
             }
@@ -143,7 +178,8 @@ extension AIChatView {
                   vm.sessionId == originalSessionId,
                   vm.draftId == originalDraftId,
                   vm.resolveCurrentEntry()?.id == entry.id,
-                  vm.inputText == original else { return }
+                  vm.inputText == original,
+                  promptRewriteContextSnapshot(from: vm.messages) == originalContext else { return }
             AppLogger(category: "ChatOptimizer").warning("[optimize] rewrite failed, showing toast: \(error.localizedDescription)")
             MinisToast.show((error as? LocalizedError)?.errorDescription ?? error.localizedDescription,
                             duration: 2.4,

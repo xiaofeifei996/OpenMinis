@@ -40,6 +40,43 @@ enum FixtureError: LocalizedError {
         }
     }
 }
+/*@@CONTEXT_MODELS@@*/
+
+enum ChatMessageRole: Equatable { case user, assistant, compactDivider, systemInfo }
+enum AssistantBlockKind: Equatable { case text, thinking, tool, info }
+struct FixtureAssistantBlock {
+    let kind: AssistantBlockKind
+    let content: String
+}
+enum AgentCallback {
+    static func isCallbackText(_ text: String) -> Bool {
+        text.hasPrefix("<agent_callback ") || text.hasPrefix("<agent_callback>")
+    }
+}
+final class ChatMessage {
+    let role: ChatMessageRole
+    var content: String
+    var blocks: [FixtureAssistantBlock]
+    var isQueued: Bool
+    var isCompactedHistory: Bool
+    var isInternalBridge: Bool
+    // Real ChatMessage anchors depend on successful callback parsing, not
+    // the cheap prefix test. Keep malformed and parsed envelopes distinct.
+    var hasParsedAgentCallback: Bool
+    var isUserTurnAnchor: Bool {
+        role == .user && !hasParsedAgentCallback && !isQueued && !isCompactedHistory
+    }
+    init(role: ChatMessageRole, content: String, blocks: [FixtureAssistantBlock] = [],
+         isQueued: Bool = false, isCompactedHistory: Bool = false, isInternalBridge: Bool = false,
+         hasParsedAgentCallback: Bool = false) {
+        self.role = role; self.content = content; self.blocks = blocks
+        self.isQueued = isQueued; self.isCompactedHistory = isCompactedHistory
+        self.isInternalBridge = isInternalBridge
+        self.hasParsedAgentCallback = hasParsedAgentCallback
+    }
+}
+/*@@MESSAGE_CONTEXT@@*/
+
 struct Plan {
     var chunks: [LLMStreamChunk] = []
     var openFails = false
@@ -64,6 +101,10 @@ struct Plan {
     static var openers: Set<String> = []
     static var streams: Set<String> = []
     static var drained: Bool { gates.isEmpty && openers.isEmpty && streams.isEmpty }
+    static func callKey(_ id: String, _ attempt: Int) -> String { id + "#" + String(attempt) }
+    static func gateKey(_ prefix: String, _ id: String, _ attempt: Int) -> String {
+        prefix + id + (attempt == 1 ? "" : ":" + String(attempt))
+    }
     static func reset(_ newPlans: [String: Plan]) {
         precondition(drained, "previous test left a held producer")
         plans = newPlans
@@ -79,31 +120,39 @@ struct Plan {
 @MainActor enum LLMProviderFactory {
     static func makeProvider(for entry: ModelEntry, sessionId: String?) async throws -> FakeProvider {
         ScriptedProvider.starts.append(entry.id)
+        let attempt = ScriptedProvider.starts.filter { $0 == entry.id }.count
         guard let plan = ScriptedProvider.plans[entry.id] else {
             throw FixtureError.assertion("unscripted provider \(entry.id); external IO is forbidden")
         }
-        ScriptedProvider.openers.insert(entry.id)
-        defer { ScriptedProvider.openers.remove(entry.id) }
+        let callKey = ScriptedProvider.callKey(entry.id, attempt)
+        ScriptedProvider.openers.insert(callKey)
+        defer { ScriptedProvider.openers.remove(callKey) }
         if plan.pauseOpen {
-            await withCheckedContinuation { ScriptedProvider.gates["open:" + entry.id] = $0 }
+            await withCheckedContinuation {
+                ScriptedProvider.gates[ScriptedProvider.gateKey("open:", entry.id, attempt)] = $0
+            }
         }
         if plan.openFails { throw FixtureError.open }
-        return FakeProvider(id: entry.id, plan: plan)
+        return FakeProvider(id: entry.id, plan: plan, attempt: attempt)
     }
 }
 @MainActor struct FakeProvider {
     let id: String
     let plan: Plan
+    let attempt: Int
     func streamMessage(messages: [LLMMessage], systemPrompt: String,
                        maxTokens: Int, temperature: Double) async throws -> AsyncThrowingStream<LLMStreamChunk, Error> {
         ScriptedProvider.prompts.append(messages.map(\.content).joined())
         return AsyncThrowingStream { continuation in
             Task { @MainActor in
-                ScriptedProvider.streams.insert(id)
-                defer { ScriptedProvider.streams.remove(id) }
+                let callKey = ScriptedProvider.callKey(id, attempt)
+                ScriptedProvider.streams.insert(callKey)
+                defer { ScriptedProvider.streams.remove(callKey) }
                 for position in 0...plan.chunks.count {
                     if plan.pauseAfter == position {
-                        await withCheckedContinuation { ScriptedProvider.gates[id] = $0 }
+                        await withCheckedContinuation {
+                            ScriptedProvider.gates[ScriptedProvider.gateKey("", id, attempt)] = $0
+                        }
                     }
                     if position < plan.chunks.count { continuation.yield(plan.chunks[position]) }
                 }
@@ -126,7 +175,10 @@ struct Plan {
     /*@@TIMEOUT@@*/
     /*@@COLLECT@@*/
     /*@@CANDIDATE_STREAM@@*/
-    var cacheSnapshot: [String: String] { rewriteCache }
+    var cacheSnapshot: [String: String] {
+        rewriteCache.reduce(into: [:]) { $0[$1.key.text] = $1.value }
+    }
+    var contextCacheSnapshot: [PromptRewriteCacheKey: String] { rewriteCache }
     var isBusy: Bool { !rewriteInFlight.isEmpty }
     /*@@STREAMING@@*/
     /*@@CANDIDATE@@*/
@@ -138,7 +190,9 @@ struct Plan {
 // final-accumulator guard is tested independently of candidate validation.
 @MainActor final class EmptyResultOptimizer {
     var calls = 0
-    func optimizeStreaming(_ text: String, using entry: ModelEntry) -> AsyncThrowingStream<String, Error> {
+    func optimizeStreaming(_ text: String, using entry: ModelEntry,
+                           context: PromptRewriteContext = .empty,
+                           scope: PromptRewriteScope = .empty) -> AsyncThrowingStream<String, Error> {
         calls += 1
         return AsyncThrowingStream { $0.finish() }
     }
@@ -157,6 +211,7 @@ struct Plan {
     var sessionId: String? = "session-original"
     var draftId: String? = "draft-original"
     var entry: ModelEntry?
+    var messages: [ChatMessage] = []
     init(text: String, entry: ModelEntry?) { inputText = text; self.entry = entry }
     func resolveCurrentEntry() -> ModelEntry? { entry }
 }
@@ -225,6 +280,176 @@ struct Plan {
         ScriptedProvider.release()
         await task.value
         try await until("producer cleanup") { !optimizer.isBusy && ScriptedProvider.drained }
+    }
+
+    static func contextTests() async throws {
+        do {
+            let markerOnly = PromptRewriteContextBuilder.build([
+                PromptRewriteSourceMessage(role: .user, text: "[Pasted#1]")])
+            let mixed = PromptRewriteContextBuilder.clean("前[Pasted#12]中[Pasted#7]后")
+            let attachment = PromptRewriteContextBuilder.clean(
+                "前 [attached image: /var/minis/private.png] [image omitted to save context — bytes] 后")
+            let repeated = PromptRewriteContextBuilder.clean(
+                "保留一<user-attached-files>隐藏A</user-attached-files>中<user-attached-files>隐藏B</user-attached-files>尾")
+            let incomplete = PromptRewriteContextBuilder.clean("可见答案<user-attached-files>未闭合私密载荷")
+            let reminder = PromptRewriteContextBuilder.clean(
+                "答案是42。<system-reminder>隐藏提示</system-reminder>仍保留")
+            try check(markerOnly.isEmpty && mixed == "前中后"
+                      && attachment == "前   后" && repeated == "保留一中尾"
+                      && incomplete == "可见答案" && reminder == "答案是42。仍保留",
+                      "single/multiple pasted markers, attachments, repeated blocks, incomplete tails and reminders are safely cleaned")
+            pass("pasted and attachment markup is removed while visible text survives")
+        }
+        do {
+            let source = (1...9).map {
+                PromptRewriteSourceMessage(role: $0.isMultiple(of: 2) ? .assistant : .user, text: "turn\($0)")
+            }
+            let turns = PromptRewriteContextBuilder.build(source).turns
+            try check(turns.count == 8 && turns.first?.text == "turn2" && turns.last?.text == "turn9"
+                      && turns.first?.role == .assistant && turns.last?.role == .user,
+                      "eight most recent turns are retained in chronological order with role labels")
+            let unicode = String(repeating: "界", count: 1_705)
+            let single = PromptRewriteContextBuilder.build([
+                PromptRewriteSourceMessage(role: .user, text: unicode)]).turns
+            try check(single.count == 1 && single[0].text.count == 1_600
+                      && unicode.hasPrefix(single[0].text), "single message limit counts Unicode Characters safely")
+            let labels = ["A", "B", "C", "D", "E", "F", "G", "H"]
+            let budget = PromptRewriteContextBuilder.build(labels.map {
+                PromptRewriteSourceMessage(role: .user, text: String(repeating: $0, count: 1_600))
+            }).turns
+            try check(budget.reduce(0) { $0 + $1.text.count } == 6_000 && budget.count == 4
+                      && budget.first?.text == String(repeating: "E", count: 1_200)
+                      && budget.last?.text == String(repeating: "H", count: 1_600),
+                      "six-thousand-character budget truncates oldest selected content first")
+            pass("8-turn, 1600-character and 6000-character limits are Unicode safe and newest first")
+        }
+        do {
+            let malformedCallback = ChatMessage(role: .user,
+                content: "<agent_callback unknown>CALLBACK_SECRET</agent_callback>")
+            let parsedCallback = ChatMessage(role: .user,
+                content: #"<agent_callback kind="finished" job="fixture-valid">VALID_CALLBACK_SECRET</agent_callback>"#,
+                hasParsedAgentCallback: true)
+            try check(malformedCallback.isUserTurnAnchor
+                      && AgentCallback.isCallbackText(malformedCallback.content)
+                      && !parsedCallback.isUserTurnAnchor
+                      && AgentCallback.isCallbackText(parsedCallback.content),
+                      "malformed callback remains an anchor and needs the adapter's dedicated prefix filter")
+            let rows = [
+                ChatMessage(role: .user, content: "用户的第一个问题"),
+                ChatMessage(role: .assistant, content: "过时标题片段", blocks: [
+                    FixtureAssistantBlock(kind: .text, content: "助手真实正文"),
+                    FixtureAssistantBlock(kind: .tool, content: "TOOL_SECRET"),
+                    FixtureAssistantBlock(kind: .thinking, content: "THINKING_SECRET")]),
+                ChatMessage(role: .assistant, content: "TOOL_CONTENT_MUST_NOT_FALLBACK", blocks: [
+                    FixtureAssistantBlock(kind: .tool, content: "TOOL_ONLY_SECRET")]),
+                malformedCallback,
+                parsedCallback,
+                ChatMessage(role: .user, content: "[Course correction from the delegating agent] 内部 steer"),
+                ChatMessage(role: .user, content: "The delegating agent has sent you a course correction. Read it and continue."),
+                ChatMessage(role: .user, content: "[This run was interrupted and has been resumed. Hidden restore notice]"),
+                ChatMessage(role: .user, content: "排队未发送", isQueued: true),
+                ChatMessage(role: .user, content: "已压缩占位", isCompactedHistory: true),
+                ChatMessage(role: .assistant, content: "BRIDGE_SECRET", isInternalBridge: true),
+                ChatMessage(role: .systemInfo, content: "SYSTEM_INFO_SECRET"),
+                ChatMessage(role: .compactDivider, content: "COMPACT_SECRET"),
+                ChatMessage(role: .user, content: "用户答案：42<system-reminder>隐藏内部提醒</system-reminder>")
+            ]
+            let context = promptRewriteContextSnapshot(from: rows)
+            let text = context.turns.map(\.text).joined(separator: "|")
+            try check(context.turns.count == 3 && text == "用户的第一个问题|助手真实正文|用户答案：42"
+                      && context.turns.map(\.role) == [.user, .assistant, .user]
+                      && !["TOOL_SECRET", "THINKING_SECRET", "TOOL_CONTENT_MUST_NOT_FALLBACK",
+                           "TOOL_ONLY_SECRET", "CALLBACK_SECRET", "内部 steer", "排队未发送",
+                           "已压缩占位", "BRIDGE_SECRET", "SYSTEM_INFO_SECRET", "COMPACT_SECRET"]
+                        .contains(where: text.contains),
+                      "production ChatMessage adapter filters internal rows and trusts assistant text blocks only")
+            pass("real message adapter excludes callbacks, synthetic, queued, compacted and tool-only content")
+        }
+        do {
+            let history = PromptRewriteContextBuilder.build([
+                PromptRewriteSourceMessage(role: .user, text: "Earlier question"),
+                PromptRewriteSourceMessage(role: .assistant, text: "Use the blue option")])
+            let request = PromptRewriteRequestBuilder.userContent(draft: "continue with it", context: history)
+            let historyAt = request.range(of: "REFERENCE_HISTORY_JSON:")!.lowerBound
+            let draftAt = request.range(of: "CURRENT_DRAFT_JSON:")!.lowerBound
+            try check(historyAt < draftAt && request.contains("Earlier question")
+                      && request.contains("Use the blue option") && request.contains("\"role\":\"user\"")
+                      && request.contains("\"role\":\"assistant\"")
+                      && request.components(separatedBy: "continue with it").count == 2
+                      && PromptRewriteRequestBuilder.userContent(draft: "raw draft", context: .empty) == "raw draft",
+                      "request keeps role-separated history quoted and final draft distinct; empty context is legacy")
+            pass("context request carries history as JSON reference data and only rewrites the final draft")
+        }
+        do {
+            let contextA = PromptRewriteContextBuilder.build([.init(role: .user, text: "Earlier detail A")])
+            let contextB = PromptRewriteContextBuilder.build([.init(role: .user, text: "Earlier detail B")])
+            let scopeA = PromptRewriteScope(sessionId: "s1", draftId: "d1")
+            let scopeB = PromptRewriteScope(sessionId: "s2", draftId: "d2")
+            let optimizer = setup([a.id: chunks(winner), b.id: chunks(winner)], entries: [b])
+            let first = try await optimizer.optimize(original, using: a, context: contextA, scope: scopeA)
+            let hit = try await optimizer.optimize(original, using: a, context: contextA, scope: scopeA)
+            _ = try await optimizer.optimize(original, using: a, context: contextA, scope: scopeB)
+            _ = try await optimizer.optimize(original, using: a, context: contextB, scope: scopeA)
+            _ = try await optimizer.optimize(original, using: b, context: contextA, scope: scopeA)
+            try check(first == winner && hit == winner && ScriptedProvider.starts == [a.id, a.id, a.id, b.id]
+                      && optimizer.contextCacheSnapshot.count == 4,
+                      "same snapshot hits cache; different scope, context or model never shares cached output")
+            try check(ScriptedProvider.prompts.count == 4
+                      && ScriptedProvider.prompts[0].contains("Earlier detail A")
+                      && ScriptedProvider.prompts[0].contains("CURRENT_DRAFT_JSON:\n\"make a plan\""),
+                      "actual provider receives bounded history followed by final draft")
+            optimizer.invalidateRewriteCache(for: original)
+            try check(optimizer.contextCacheSnapshot.isEmpty, "legacy invalidate clears all scoped variants")
+            pass("cache isolates full context, session/draft scope and selected model")
+        }
+        do {
+            let contextA = PromptRewriteContextBuilder.build([.init(role: .user, text: "context A")])
+            let contextB = PromptRewriteContextBuilder.build([.init(role: .assistant, text: "context B")])
+            let scopeA = PromptRewriteScope(sessionId: "s1", draftId: "d1")
+            let scopeB = PromptRewriteScope(sessionId: "s2", draftId: "d2")
+            let optimizer = setup([a.id: held(), b.id: held()])
+            let owner = Task { try await optimizer.optimize(original, using: a, context: contextA, scope: scopeA) }
+            try await until("context owner gate") { ScriptedProvider.gates[a.id] != nil }
+            let otherScope = Task { try await optimizer.optimize(original, using: a, context: contextA, scope: scopeB) }
+            try await until("scope-separated gate") { ScriptedProvider.gates["a:2"] != nil }
+            let otherContext = Task { try await optimizer.optimize(original, using: a, context: contextB, scope: scopeA) }
+            try await until("context-separated gate") { ScriptedProvider.gates["a:3"] != nil }
+            let otherModel = Task { try await optimizer.optimize(original, using: b, context: contextA, scope: scopeA) }
+            try await until("model-separated gate") { ScriptedProvider.gates[b.id] != nil }
+            let duplicate = Task { try await optimizer.optimize(original, using: a, context: contextA, scope: scopeA) }
+            try await Task.sleep(nanoseconds: 20_000_000)
+            try check(ScriptedProvider.starts == [a.id, a.id, a.id, b.id],
+                      "different keys are independent; identical bounded snapshot deduplicates")
+            ScriptedProvider.release()
+            let results = [try await owner.value, try await otherScope.value,
+                           try await otherContext.value, try await otherModel.value, try await duplicate.value]
+            try await until("independent context request cleanup") { ScriptedProvider.drained && !optimizer.isBusy }
+            try check(results == [winner, winner, winner, winner, winner], "scoped requests return complete results")
+            pass("in-flight work isolates context/scope/model while identical snapshots deduplicate")
+        }
+        do {
+            let context = PromptRewriteContextBuilder.build([.init(role: .user, text: "sensitive reference")])
+            let optimizer = setup([a.id: Plan(openFails: true), b.id: chunks(winner)], entries: [b])
+            let (_, error) = await collect(optimizer.optimizeStreaming(original, using: a, context: context,
+                scope: PromptRewriteScope(sessionId: "s", draftId: "d")))
+            try check(error != nil && ScriptedProvider.starts == [a.id],
+                      "history request must never cross-fallback to another configured provider")
+            pass("context-bearing failure stays on the currently selected model only")
+        }
+        for failure in [false, true] {
+            let optimizer = setup([a.id: held(failure)])
+            let composer = ui()
+            let row = ChatMessage(role: .assistant, content: "initial visible prose")
+            composer.vm.messages = [row]
+            let task = Task { await composer.run() }
+            try await until("context mutation gate") { ScriptedProvider.gates[a.id] != nil }
+            row.content = "assistant streamed newer prose"
+            try await finish(task, optimizer: optimizer)
+            try check(composer.vm.writes.isEmpty && composer.vm.inputText == original
+                      && MinisToast.messages.isEmpty && !composer.optimizingPrompt,
+                      "changed bounded context suppresses old output and old error toast")
+            pass("context mutation rejects stale \(failure ? "error toast" : "success refill") through production UI")
+        }
     }
 
     static func backendTests() async throws {
@@ -597,6 +822,7 @@ struct Plan {
         try await backendTests()
         try await deadlineAndCancellationTests()
         try await uiTests()
+        try await contextTests()
         try check(ScriptedProvider.drained, "all provider gates/openers/streams must be drained")
         print("SUMMARY runtime: \(passed) PASS, 0 FAIL (actual extracted Swift; no external requests)")
     }

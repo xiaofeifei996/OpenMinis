@@ -100,8 +100,17 @@ def field(text, name):
     return matches[0]
 
 
+def section(text, begin, end):
+    start = text.index(begin)
+    stop = text.index(end, start)
+    return text[start:stop]
+
+
 def extract(optimizer, composer):
     return {
+        "CONTEXT_MODELS": section(optimizer, "// BEGIN PromptRewriteContextModels", "// END PromptRewriteContextModels")
+                        + "// END PromptRewriteContextModels",
+        "MESSAGE_CONTEXT": declaration(composer, "private func promptRewriteContextSnapshot("),
         "ERRORS": declaration(optimizer, "enum ChatOptimizerError:"),
         "CACHE": field(optimizer, "rewriteCache"),
         "IN_FLIGHT": field(optimizer, "rewriteInFlight"),
@@ -138,9 +147,12 @@ def contracts(parts, composer):
         "original input/session/draft/model captured before await":
             all(0 <= ui.find(token) < first_await for token in [
                 "let original = vm.inputText", "let originalSessionId = vm.sessionId",
-                "let originalDraftId = vm.draftId", "guard let entry = vm.resolveCurrentEntry()"]),
-        "UI awaits complete optimize, never consumes deltas":
-            "try await ChatOptimizer.shared.optimize(original, using: entry)" in ui
+                "let originalDraftId = vm.draftId", "let originalContext = promptRewriteContextSnapshot(from: vm.messages)",
+                "let originalScope = PromptRewriteScope(sessionId: originalSessionId, draftId: originalDraftId)",
+                "guard let entry = vm.resolveCurrentEntry()"]),
+        "UI awaits complete optimize with context, never consumes deltas":
+            "try await ChatOptimizer.shared.optimize(original, using: entry," in ui
+            and "context: originalContext, scope: originalScope" in ui
             and "optimizeStreaming(" not in ui and "for try await" not in ui,
         "UI applies exactly once and only if original text is unchanged":
             len(re.findall(r"vm\.inputText\s*=(?!=)", ui)) == 1
@@ -148,14 +160,15 @@ def contracts(parts, composer):
         "UI guards session/draft/entry before applying result":
             all(token in ui[first_await:ui.find("vm.inputText =")] for token in [
                 "vm.sessionId == originalSessionId", "vm.draftId == originalDraftId",
-                "vm.resolveCurrentEntry()?.id == entry.id"]),
+                "vm.resolveCurrentEntry()?.id == entry.id",
+                "promptRewriteContextSnapshot(from: vm.messages) == originalContext"]),
         "cancellation and failures cannot assign composer text":
             "Task.checkCancellation()" in ui and "error is CancellationError" in ui
             and "!Task.isCancelled" in ui
             and not re.search(r"vm\.inputText\s*=(?!=)", ui[ui.index("catch {"):]),
         "candidate output is buffered and emits one canonical winner":
-            "collectRewriteCandidate(trimmed, using: cand)" in stream
-            and "rewriteCandidateStream(text, using: entry)" in collect
+            "collectRewriteCandidate(trimmed, using: cand, context: context)" in stream
+            and "rewriteCandidateStream(text, using: entry, context: context)" in collect
             and "deltas.joined().trimmingCharacters(in: .whitespacesAndNewlines)" in candidate
             and "continuation.yield(out)" in stream
             and "for d in deltas" not in stream
@@ -163,7 +176,7 @@ def contracts(parts, composer):
         "production deadline is twenty seconds including opener and full stream":
             "= 20_000_000_000" in parts["TIMEOUT"]
             and "let timeout = rewriteCandidateTimeoutNanoseconds" in candidate
-            and "try await optimizeStreamForCandidate(text, using: entry)" in candidate
+            and "try await optimizeStreamForCandidate(text, using: entry, context: context)" in candidate
             and "for try await chunk in stream" in candidate
             and "let deadline = Task" in candidate
             and "Task.sleep(nanoseconds: timeout)" in candidate
@@ -194,8 +207,43 @@ def contracts(parts, composer):
             "guard !out.isEmpty else { throw ChatOptimizerError.emptyRewrite }" in optimize
             and "out.isEmpty ? trimmed" not in optimize,
         "cache and in-flight paths remain production implementations":
-            "rewriteCache[trimmed]" in stream and "rewriteInFlight.contains(trimmed)" in stream
-            and "defer { rewriteInFlight.remove(trimmed) }" in stream,
+            "rewriteCache[key]" in stream and "rewriteInFlight.contains(key)" in stream
+            and "defer { rewriteInFlight.remove(key) }" in stream,
+        "cache key separates draft, selected model, scope and role-bearing context":
+            all(token in parts["CONTEXT_MODELS"] for token in [
+                "struct PromptRewriteCacheKey: Hashable", "let text: String", "let entryId: String",
+                "let scope: PromptRewriteScope", "let context: PromptRewriteContext"])
+            and "entryId: entry.id, scope: scope, context: context" in stream,
+        "context mode never falls back to another provider":
+            "if context.isEmpty {" in stream and "for e in availableEntries()" in stream,
+        "production message adapter excludes internal and non-prose rows":
+            all(token in parts["MESSAGE_CONTEXT"] for token in [
+                "!message.isQueued", "!message.isCompactedHistory", "!message.isInternalBridge",
+                "message.isUserTurnAnchor", "AgentCallback.isCallbackText(body)",
+                "[Course correction from the delegating agent]",
+                "The delegating agent has sent you a course correction. Read it and continue.",
+                "[This run was interrupted and has been resumed."])
+            and "case .compactDivider, .systemInfo" in parts["MESSAGE_CONTEXT"],
+        "assistant blocks are authoritative and only text blocks are included":
+            "if message.blocks.isEmpty" in parts["MESSAGE_CONTEXT"]
+            and "message.blocks.filter { $0.kind == .text }" in parts["MESSAGE_CONTEXT"]
+            and "Never fall back to content" in parts["MESSAGE_CONTEXT"],
+        "context cleaner strips reminder/attachment markup and pasted markers":
+            "stripSystemReminders(raw)" in parts["CONTEXT_MODELS"]
+            and r'#"\[Pasted#[0-9]+\]"#' in parts["CONTEXT_MODELS"]
+            and "<user-attached-files>" in parts["CONTEXT_MODELS"]
+            and "[attached" in parts["CONTEXT_MODELS"],
+        "context limits use newest-first Unicode character budgets":
+            all(token in parts["CONTEXT_MODELS"] for token in [
+                "maximumTurns = 8", "maximumCharactersPerTurn = 1_600",
+                "maximumTotalCharacters = 6_000", "source.reversed()", "cleaned.prefix(count)"]),
+        "context request encodes history and final draft as separate JSON data":
+            all(token in parts["CONTEXT_MODELS"] for token in [
+                "REFERENCE_HISTORY_JSON:", "CURRENT_DRAFT_JSON:", "encoder.encode(context.turns)",
+                "encoder.encode(draft)", "guard !context.isEmpty else { return draft }"])
+            and "PromptRewriteRequestBuilder.userContent(draft: trimmed, context: context)" in parts["CANDIDATE"],
+        "success and stale-error UI paths compare current context snapshot":
+            ui.count("promptRewriteContextSnapshot(from: vm.messages) == originalContext") >= 2,
     }
 
 
@@ -230,8 +278,8 @@ def main():
         # Negative controls prove checks reject historical/wiring regressions;
         # they mutate in-memory snippets ONLY, never any production file.
         mutants = [
-            ("old UI streaming call", "RUN_UI", ".optimize(original, using: entry)",
-             ".optimizeStreaming(original, using: entry)", "UI awaits complete optimize, never consumes deltas"),
+            ("old UI streaming call", "RUN_UI", ".optimize(original, using: entry,",
+             ".optimizeStreaming(original, using: entry,", "UI awaits complete optimize with context, never consumes deltas"),
             ("removed reentry guard", "RUN_UI", "guard !optimizingPrompt else { return }", "",
              "reentrant tap locked before first suspension"),
             ("missing session guard", "RUN_UI", "vm.sessionId == originalSessionId", "true",
@@ -248,6 +296,20 @@ def main():
             ("removed cancellation short-circuit", "STREAMING",
              "if error is CancellationError || Task.isCancelled", "if false",
              "canceled main producer terminates without candidate fallback/cache"),
+            ("double-escaped pasted marker regex", "CONTEXT_MODELS",
+             r'#"\[Pasted#[0-9]+\]"#', r'#"\\[Pasted#[0-9]+\\]"#',
+             "context cleaner strips reminder/attachment markup and pasted markers"),
+            ("callback can leak into snapshot", "MESSAGE_CONTEXT",
+             "!AgentCallback.isCallbackText(body)", "true",
+             "production message adapter excludes internal and non-prose rows"),
+            ("assistant tool payload can leak", "MESSAGE_CONTEXT",
+             "if message.blocks.isEmpty", "if false",
+             "assistant blocks are authoritative and only text blocks are included"),
+            ("context can use fallback models", "STREAMING", "if context.isEmpty {", "if true {",
+             "context mode never falls back to another provider"),
+            ("changed context can overwrite composer", "RUN_UI",
+             "promptRewriteContextSnapshot(from: vm.messages) == originalContext", "true",
+             "success and stale-error UI paths compare current context snapshot"),
         ]
         for name, key, old, new, label in mutants:
             mutated = dict(parts)
@@ -256,9 +318,9 @@ def main():
                   "negative control rejects " + name)
         push = workflow.split("  push:", 1)[1].split("  pull_request:", 1)[0]
         pull = workflow.split("  pull_request:", 1)[1].split("  workflow_dispatch:", 1)[0]
-        check("      - fix/prompt-rewrite-20261206\n" in push
-              and "fix/prompt-rewrite-20261206" not in pull,
-              "CI branch allowlist addition is push-only")
+        check(all("      - " + branch + "\n" in push and branch not in pull for branch in [
+                  "fix/prompt-rewrite-20261206", "feature/contextual-prompt-rewrite-20261206"]),
+              "CI rewrite branch allowlist additions are push-only")
         ci = workflow.index("python3 scripts/test_prompt_rewrite_regression.py --require-swift")
         check(workflow.index("python3 scripts/test_chat_optimizer.py") < ci
               < workflow.index("python3 scripts/test_speedtest_menu.py")

@@ -23,32 +23,17 @@ struct TraeCheckInSection: View {
         let busy = store.engine.busy(instance.id) || store.creditEngine.busy(instance.id) || store.loading(instance.id)
         let available = store.available(instance.id)
         let automatic = store.engine.automatic[instance.id] ?? false
+        let international = instance.providerType == .traeInternational
         Section {
-            creditRow("Plan credits", category: .plan, summary: credit?.summary)
-            creditRow("Extra credits", category: .extra, summary: credit?.summary)
             HStack {
                 Text("Remaining credits").lineLimit(1)
                 Spacer()
-                VStack(alignment: .trailing, spacing: 4) {
-                    Text(verbatim: TraeCreditDisplay.amount(credit?.summary?.traeRemainingBalance)).bold()
-                    if let summary = credit?.summary,
-                       summary.orderedEndpoints.count > 1 || summary.orderedEndpoints == [.work] {
-                        creditValues(summary) { TraeCreditDisplay.amount($0.remaining) }
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                .monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
+                Text(verbatim: TraeCreditDisplay.amount(credit?.summary?.traeRemainingBalance))
+                    .bold().monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
             }
             .frame(minHeight: 36)
-            if let total = credit?.summary?.reportedCombinedBalance {
-                HStack {
-                    Text("Total credits (all sources)").lineLimit(1)
-                    Spacer()
-                    Text(verbatim: TraeCreditDisplay.amount(total)).monospacedDigit().bold()
-                }
-                .frame(minHeight: 36)
-            }
             Button {
+                guard !international else { return }
                 Task { await store.run(instance.id, intent: .manual) }
             } label: {
                 HStack {
@@ -60,13 +45,16 @@ struct TraeCheckInSection: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
-            .disabled(!available || busy || !instance.isEnabled || record?.checkedIn == true)
+            .disabled(international || !available || busy || !instance.isEnabled || record?.checkedIn == true)
             Toggle("Automatic daily check-in", isOn: Binding(
-                get: { store.engine.automatic[instance.id] ?? false },
-                set: { store.setAutomatic($0, id: instance.id) }
+                get: { !international && (store.engine.automatic[instance.id] ?? false) },
+                set: {
+                    guard !international else { return }
+                    store.setAutomatic($0, id: instance.id)
+                }
             ))
             .frame(minHeight: 36)
-            .disabled(!available && !automatic)
+            .disabled(international || (!available && !automatic))
         } header: {
             HStack {
                 Text("Credits")
@@ -85,14 +73,9 @@ struct TraeCheckInSection: View {
                 .disabled(busy || !available || !instance.isEnabled)
             }
         } footer: {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Queries when this detail page is visible in the foreground; checks in automatically if enabled and not checked in.")
-                    .lineLimit(2, reservesSpace: true)
-                Text("Plan and extra show used / total. Remaining shows TRAE credits; all-source total may include other sources.")
-                Text(message(record)).foregroundStyle(record?.error == nil && credit?.error == nil ? Color.secondary : .orange)
-                    .lineLimit(2, reservesSpace: true)
+            if let message = message(record) {
+                Text(message).foregroundStyle(.orange).font(.footnote)
             }
-            .font(.footnote)
         }
         .task(id: observationKey) {
             if scenePhase == .active { await store.enterForeground(instance.id) }
@@ -102,54 +85,19 @@ struct TraeCheckInSection: View {
         }
         .onDisappear { store.clear(instance.id) }
     }
-    private func creditRow(_ title: LocalizedStringKey, category: TraeCreditSummary.Category,
-                           summary: TraeCreditSummary?) -> some View {
-        HStack {
-            Text(title).lineLimit(1)
-            Spacer()
-            creditValues(summary) { item in
-                TraeCreditDisplay.usedTotal(category == .plan ? item.plan : item.extra)
-            }
-            .foregroundStyle(.secondary)
-        }
-        // Same single-line baseline as remaining, check-in and automatic rows.
-        // Keep this a minimum so multiple endpoints and Dynamic Type can expand.
-        .frame(minHeight: 36)
-    }
-    private func creditValues(_ summary: TraeCreditSummary?,
-                              value: @escaping (TraeCreditSummary.EndpointSummary) -> String) -> some View {
-        VStack(alignment: .trailing, spacing: 4) {
-            if let summary {
-                ForEach(summary.orderedEndpoints, id: \.self) { endpoint in
-                    if let item = summary.endpoints[endpoint] {
-                        HStack(spacing: 6) {
-                            if endpoint == .work || summary.orderedEndpoints.count > 1 {
-                                Group {
-                                    if endpoint == .general { Text("General credits") }
-                                    else { Text("Work credits") }
-                                }
-                                .font(.caption).foregroundStyle(.secondary)
-                            }
-                            Text(verbatim: value(item))
-                        }
-                    }
-                }
-            } else { Text(verbatim: "—") }
-        }
-        .monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
-    }
     private func status(_ record: TraeCheckInEngine.Record?) -> String {
-        guard let value = record?.checkedIn else { return "—" }
-        return value ? String(localized: "Checked in") : String(localized: "Not checked in")
-    }
-    private func message(_ record: TraeCheckInEngine.Record?) -> String {
         if instance.providerType == .traeInternational {
-            return String(localized: "Check-in is not available for TRAE international yet.")
+            return String(localized: "Daily check-in unavailable")
         }
+        guard let value = record?.checkedIn else { return "—" }
+        return value ? String(localized: "Checked in today") : String(localized: "Not checked in")
+    }
+    private func message(_ record: TraeCheckInEngine.Record?) -> String? {
+        guard instance.providerType != .traeInternational, instance.isEnabled else { return nil }
         let credit = store.creditEngine.record(instance.id)
         if let error = record?.error ?? credit?.error {
             if record?.error == nil && error == .invalidResponse {
-                return String(localized: "Unable to read TRAE credit details. Please refresh.")
+                return String(localized: "Unable to refresh remaining credits. Please retry.")
             }
             switch error {
             case .authentication: return String(localized: "TRAE authentication failed. Sign in again.")
@@ -163,13 +111,10 @@ struct TraeCheckInSection: View {
             case .unconfirmed: return String(localized: "Check-in has not been confirmed by the server. Refresh to verify.")
             }
         }
-        if store.loading(instance.id) { return String(localized: "Loading account…") }
+        if store.loading(instance.id) { return nil }
         if !store.available(instance.id) {
             return String(localized: "Sign in with a supported TRAE China account to check in.")
         }
-        if credit?.summary?.hasUnreportedValues == true {
-            return String(localized: "Some credit details were not reported by TRAE. Unknown values remain —.")
-        }
-        return String(localized: "Credit details come from TRAE current entitlements.")
+        return nil
     }
 }

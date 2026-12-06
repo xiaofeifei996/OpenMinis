@@ -970,6 +970,22 @@
         }
       }
     },
+    "Daily check-in unavailable" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Unavailable" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "暂不支持" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "暫不支援" } }
+      }
+    },
+    "Unable to refresh remaining credits. Please retry." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Unable to refresh remaining credits. Please retry." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "剩余积分刷新失败，请重试。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "剩餘積分重新整理失敗，請重試。" } }
+      }
+    },
     "Automatic daily check-in" : {
       "extractionState" : "manual",
       "localizations" : {

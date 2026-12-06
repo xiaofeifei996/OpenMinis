@@ -43,22 +43,37 @@ check('case authentication, network, server, invalidResponse, unconfirmed' in en
 check('ProviderConfigStore.shared.instances.filter' in store and 'activeProvider' not in store, 'foreground scheduler visits every opted-in instance')
 check('withTaskGroup' in store and 'Task { await WorkBuddyCheckInStore.shared.onActive() }' in app, 'foreground billing is nonblocking and independent')
 check('WorkBuddyCheckInSection(instance: instance)' in (ROOT / 'src/ios/Views/Providers/ProviderInstanceDetailView.swift').read_text(), 'native detail section is wired after quota')
-check('today_credit' in engine and 'TotalCredits' in credits and 'WorkBuddyCreditSummary.parse(data)' in engine and 'Reward not reported by server' in ui, 'actual reward and refreshed balance; missing reward stays unknown')
+check('today_credit' in engine and 'TotalCredits' in credits and 'WorkBuddyCreditSummary.parse(data)' in engine,
+      'production parser retains server reward and refreshed balance without requiring reward presentation')
 check(not re.search(r'^\s*(for|while|repeat)\b', engine[engine.index('func run('):engine.index('private func valid(')], re.M), 'no retry/poll loop in request gate')
 check('Today' not in ''.join(p.name for p in WB.glob('*CheckIn*')), 'no removed Today integration included')
 for name in ['WorkBuddyCheckInEngine.swift', 'WorkBuddyCheckInStore.swift', 'WorkBuddyCheckInSection.swift']:
     check(project.count('/* ' + name + ' in Sources */') == 2 and project.count('path = ' + name + ';') == 1, 'Xcode source registered exactly once: ' + name)
 localized = json.loads((ROOT / 'src/ios/Localizable.xcstrings').read_text())['strings']
+# Derive only live labels; retired trial/reward keys must not keep zombie coverage.
 keys = set(re.findall(r'(?:Text|Toggle|Label)\("([^"\\]+)"', ui))
-keys.update(k for k in re.findall(r'return "([^"\\]+)"', ui) if k.strip() and k != '—')
 keys.update(re.findall(r'String\(localized: "([^"\\]+)"', ui))
-keys.update(['Trial already claimed','Claim one-time trial','Checked in today','Daily check-in','WorkBuddy trial','WorkBuddy check-in'])
 for key in sorted(keys):
-    check(key in localized and all(lang in localized[key]['localizations'] for lang in ['en','zh-Hans','zh-Hant']), 'localized EN/CN/TW: ' + key)
+    translations = localized.get(key, {}).get('localizations', {})
+    check(all(translations.get(lang, {}).get('stringUnit', {}).get('value', '').strip()
+              for lang in ['en','zh-Hans','zh-Hant']), 'nonempty localized EN/CN/TW: ' + key)
+check({'Remaining credits', 'Daily check-in', 'Automatic daily check-in'} <= keys,
+      'all three functional labels are actual localized Text/Toggle labels')
+check('private static func checkInStatus(' in ui
+      and re.search(r'checkInStatus\([^)]*checkedToday:\s*Bool,\s*international:\s*Bool\)\s*->\s*String', ui)
+      and 'checkedToday: checkedToday, international: international' in ui,
+      'daily status consumes server-confirmed day and region separately from the permanent action label')
+check('guard !international else { return }' in ui
+      and re.search(r'get:\s*\{\s*!international\s*&&', ui)
+      and re.search(r'set:\s*\{\s*guard !international else \{ return \}', ui),
+      'international manual mutation and automatic setter are fenced; displayed automatic is false')
+check(not any(term in ui for term in ['trialClaimed', 'Claim one-time trial', 'Trial already claimed',
+                                    'Self.reward(', 'Self.streak(', 'record?.credit', 'record?.streak']),
+      'no international trial entry, reward, streak or category UI is reachable')
 check(fixtures.count('try await test(') >= 20 and 'URLSession' not in fixtures, '20+ real Swift deterministic offline fixture cases')
 check('.task(id: record?.confirmedUntil)' in ui and 'Task.sleep(for: .seconds(remaining))' in ui
       and 'displayDate = Date()' in ui, 'visible day expires at reset via one local cancellable sleep')
-check('if checkedToday' in ui and ': checkedToday)' in ui
+check('if checkedToday' in ui and 'checkedToday: checkedToday, international: international' in ui
       and 'engine.run' not in ui[ui.index('.task(id: record?.confirmedUntil)'):ui.index('.task(id: instance.id)')],
       'reset refreshes display/button state only, without automatic action or billing request')
 compiler = shutil.which('swiftc')

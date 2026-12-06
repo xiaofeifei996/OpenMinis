@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Unified fixed-structure credits card, replacing generic quota for WorkBuddy.
-/// International trial is deliberately labelled as one-time, never as daily.
+/// Minimal shared card: remaining balance, daily check-in and its opt-in toggle.
+/// Unsupported regions never expose a one-time trial as a daily check-in.
 struct WorkBuddyCheckInSection: View {
     let instance: ProviderInstance
     @ObservedObject private var store = WorkBuddyCheckInStore.shared
@@ -20,10 +20,7 @@ struct WorkBuddyCheckInSection: View {
             let authenticated = store.authenticated(instance.id)
             let busy = engine.busy(instance.id) || !ready
             Section {
-                // Always present, even before identity/status resolves. Missing
-                // fields are unknown (—), never zero or total-minus-remaining.
-                creditRow("Plan credits", metrics: record?.credits?.plan)
-                creditRow("Extra credits", metrics: record?.credits?.extra)
+                // Keep exactly these three rows, including during loading.
                 HStack {
                     Text("Remaining credits").lineLimit(1)
                     Spacer()
@@ -32,32 +29,29 @@ struct WorkBuddyCheckInSection: View {
                 }
                 .frame(minHeight: 36)
                 Button {
+                    guard !international else { return }
                     Task { await store.run(instance.id, intent: .manual) }
                 } label: {
                     HStack {
-                        if international {
-                            if record?.trialClaimed == true { Text("Trial already claimed") }
-                            else { Text("Claim one-time trial") }
-                        } else {
-                            if checkedToday { Text("Checked in today") }
-                            else { Text("Daily check-in") }
-                        }
+                        Text("Daily check-in").lineLimit(1)
                         Spacer()
+                        Text(Self.checkInStatus(record, checkedToday: checkedToday, international: international))
+                            .foregroundStyle(.secondary).lineLimit(1)
                     }
                     .frame(minHeight: 36)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
-                .disabled(!instance.isEnabled || busy || !authenticated
-                          || (international ? record?.trialClaimed == true : checkedToday))
-                if !international {
-                    Toggle("Automatic daily check-in", isOn: Binding(
-                        get: { record?.automatic ?? false },
-                        set: { engine.setAutomatic($0, id: instance.id) }
-                    ))
-                    .frame(minHeight: 36)
-                    .disabled(!instance.isEnabled || !authenticated)
-                }
+                .disabled(international || !instance.isEnabled || busy || !authenticated || checkedToday)
+                Toggle("Automatic daily check-in", isOn: Binding(
+                    get: { !international && (record?.automatic ?? false) },
+                    set: {
+                        guard !international else { return }
+                        engine.setAutomatic($0, id: instance.id)
+                    }
+                ))
+                .frame(minHeight: 36)
+                .disabled(international || !instance.isEnabled || !authenticated)
             } header: {
                 HStack {
                     Text("Credits")
@@ -77,23 +71,9 @@ struct WorkBuddyCheckInSection: View {
                     .disabled(!instance.isEnabled || engine.busy(instance.id))
                 }
             } footer: {
-                VStack(alignment: .leading, spacing: 4) {
-                    if international {
-                        Text("WorkBuddy AI offers a one-time trial, not daily check-in.")
-                            .lineLimit(2, reservesSpace: true)
-                    } else {
-                        Text("Runs on foreground entry for this account only when enabled. Resets at China time midnight; errors can be retried manually.")
-                            .lineLimit(2, reservesSpace: true)
-                        Text(Self.reward(record, checkedToday: checkedToday))
-                            .lineLimit(1, reservesSpace: true)
-                        Text(Self.streak(record?.streak))
-                            .lineLimit(1, reservesSpace: true)
-                    }
-                    Text(Self.status(record, ready: ready, authenticated: authenticated))
-                        .foregroundStyle(record?.error == nil ? Color.secondary : .orange)
-                        .lineLimit(2, reservesSpace: true)
+                if let message = Self.status(record, ready: ready, authenticated: authenticated) {
+                    Text(message).foregroundStyle(.orange).font(.footnote)
                 }
-                .font(.footnote)
             }
             .task(id: record?.confirmedUntil) {
                 displayDate = Date()
@@ -117,50 +97,28 @@ struct WorkBuddyCheckInSection: View {
         }
     }
 
-    private func creditRow(_ title: LocalizedStringKey,
-                           metrics: WorkBuddyCreditSummary.Metrics?) -> some View {
-        HStack {
-            Text(title).lineLimit(1)
-            Spacer()
-            Text(String(format: String(localized: "Used %@ / %@"),
-                        Self.amount(metrics?.used), Self.amount(metrics?.total)))
-                .foregroundStyle(.secondary).monospacedDigit()
-                .lineLimit(1).minimumScaleFactor(0.8)
-        }
-        // Same single-line baseline as remaining, check-in and automatic rows.
-        // Keep this a minimum so Dynamic Type can expand without clipping.
-        .frame(minHeight: 36)
-    }
-
     private static func amount(_ value: Double?) -> String {
         guard let value, value.isFinite, value >= 0 else { return "—" }
         return value.formatted(.number.precision(.fractionLength(0...2)))
     }
-    private static func reward(_ record: WorkBuddyCheckInEngine.Record?, checkedToday: Bool) -> String {
-        if checkedToday {
-            guard let credit = record?.credit, credit.isFinite, credit >= 0 else {
-                return String(localized: "Reward not reported by server")
-            }
-            return String(format: String(localized: "Today's reward: +%@ credits"), amount(credit))
-        }
-        return String(localized: "Today's reward: —")
+    private static func checkInStatus(_ record: WorkBuddyCheckInEngine.Record?, checkedToday: Bool,
+                                      international: Bool) -> String {
+        if international { return String(localized: "Daily check-in unavailable") }
+        if checkedToday { return String(localized: "Checked in today") }
+        guard let record, record.error == nil, record.credits != nil else { return "—" }
+        return String(localized: "Not checked in")
     }
-    private static func streak(_ value: Int?) -> String {
-        guard let value, value >= 0 else { return String(localized: "Check-in streak: —") }
-        return String(format: String(localized: "Check-in streak: %lld days"), Int64(value))
-    }
-    private static func status(_ record: WorkBuddyCheckInEngine.Record?, ready: Bool, authenticated: Bool) -> String {
+    private static func status(_ record: WorkBuddyCheckInEngine.Record?, ready: Bool, authenticated: Bool) -> String? {
         if let error = record?.error { return message(error) }
-        if !ready { return String(localized: "Loading account…") }
-        if !authenticated { return String(localized: "Sign in to WorkBuddy to check in.") }
-        return " "
+        if ready && !authenticated { return String(localized: "Sign in to WorkBuddy to check in.") }
+        return nil
     }
     private static func message(_ error: WorkBuddyCheckInEngine.Failure) -> String {
         switch error {
         case .authentication: return String(localized: "WorkBuddy login expired. Please sign in again.")
         case .network: return String(localized: "WorkBuddy connection failed. Please retry.")
         case .server: return String(localized: "WorkBuddy request failed. Please retry later.")
-        case .invalidResponse: return String(localized: "WorkBuddy returned an invalid billing response.")
+        case .invalidResponse: return String(localized: "Unable to refresh remaining credits. Please retry.")
         case .unconfirmed: return String(localized: "Check-in has not been confirmed by the server. Refresh to verify.")
         }
     }

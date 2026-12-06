@@ -63,7 +63,7 @@ for label in ['disable-enable ABA', 'CN-international-CN ABA', 'delete-restore A
     check(label in fixture, 'real config transition fixture: ' + label)
 check('stale false sends zero claims' in fixture and 'stale false never published' in fixture and 'unrelated instance untouched' in fixture, 'ABA fixtures require no claims/no stale publication and preserve other instances')
 check('production config unchanged projection preserves epoch and observation' in fixture and 'stale preparation cannot register a flight' in fixture, 'unchanged configuration and stale preparation registration covered')
-check('- feature/trae-checkin-20261205' in workflow and '- fix/trae-checkin-ui-20261205' in workflow and '- fix/trae-credit-missing-usage-20261206' in workflow and '- fix/trae-direct-balance-20261206' in workflow and 'python3 scripts/test_trae_checkin.py --require-swift' in workflow, 'TRAE feature/fix pushes are wired for required Swift fixtures (not executed locally)')
+check('- feature/trae-checkin-20261205' in workflow and '- fix/trae-checkin-ui-20261205' in workflow and '- fix/trae-credit-missing-usage-20261206' in workflow and '- fix/trae-direct-balance-20261206' in workflow and '- fix/checkin-three-functions-20261206' in workflow and 'python3 scripts/test_trae_checkin.py --require-swift' in workflow, 'TRAE feature/fix and three-function branch pushes require Swift fixtures (not executed locally)')
 check('github.event_name == \'push\'' in workflow and 'Build Minis for generic iOS device' in workflow and 'Package TrollStore-compatible IPA' in workflow, 'same push workflow retains complete native dependency/app/IPA build')
 check('snapshot.identity == account.identity' in store and 'fresh.identity == account.identity' in store, 'fresh secret fingerprint compared before send and after reply')
 check('self.currentAccount(account.id) == account' in store, 'send child rechecks live instance before transmission')
@@ -91,16 +91,32 @@ for name in source:
     ids = re.findall(r'^\s*([A-F0-9]+) /\* ' + name + r'\.swift(?: in Sources)? \*/ =', project, re.M)
     check(len(ids) == 2 and all(len(x) == 24 for x in ids), 'valid unique PBX IDs: ' + name)
 localized = json.loads((ROOT / 'src/ios/Localizable.xcstrings').read_text())['strings']
-keys = set(re.findall(r'(?:Text|Toggle|creditRow)\("([^"\\]+)"', ui))
+keys = set(re.findall(r'(?:Text|Toggle|Label)\("([^"\\]+)"', ui))
 keys.update(re.findall(r'String\(localized: "([^"\\]+)"', ui))
 for key in sorted(keys):
-    check(key in localized and all(lang in localized[key]['localizations'] for lang in ['en','zh-Hans','zh-Hant']), 'localized EN/zh-Hans/zh-Hant: ' + key)
+    translations = localized.get(key, {}).get('localizations', {})
+    check(all(translations.get(lang, {}).get('stringUnit', {}).get('value', '').strip()
+              for lang in ['en','zh-Hans','zh-Hant']), 'nonempty localized EN/zh-Hans/zh-Hant: ' + key)
 check(fixture.count('await test(') == 67 and 'URLSession(' not in fixture and 'ProviderKeychainHelper' not in fixture, '67 actual production Swift offline fixture groups including auto/config races')
 check('UIApplication.shared.applicationState == .active' in store, 'all account/send gates require current foreground state')
 check('preparations[id] == preparation' in store and 'preparations.removeAll()' in store
       and 'preparations[id] = nil' in store, 'leave-detail/background/replacement revokes async preparation before any send')
-check(all(x in ui for x in ['creditRow("Plan credits", category: .plan, summary: credit?.summary)', 'creditRow("Extra credits", category: .extra, summary: credit?.summary)', 'TraeCreditDisplay.amount($0.remaining)', 'Text("Daily check-in")', 'Toggle("Automatic daily check-in"']), 'same five-row card now binds real entitlement summaries, not fixed placeholders')
-check('Based on the check-in desk reference' not in ui and 'Manual only.' not in ui, 'technical protocol prose removed from main card')
+rows = ui[ui.index('Section {'):ui.index('} header:')]
+check(re.findall(r'(?:Text|Toggle)\("([^"\\]+)"', rows)
+      == ['Remaining credits', 'Daily check-in', 'Automatic daily check-in']
+      and rows.count('Text(') == 4 and rows.count('Toggle(') == 1 and rows.count('Button {') == 1
+      and 'TraeCreditDisplay.amount(credit?.summary?.traeRemainingBalance)' in rows,
+      'exact permanent functional labels in order, one pure-TRAE amount and one confirmed daily status')
+check(not any(term in ui for term in ['creditRow(', 'creditValues(', 'usedTotal(', 'orderedEndpoints',
+                                    'reportedCombinedBalance', 'Plan credits', 'Extra credits', 'General credits',
+                                    'Work credits', 'Total credits (all sources)', 'reward(', 'streak(']),
+      'no hidden plan/extra/endpoint/all-source/reward presentation helpers remain')
+check('Based on the check-in desk reference' not in ui and 'Manual only.' not in ui
+      and 'Queries when this detail page' not in ui and 'Credit details come from' not in ui,
+      'technical protocol, scheduling and healthy-success prose removed from main card')
+check(re.search(r'private func message\(_ record: TraeCheckInEngine\.Record\?\) -> String\?', ui)
+      and re.search(r'if let message = message\(record\)', ui),
+      'TRAE footer is an optional concise status, not a permanent explanation')
 check('let lease = visible[id]' in store and 'visible[id] == lease' in store and 'visible[id] = nil' in store and 'visible.removeAll()' in store, 'detail lease fences preparation, exit and background synchronously')
 check('if visible[id] != nil { visible[id] = UUID() }' in store and 'self.visible[id] == lease' in store and 'self.engine.automatic[id] == true' in store, 'toggle rotates lease and fences queued opt-in tasks before preparation')
 check('flags.merging(engine.automatic) { _, current in current }' in store and 'await self.restoration?.value' in store and 'self.preferenceRevision == revision' in store and 'guard revision > self.revision' in store, 'restoration preserves current edits and other instances; writes fence delayed saves')

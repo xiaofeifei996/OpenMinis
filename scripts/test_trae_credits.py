@@ -37,6 +37,29 @@ def check(condition, label):
     print("PASS static credits:", label, flush=True)
 
 
+def swift_code(source):
+    # Comments are not live labels or reachable presentation code.
+    return re.sub(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*[\s\S]*?\*/',
+                  lambda match: match[0] if match[0].startswith('"') else '', source)
+
+
+def content_entries(source):
+    """Find root SwiftUI expressions without treating modifiers as new rows."""
+    depth = 0
+    entries = []
+    for line in swift_code(source).splitlines():
+        code = re.sub(r'"(?:\\.|[^"\\])*"', '""', line).strip()
+        if depth == 0 and code and not code.startswith(('.', '}')):
+            entries.append(re.match(r'\w+', code)[0])
+        depth += sum(code.count(c) for c in '{([') - sum(code.count(c) for c in '})]')
+        if depth < 0:
+            raise AssertionError('unbalanced SwiftUI content')
+    check(depth == 0, 'three-row content has balanced closures')
+    return entries
+
+
+ui = swift_code(ui)
+
 check("user_current_entitlement_list" in summary and "require_usage" in summary
       and "full_data" in summary, "independent read-only entitlement query, not claim balance")
 check('https://api.trae.cn/trae/api/v2/pay/user_current_entitlement_list' in summary,
@@ -124,25 +147,62 @@ for entry, boundary in [("func clear(_ id:", "/// Called when leaving foreground
     check("creditEngine.reset" in section, "credit observations revoked by " + entry)
 check("Timer" not in store and "BGTask" not in store and "Calendar" not in engine,
       "no new background scheduler or local day cache")
-check("credit?.summary" in ui and "TraeCreditDisplay.usedTotal" in ui
-      and "TraeCreditDisplay.amount($0.remaining)" in ui, "card values bind parsed production summary")
-check("TraeCreditDisplay.amount(credit?.summary?.traeRemainingBalance)" in ui
-      and 'if let total = credit?.summary?.reportedCombinedBalance' in ui
-      and 'Text("Total credits (all sources)")' in ui,
-      "primary Remaining binds pure TRAE balance; independently reported all-source total is conditional")
-check('Text("Work credits")' in ui and 'Text("General credits")' in ui
-      and 'ForEach(summary.orderedEndpoints' in ui
-      and 'summary.orderedEndpoints.count > 1 || summary.orderedEndpoints == [.work]' in ui,
-      "General and Work remain endpoint details, not destinations for all-source total")
-check("statusCredits(" not in ui and 'Text("Check-in status credits")' not in ui,
-      "check-in status credits no longer presented as a balance")
-check('Base + plan bonus' not in ui and 'Purchased + platform rewards' not in ui,
-      "TRAE card keeps the same subtitle-free plan/extra layout as WorkBuddy")
+rows = ui[ui.index('Section {') + len('Section {'):ui.index('} header:')]
+check(content_entries(rows) == ['HStack', 'Button', 'Toggle'],
+      'exactly three unconditional entries: remaining, daily, automatic; no optional fourth row')
+check(re.findall(r'(?:Text|Toggle)\("([^"\\]+)"', rows)
+      == ['Remaining credits', 'Daily check-in', 'Automatic daily check-in']
+      and rows.count('Text(') == 4 and rows.count('Button {') == 1 and rows.count('Toggle(') == 1,
+      'only permanent functional labels, one remaining amount and one check-in state')
+check('TraeCreditDisplay.amount(credit?.summary?.traeRemainingBalance)' in rows,
+      'the single remaining amount binds only pure TRAE balance, never combined all-source total')
+check(not any(term in ui for term in [
+    'creditRow(', 'creditValues(', 'TraeCreditDisplay.usedTotal', 'orderedEndpoints',
+    'reportedCombinedBalance', 'Plan credits', 'Extra credits', 'General credits', 'Work credits',
+    'Total credits (all sources)', 'Base + plan bonus', 'Purchased + platform rewards',
+    'statusCredits', 'Check-in status credits', 'reward(', 'streak(', 'Check-in streak',
+    'Queries when this detail page', 'Plan and extra show used / total.', 'Credit details come from',
+    'hasUnreportedValues', 'Some credit details were not reported']),
+      'no plan/extra, used/total, endpoint/all-source, reward/streak or permanent technical display')
 row_heights = re.findall(r'\.frame\(minHeight:\s*(\d+)\)', ui)
-check(len(row_heights) == 5 and set(row_heights) == {'36'} and '.frame(height:' not in ui,
-      "all TRAE credit/action/toggle rows share 36-point minimum height, not clipped fixed heights")
-check('Text("Plan and extra show used / total. Remaining shows TRAE credits; all-source total may include other sources.")' in ui,
-      "footer distinguishes used/total details, pure TRAE Remaining and all-source total")
+check(len(row_heights) == 3 and set(row_heights) == {'36'}
+      and len(re.findall(r'\.frame\(minHeight:\s*36\)', rows)) == 3
+      and not re.search(r'\.frame\([^)]*\bheight\s*:', rows),
+      'three content entries each retain 36-point minimum height with no fixed-height clipping')
+check(not re.search(r'private func \w+\([^{}]*-> some View', ui),
+      'no unused category or multi-endpoint view helper can reintroduce extra presentation')
+header = ui[ui.index('} header:'):ui.index('} footer:')]
+check('Text("Credits")' in header and 'arrow.clockwise' in header and 'ZStack' in header
+      and 'ProgressView()' in header and '.frame(width: 24, height: 24)' in header
+      and 'intent: .status' in header,
+      'read-only header refresh and busy spinner keep their stable 24-point slot')
+footer = ui[ui.index('} footer:'):ui.index('.task(id: observationKey)')]
+check('if let message = message(record)' in footer
+      and footer.count('Text(') == 1 and 'Text(message)' in footer
+      and 'reservesSpace:' not in footer,
+      'footer renders only an optional concise status, no reserved empty/success lines')
+message = ui[ui.index('private func message('):]
+check(re.search(r'private func message\(_ record: TraeCheckInEngine\.Record\?\) -> String\?', message)
+      and re.search(r'return nil\s*\}\s*\}\s*$', message)
+      and not re.search(r'return\s+"\s*"', message),
+      'healthy TRAE footer ends with nil, never a placeholder or entitlement explanation')
+check(not re.search(r'\b(?:URLSession|URLRequest|ProviderKeychainHelper|Keychain|Timer|BGTaskScheduler)\b', ui)
+      and 'engine.run(' not in ui
+      and ui.count('store.run(instance.id, intent: .manual)') == 1
+      and ui.count('store.run(instance.id, intent: .status)') == 1,
+      'UI only uses existing Store actions; no new network, Keychain or scheduler entry')
+check('Text(status(record))' in rows
+      and 'record?.checkedIn' in ui[ui.index('private func status('):ui.index('private func message(')]
+      and 'Calendar' not in ui and 'Date()' not in ui,
+      'daily status remains server-confirmed, not a fabricated local-day state')
+check(len(re.findall(r'\.disabled\(international\s*\|\|', rows)) == 2
+      and 'instance.providerType == .traeInternational' in ui
+      and re.search(r'get:\s*\{\s*!international\s*&&', rows)
+      and re.search(r'set:\s*\{\s*guard !international else \{ return \}', rows)
+      and rows.index('guard !international else { return }') < rows.index('intent: .manual')
+      and 'configuration.eligible' in (TRAE / 'TraeCheckInConfigurationGate.swift').read_text()
+      and 'credential.eligible && !hasManualOverride' in store,
+      'international daily/auto are disabled even with stale opt-in; binding, action and real-request gates remain')
 check('return "—"' in engine and 'return "∞"' in engine
       and "maximumFractionDigits = 2" in engine, "unknown/unlimited and localized numeric presentation")
 check("localizedDescription" not in store + engine + ui + summary,
@@ -154,8 +214,9 @@ for name in ["TraeCreditSummary", "TraeCreditRefreshEngine"]:
     ids = re.findall(r"^\s*([A-F0-9]+) /\* " + name + r"\.swift(?: in Sources)? \*/ =", project, re.M)
     check(len(ids) == len(set(ids)) == 2 and all(len(value) == 24 for value in ids),
           "valid unique PBX IDs: " + name)
-check("python3 scripts/test_trae_credits.py --require-swift" in workflow,
-      "existing workflow credit test reference now resolves to this script; CI not run")
+check("python3 scripts/test_trae_credits.py --require-swift" in workflow
+      and "- fix/checkin-three-functions-20261206" in workflow,
+      "three-function branch is wired to required credit fixtures; CI not run")
 for path in re.findall(r"python3 (scripts/test_trae[^\s]+\.py)", workflow):
     check((ROOT / path).is_file(), "workflow TRAE test entry exists: " + path)
 for name in ["TraeCreditSummary.swift", "TraeCreditRefreshEngine.swift"]:
@@ -206,14 +267,17 @@ check(fixture_json["code"] == 0 and len(packs) == 4
       and all(p["source_id"].startswith("synthetic-") for p in packs),
       "synthetic fixture shape has plan/extra and General/Work, not real account data")
 localized = json.loads((ROOT / "src/ios/Localizable.xcstrings").read_text())["strings"]
-for key in ["General credits", "Work credits", "Refresh TRAE credits and check-in status",
-            "Total credits (all sources)",
-            "Plan and extra show used / total. Remaining shows TRAE credits; all-source total may include other sources.",
-            "Unable to read TRAE credit details. Please refresh.",
-            "Some credit details were not reported by TRAE. Unknown values remain —.",
-            "Credit details come from TRAE current entitlements."]:
-    check(key in localized and all(lang in localized[key]["localizations"]
-          for lang in ["en", "zh-Hans", "zh-Hant"]), "localized EN/zh-Hans/zh-Hant: " + key)
+# Derive every live Text/Toggle/status/error key; do not keep deleted display
+# features alive by asserting a hardcoded list of their localization keys.
+keys = set(re.findall(r'(?:Text|Toggle|Label)\("([^"\\]+)"', ui))
+keys.update(re.findall(r'String\(localized: "([^"\\]+)"', ui))
+check({'Remaining credits', 'Daily check-in', 'Automatic daily check-in'} <= keys,
+      'required functional labels are live UI literals')
+for key in sorted(keys):
+    translations = localized.get(key, {}).get('localizations', {})
+    check(all(translations.get(lang, {}).get('stringUnit', {}).get('value', '').strip()
+              for lang in ['en', 'zh-Hans', 'zh-Hant']),
+          'nonempty localized EN/zh-Hans/zh-Hant live label/status: ' + key)
 print(f"PASS {checks} static credit contracts (not Swift runtime execution)", flush=True)
 compiler = shutil.which("swiftc")
 if not compiler:

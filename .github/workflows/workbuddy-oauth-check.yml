@@ -14,6 +14,7 @@ on:
       - fix/trae-credit-missing-usage-20261206
       - fix/trae-direct-balance-20261206
       - fix/checkin-card-spacing-20261206
+      - fix/checkin-three-functions-20261206
   pull_request:
     branches:
       - main

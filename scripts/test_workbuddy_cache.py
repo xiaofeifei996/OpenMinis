@@ -25,6 +25,28 @@ def check(condition, message):
 def between(source, start, end):
     return source[source.index(start):source.index(end, source.index(start))]
 
+def swift_code(source):
+    # Keep strings intact but ignore comments, so commented-out legacy code
+    # neither satisfies live UI assertions nor causes false regressions.
+    return re.sub(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*[\s\S]*?\*/',
+                  lambda match: match[0] if match[0].startswith('"') else '', source)
+
+def content_entries(source):
+    """Find root SwiftUI expressions; modifiers/closures stay on their row."""
+    depth = 0
+    entries = []
+    for line in swift_code(source).splitlines():
+        code = re.sub(r'"(?:\\.|[^"\\])*"', '""', line).strip()
+        if depth == 0 and code and not code.startswith(('.', '}')):
+            entries.append(re.match(r'\w+', code)[0])
+        depth += sum(code.count(c) for c in '{([') - sum(code.count(c) for c in '})]')
+        if depth < 0:
+            raise AssertionError('unbalanced SwiftUI content')
+    check(depth == 0, 'three-row content has balanced closures')
+    return entries
+
+ui = swift_code(ui)
+
 snapshot = between(cache, 'func account(', 'func discard(')
 check('load(' not in snapshot and 'Task {' not in snapshot and 'Keychain' not in snapshot,
       'cache sync snapshot never loads credentials or schedules work')
@@ -84,30 +106,57 @@ check('actor WorkBuddyCheckInPersistence' in cache and 'guard revision > self.re
 check('engine.records != persisted' in store and 'JSONEncoder' not in store and 'UserDefaults' not in store,
       'busy notifications do not encode or rewrite unchanged records on UI actor')
 rows = between(ui, 'Section {', '} header:')
-check(rows.index('creditRow("Plan credits"') < rows.index('creditRow("Extra credits"') < rows.index('Text("Remaining credits")') < rows.index('Button {') < rows.index('Toggle('),
-      'credits card keeps plan/extra/remaining/action/automatic order')
-check('if let' not in rows and 'if checkedToday &&' not in rows and 'if engine.busy' not in rows,
-      'loading/results do not insert or remove credit/action rows')
-check('Base + plan bonus' not in ui and 'Purchased + platform rewards' not in ui
-      and 'Text(detail)' not in ui and 'detail: LocalizedStringKey' not in ui,
-      'plan/extra rows have no category-explanation subtitles')
+check(content_entries(rows.removeprefix('Section {')) == ['HStack', 'Button', 'Toggle'],
+      'exactly three unconditional content entries: remaining, daily, automatic')
+check(re.findall(r'(?:Text|Toggle)\("([^"\\]+)"', rows)
+      == ['Remaining credits', 'Daily check-in', 'Automatic daily check-in']
+      and rows.count('Text(') == 4 and rows.count('Button {') == 1 and rows.count('Toggle(') == 1,
+      'three permanent labels in order; only one amount and one daily-status value')
+check('Self.amount(record?.balance)' in rows
+      and 'Self.checkInStatus(record, checkedToday: checkedToday, international: international)' in rows,
+      'single remaining value and separate server-confirmed regional daily status')
+check(not any(term in ui for term in [
+    'creditRow(', 'creditValues(', 'Plan credits', 'Extra credits', 'General credits', 'Work credits',
+    'Total credits (all sources)', 'Used %@ / %@', 'Base + plan bonus', 'Purchased + platform rewards',
+    'record?.credits', 'record?.credit', 'record?.streak', 'trialClaimed', 'one-time trial',
+    'reward(', 'streak(', "Today's reward", 'Check-in streak', 'Reward not reported',
+    'Runs on foreground entry', 'Resets at China time midnight']),
+      'no category, used/total, reward/streak, trial or permanent technical prose anywhere in WB UI')
 row_heights = re.findall(r'\.frame\(minHeight:\s*(\d+)\)', ui)
-check(len(row_heights) == 4 and set(row_heights) == {'36'},
-      'plan/extra/remaining/check-in/automatic share the 36-point minimum content height')
-credit_row = between(ui, 'private func creditRow(', 'private static func amount(')
-check('VStack' not in credit_row and 'Text(title).lineLimit(1)' in credit_row
-      and '.frame(height:' not in ui,
-      'single-line credit titles align with balance; larger text can grow without a fixed height')
+check(len(row_heights) == 3 and set(row_heights) == {'36'}
+      and len(re.findall(r'\.frame\(minHeight:\s*36\)', rows)) == 3,
+      'each of exactly three live content rows has 36-point minimum height')
+check(not re.search(r'\.frame\([^)]*\bheight\s*:', rows)
+      and not re.search(r'private func \w+\([^{}]*-> some View', ui),
+      'no fixed content-height clipping or hidden category-row view helper')
 header = between(ui, '} header:', '} footer:')
-check('Text("Credits")' in header and 'arrow.clockwise' in header and 'ZStack' in header and '.frame(width: 24, height: 24)' in header,
-      'title-right refresh/spinner occupy one constant slot')
-check('lineLimit(2, reservesSpace: true)' in ui and 'lineLimit(1, reservesSpace: true)' in ui,
-      'footer reserves reward/streak/status lines during loading and errors')
+check('Text("Credits")' in header and 'arrow.clockwise' in header and 'ZStack' in header
+      and 'ProgressView()' in header and '.frame(width: 24, height: 24)' in header
+      and 'intent: .status' in header,
+      'header refresh/spinner retain one constant slot and read-only refresh')
+footer = between(ui, '} footer:', '.task(id: record?.confirmedUntil)')
+check(re.search(r'if let message = Self\.status\(', footer) is not None
+      and footer.count('Text(') == 1 and 'Text(message)' in footer
+      and 'reservesSpace:' not in footer,
+      'footer exists only for an optional concise status; no persistent blank or technical lines')
+status = between(ui, 'private static func status(', 'private static func message(')
+check(re.search(r'\)\s*->\s*String\?', status) is not None
+      and re.search(r'return nil\s*\}\s*$', status)
+      and not re.search(r'return\s+"\s*"', status),
+      'healthy WB status ends with nil, not a space or success explanation')
+check(not re.search(r'\b(?:URLSession|URLRequest|ProviderKeychainHelper|Keychain|Timer|BGTaskScheduler)\b', ui)
+      and ui.count('store.run(instance.id, intent: .manual)') == 1
+      and ui.count('store.run(instance.id, intent: .status)') == 2,
+      'UI has only existing manual/header/initial Store actions, no new network, credential or scheduling entry')
 check('guard let value, value.isFinite, value >= 0 else { return "—" }' in ui,
       'UI formats unknown/nonfinite/negative as dash, never fake zero')
-check('if !international' in rows and 'one-time trial, not daily check-in' in ui
-      and 'intent == .manual && records[id]?.trialClaimed != true' in engine,
-      'international one-time manual trial remains distinct from China daily automation')
+check('guard !international else { return }' in rows
+      and re.search(r'get:\s*\{\s*!international\s*&&', rows)
+      and re.search(r'set:\s*\{\s*guard !international else \{ return \}', rows)
+      and len(re.findall(r'\.disabled\([^)]*\binternational\b', rows)) == 2,
+      'international daily and auto stay visible but disabled; false binding and manual/setter guards')
+check('intent == .manual && records[id]?.trialClaimed != true' in engine,
+      'existing isolated trial engine behavior unchanged; UI does not relabel it as daily')
 check(re.search(r'if WorkBuddyCheckInStore.supports\(instance\)\s*\{\s*WorkBuddyCheckInSection\(instance: instance\)\s*\}\s*(?:else if TraeCheckInStore.supports\(instance\)\s*\{\s*TraeCheckInSection\(instance: instance\)\s*\}\s*)?else\s*\{\s*ProviderQuotaSection', detail) is not None,
       'dedicated credits replaces generic quota rather than duplicating it (optional adjacent TRAE card)')
 for field in ['CreditGroups', 'Kind', 'TotalCredits', 'CycleTotalCapacity', 'CycleUsedCapacity', 'CycleRemainCapacity']:
@@ -127,10 +176,15 @@ for name in ['WorkBuddyCheckInAccountCache.swift','WorkBuddyCreditSummary.swift'
     check(project.count('/* ' + name + ' in Sources */') == 2 and project.count('path = ' + name + ';') == 1,
           'Xcode app target registered once: ' + name)
 localized = json.loads((ROOT / 'src/ios/Localizable.xcstrings').read_text())['strings']
-keys = set(re.findall(r'String\(localized: "([^"\\]+)"', ui))
-keys.update(['Credits','Plan credits','Extra credits','Remaining credits','Base + plan bonus','Purchased + platform rewards'])
-check(all(k in localized and all(lang in localized[k]['localizations'] for lang in ['en','zh-Hans','zh-Hant']) for k in keys),
-      'all new card labels/footer/errors localized EN/CN/TW')
+keys = set(re.findall(r'(?:Text|Toggle|Label)\("([^"\\]+)"', ui))
+keys.update(re.findall(r'String\(localized: "([^"\\]+)"', ui))
+check({'Remaining credits', 'Daily check-in', 'Automatic daily check-in'} <= keys,
+      'all required labels come from actual UI literals, not retired localization keys')
+for key in sorted(keys):
+    translations = localized.get(key, {}).get('localizations', {})
+    check(all(translations.get(lang, {}).get('stringUnit', {}).get('value', '').strip()
+              for lang in ['en','zh-Hans','zh-Hant']),
+          'nonempty localized EN/CN/TW live label/status: ' + key)
 check(fixture.count('try await test(') >= 20 and 'URLSession' not in fixture and 'ProviderKeychainHelper' not in fixture,
       '20+ real-production cache/credits fixtures need no credentials or sockets')
 print(f'PASS {checks} cache/UI static contracts')

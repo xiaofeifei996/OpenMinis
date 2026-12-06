@@ -20,6 +20,7 @@ on:
       - feature/contextual-prompt-rewrite-20261206
       - fix/composer-balance-state-20261206
       - feature/native-composer-credits-20261206
+      - feature/auto-compact-100-turns-20261206
   pull_request:
     branches:
       - main
@@ -50,6 +51,38 @@ jobs:
         run: |
           xcodebuild -version
           swift --version
+
+      - name: Test automatic model-turn compaction with actual Swift
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/auto-compact-turns
+          python3 scripts/test_auto_compact_turns.py --require-swift --output-dir build/auto-compact-turns 2>&1 | tee build/auto-compact-turns/tests.log
+          for file in \
+            src/ios/Agent/Chat/ContextPolicy.swift \
+            src/ios/Agent/Chat/AIChatViewModel.swift \
+            src/ios/Agent/Chat/AIChatViewModel+AgentLoop.swift \
+            src/ios/Agent/Chat/AIChatViewModel+Compaction.swift \
+            src/ios/Agent/Chat/AIChatViewModel+Fallback.swift \
+            src/ios/Providers/AgentProvider.swift \
+            src/ios/Providers/OpenAI/OpenAIAgentProvider.swift \
+            src/ios/Providers/LLMError.swift \
+            src/ios/Views/Chat/AIChatView/AIChatView.swift \
+            src/ios/Views/Chat/AIChatView/AIChatView+NavigationTitle.swift \
+            src/ios/Views/Chat/AIChatView/AIChatView+TrailingMenu.swift \
+            src/ios/Views/Chat/AIChatView/Toolbar/ChatToolbarHost.swift
+          do
+            swiftc -frontend -parse "$file"
+          done
+
+      - name: Upload model-turn compaction regression evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: auto-compact-turns-${{ github.sha }}
+          path: build/auto-compact-turns/
+          if-no-files-found: error
 
       - name: Test native TRAE check-in and config revocation with actual Swift
         timeout-minutes: 5

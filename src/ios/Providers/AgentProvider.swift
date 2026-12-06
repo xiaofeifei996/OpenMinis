@@ -384,6 +384,9 @@ protocol AgentProvider {
     /// context meter counts that text only when it is really sent, so each
     /// provider answers with the same gate its request builder uses.
     func echoesReasoningContent(thinkingLevel: ThinkingLevel) -> Bool
+
+    /// Number of model entries in this provider's actual request encoding.
+    func modelTurnCount(messages: [AgentMessage]) -> Int
 }
 
 // BEGIN ResponseIdleTimeoutSetting
@@ -436,6 +439,11 @@ enum ResponseIdleTimeoutSetting {
 // END ResponseIdleTimeoutSetting
 
 extension AgentProvider {
+    /// Conservative fallback for providers without a flattened Responses input.
+    func modelTurnCount(messages: [AgentMessage]) -> Int {
+        messages.filter { $0.role == .assistant }.count
+    }
+
     var responseIdleTimeout: TimeInterval { TimeInterval(ResponseIdleTimeoutSetting.defaultSeconds) }
 
     /// Gemini, Antigravity and the Responses API replay reasoning in their own

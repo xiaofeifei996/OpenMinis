@@ -128,6 +128,7 @@ struct ChatToolbarKey: Equatable {
     let isForcePulling: Bool
     let iCloudSyncEnabled: Bool
     let memoryEnabled: Bool
+    let autoCompactBefore100TurnsEnabled: Bool
     let speakEnabled: Bool
     let showEnhancedCacheToggle: Bool
     let enhancedCacheEnabled: Bool
@@ -192,6 +193,7 @@ struct ChatToolbarHost<Title: View, Trailing: View>: View, Equatable {
             if lhs.key.isForcePulling != rhs.key.isForcePulling { diffs.append("isForcePulling") }
             if lhs.key.iCloudSyncEnabled != rhs.key.iCloudSyncEnabled { diffs.append("iCloudSyncEnabled") }
             if lhs.key.memoryEnabled != rhs.key.memoryEnabled { diffs.append("memoryEnabled") }
+            if lhs.key.autoCompactBefore100TurnsEnabled != rhs.key.autoCompactBefore100TurnsEnabled { diffs.append("autoCompactBefore100TurnsEnabled") }
             if lhs.key.speakEnabled != rhs.key.speakEnabled { diffs.append("speakEnabled") }
             if lhs.key.showEnhancedCacheToggle != rhs.key.showEnhancedCacheToggle { diffs.append("showEnhancedCacheToggle") }
             if lhs.key.enhancedCacheEnabled != rhs.key.enhancedCacheEnabled { diffs.append("enhancedCacheEnabled") }
@@ -257,6 +259,7 @@ private struct ChatTrailingMenu: View, Equatable {
     let isForcePulling: Bool
     let iCloudSyncEnabled: Bool
     let memoryEnabled: Bool
+    let autoCompactBefore100TurnsEnabled: Bool
     let speakEnabled: Bool
     let showEnhancedCacheToggle: Bool
     let enhancedCacheEnabled: Bool
@@ -274,6 +277,7 @@ private struct ChatTrailingMenu: View, Equatable {
 
     let onNewChat: () -> Void
     let onCompact: () -> Void
+    let onToggleAutoCompactBefore100Turns: () -> Void
     let onClearChat: () -> Void
     let onForceSync: () -> Void
     let onForcePull: () -> Void
@@ -298,6 +302,7 @@ private struct ChatTrailingMenu: View, Equatable {
             && lhs.isForcePulling == rhs.isForcePulling
             && lhs.iCloudSyncEnabled == rhs.iCloudSyncEnabled
             && lhs.memoryEnabled == rhs.memoryEnabled
+            && lhs.autoCompactBefore100TurnsEnabled == rhs.autoCompactBefore100TurnsEnabled
             && lhs.speakEnabled == rhs.speakEnabled
             && lhs.showEnhancedCacheToggle == rhs.showEnhancedCacheToggle
             && lhs.enhancedCacheEnabled == rhs.enhancedCacheEnabled
@@ -327,6 +332,15 @@ private struct ChatTrailingMenu: View, Equatable {
                 Label(AppLocalized("Compact Messages"), systemImage: "arrow.down.right.and.arrow.up.left")
             }
             .disabled(messagesEmpty)
+
+            // Available even in an empty chat. This changes only the global
+            // round-limit preference, not the current history or running task.
+            Toggle(isOn: Binding(
+                get: { autoCompactBefore100TurnsEnabled },
+                set: { _ in onToggleAutoCompactBefore100Turns() }
+            )) {
+                Label(AppLocalized("Auto-Compact Before 100 Turns"), systemImage: "arrow.triangle.2.circlepath")
+            }
 
             Button(role: .destructive) { onClearChat() } label: {
                 Label(AppLocalized("Clear Chat"), systemImage: "trash")
@@ -500,6 +514,7 @@ struct ChatTrailingMenuButton: UIViewRepresentable {
     let isForcePulling: Bool
     let iCloudSyncEnabled: Bool
     let memoryEnabled: Bool
+    let autoCompactBefore100TurnsEnabled: Bool
     let speakEnabled: Bool
     let showEnhancedCacheToggle: Bool
     let enhancedCacheEnabled: Bool
@@ -518,6 +533,7 @@ struct ChatTrailingMenuButton: UIViewRepresentable {
 
     let onNewChat: () -> Void
     let onCompact: () -> Void
+    let onToggleAutoCompactBefore100Turns: () -> Void
     let onClearChat: () -> Void
     let onForceSync: () -> Void
     let onForcePull: () -> Void
@@ -548,6 +564,7 @@ struct ChatTrailingMenuButton: UIViewRepresentable {
         let isForcePulling: Bool
         let iCloudSyncEnabled: Bool
         let memoryEnabled: Bool
+        let autoCompactBefore100TurnsEnabled: Bool
         let speakEnabled: Bool
         let showEnhancedCacheToggle: Bool
         let enhancedCacheEnabled: Bool
@@ -561,7 +578,8 @@ struct ChatTrailingMenuButton: UIViewRepresentable {
     fileprivate var key: Key {
         Key(messagesEmpty: messagesEmpty, hasSession: hasSession,
             isForcePulling: isForcePulling, iCloudSyncEnabled: iCloudSyncEnabled,
-            memoryEnabled: memoryEnabled, speakEnabled: speakEnabled,
+            memoryEnabled: memoryEnabled, autoCompactBefore100TurnsEnabled: autoCompactBefore100TurnsEnabled,
+            speakEnabled: speakEnabled,
             showEnhancedCacheToggle: showEnhancedCacheToggle,
             enhancedCacheEnabled: enhancedCacheEnabled,
             showFastModeToggle: showFastModeToggle,
@@ -660,6 +678,15 @@ struct ChatTrailingMenuButton: UIViewRepresentable {
             UIAction(title: AppLocalized("Compact Messages"),
                      image: UIImage(systemName: "arrow.down.right.and.arrow.up.left"),
                      attributes: key.messagesEmpty ? [.disabled] : []) { _ in coordinator.parent.onCompact() },
+            // Not gated by messagesEmpty/isProcessing: only changes the
+            // global round-limit protection for future request boundaries.
+            UIAction(title: AppLocalized("Auto-Compact Before 100 Turns"),
+                     image: UIImage(systemName: "arrow.triangle.2.circlepath"),
+                     state: key.autoCompactBefore100TurnsEnabled ? .on : .off) { _ in
+                // Use the current callback, not the displayed key captured
+                // when this UIMenu was built (another chat may have toggled it).
+                coordinator.parent.onToggleAutoCompactBefore100Turns()
+            },
             UIAction(title: AppLocalized("Clear Chat"),
                      image: UIImage(systemName: "trash"),
                      attributes: key.messagesEmpty ? [.destructive, .disabled] : [.destructive]) { _ in coordinator.parent.onClearChat() },

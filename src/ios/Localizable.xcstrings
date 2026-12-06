@@ -1,6 +1,29 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Auto-Compact Before 100 Turns": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Auto-Compact Before 100 Turns" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "百轮前自动压缩" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "百輪前自動壓縮" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Vor 100 Runden automatisch komprimieren" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Compactar automáticamente antes de 100 turnos" } },
+        "fil": { "stringUnit": { "state": "translated", "value": "Awtomatikong paikliin bago ang 100 turno" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Compacter automatiquement avant 100 tours" } },
+        "hr": { "stringUnit": { "state": "translated", "value": "Automatski sažmi prije 100 poteza" } },
+        "id": { "stringUnit": { "state": "translated", "value": "Ringkas otomatis sebelum 100 giliran" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "100ターンに達する前に自動圧縮" } },
+        "ko": { "stringUnit": { "state": "translated", "value": "100턴 전에 자동 압축" } },
+        "ms": { "stringUnit": { "state": "translated", "value": "Ringkaskan secara automatik sebelum 100 giliran" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Automatycznie kompaktuj przed 100 turami" } },
+        "pt-BR": { "stringUnit": { "state": "translated", "value": "Compactar automaticamente antes de 100 turnos" } },
+        "ro": { "stringUnit": { "state": "translated", "value": "Compactare automată înainte de 100 de ture" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Автоматически сжимать до 100 ходов" } },
+        "th": { "stringUnit": { "state": "translated", "value": "ย่อบริบทอัตโนมัติก่อนครบ 100 รอบ" } },
+        "tr": { "stringUnit": { "state": "translated", "value": "100 turdan önce otomatik sıkıştır" } }
+      }
+    },
       "General credits": {
         "extractionState": "manual",
         "localizations": {

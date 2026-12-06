@@ -100,7 +100,11 @@ private final class StreamOpenGate<Value: Sendable>: @unchecked Sendable {
 private func checkStreamCancellation(_ error: Error) throws {
     try Task.checkCancellation()
     if error is CancellationError { throw CancellationError() }
+    // This runs before BOTH typed fallback and the catch-all `always` path.
+    // Fail closed even for an error thrown while consuming an SSE stream.
+    if error is ModelTurnPreflightError { throw error }
     if let llmError = error as? LLMError {
+        if llmError.isModelTurnLimit { throw error }
         switch llmError {
         case .cancelled: throw CancellationError()
         case .networkError(let underlying), .decodingError(let underlying):
@@ -132,6 +136,15 @@ extension AIChatViewModel {
         chatMessage: ChatMessage?
     ) async throws -> AsyncThrowingStream<AgentStreamEvent, Error> {
         try Task.checkCancellation()
+        // Last boundary for primary, reminder, retry AND a changed fallback
+        // provider. A newly selected Responses encoder may expand history much
+        // more than the previous provider: never send it over the threshold.
+        let modelTurns = provider.modelTurnCount(messages: messages)
+        if AutoCompactTurnPolicy.shouldCompact(assistantTurns: modelTurns,
+                                               enabled: autoCompactBefore100TurnsEnabled) {
+            canResume = true
+            throw ModelTurnPreflightError(count: modelTurns)
+        }
         chatMessage?.modelWaitStartedAt = Date()
         chatMessage?.modelWaitPhase = "正在连接模型"
         let timeout = provider.responseIdleTimeout

@@ -453,6 +453,8 @@ extension AIChatViewModel {
         // that keeps hitting the threshold can't compact forever; when the cap
         // is reached and we're still near capacity, the loop stops as exhausted.
         var compactionsThisLoop = 0
+        // Final request preflight can route back here without replaying tools.
+        var pendingTurnCompaction = false
         // [T-ctx-measure-outbound] Set when an in-loop compaction left the
         // outbound request no smaller; cleared when a response arrives (new
         // content may make the next compaction worthwhile again).
@@ -705,8 +707,16 @@ extension AIChatViewModel {
             // Collapsing whole iterations waits until a model summary had its
             // chance, unless none is available here. Only when the trimmed
             // request is still over the line does the switch below compact.
-            let inLoopCompactAvailable = contextPolicyAllowsAutoCompact()
-                && compactionsThisLoop < Self.maxInLoopCompactions && !lastInLoopCompactionMadeNoProgress
+            // Tools from the previous iteration have finished and their
+            // results are committed. Count the provider's real serialized
+            // model entries, independently of tokens and the task turn cap.
+            let wireTurnsBefore = provider.modelTurnCount(messages: applyRequestImageBudget(compactedAgentHistory()))
+            let requiresTurnCompaction = pendingTurnCompaction
+                || AutoCompactTurnPolicy.shouldCompact(assistantTurns: wireTurnsBefore,
+                                                       enabled: autoCompactBefore100TurnsEnabled)
+            let inLoopCompactAvailable = (requiresTurnCompaction || contextPolicyAllowsAutoCompact())
+                && compactionsThisLoop < Self.maxInLoopCompactions
+                && (requiresTurnCompaction || !lastInLoopCompactionMadeNoProgress)
             replanTrim(site: "in-loop", allowCollapse: !inLoopCompactAvailable)
             var inLoopVerdict = checkContextBeforeSend(site: "in-loop")
             // [T-ctx-trim-escalate] The ladder without collapse has little left
@@ -723,6 +733,10 @@ extension AIChatViewModel {
                 logger.warning("[ctx-trim] trimmed request still over the hard watermark - stopping (context full)")
                 inLoopVerdict = .exhausted
             }
+            if requiresTurnCompaction {
+                // Token collapse must not stand in for a summary on this path.
+                inLoopVerdict = .needsCompact
+            }
             switch inLoopVerdict {
             case .ok:
                 break
@@ -735,13 +749,13 @@ extension AIChatViewModel {
                 // whole budget re-compacting when the SIZE it judged by was the
                 // thing that was wrong. Only real progress earns another pass.
                 if compactionsThisLoop < Self.maxInLoopCompactions,
-                   !lastInLoopCompactionMadeNoProgress,
+                   requiresTurnCompaction || !lastInLoopCompactionMadeNoProgress,
                    let anchorId = compactAnchorId {
                     // [T-ctx-trim-collapse-first] Collapse first when a summary
                     // could not pay for its model call (one long user turn is
                     // itself the slice a compaction keeps); compact only if
                     // that is not enough.
-                    if summaryWouldFreeLittle(measured: measureOutboundContextTokens()) {
+                    if !requiresTurnCompaction && summaryWouldFreeLittle(measured: measureOutboundContextTokens()) {
                         trimReplanPending = true
                         replanTrim(site: "collapse-first", allowCollapse: true)
                         if checkContextBeforeSend(site: "collapse-first") == .ok {
@@ -754,6 +768,26 @@ extension AIChatViewModel {
                     logger.info("[Context] In-loop near capacity — auto-compacting (\(compactionsThisLoop)/\(Self.maxInLoopCompactions)) turnCount=\(turnCount) measured=\(sizeBefore)")
                     let markerBefore = cachedLatestMarker?.id
                     await compactBefore(anchorId, allowDuringProcessing: true)
+                    try Task.checkCancellation()
+                    if requiresTurnCompaction {
+                        // Inspect the summary slice BEFORE token collapse can
+                        // hide unchanged model history. Warm-up can itself hold
+                        // 95+ flattened Responses items; that is NOT success.
+                        let wireTurnsAfter = provider.modelTurnCount(messages: applyRequestImageBudget(compactedAgentHistory()))
+                        guard AutoCompactTurnPolicy.madeProgress(
+                            before: wireTurnsBefore, after: wireTurnsAfter,
+                            markerBefore: markerBefore, markerAfter: cachedLatestMarker?.id
+                        ) else {
+                            let notice = "Automatic compaction could not reduce model history below 95 entries. Compact the conversation further or start a new session before resuming."
+                            appendSystemInfo(notice, icon: "exclamationmark.triangle")
+                            if let reply = currentTurnAssistantMessage() { reply.error = notice }
+                            await persistErrorInfo(notice)
+                            canResume = true
+                            hitTurnLimit = false
+                            break loopLabel
+                        }
+                        pendingTurnCompaction = false
+                    }
                     // [T-ctx-trim-ladder] Bring what the summary kept down to
                     // the target; with no summary (the compaction failed)
                     // collapse is the only thing left, so it is allowed too.
@@ -814,6 +848,15 @@ extension AIChatViewModel {
 
                     turnCount -= 1   // cancel this iteration's defer increment
                     continue
+                }
+                if requiresTurnCompaction {
+                    let notice = "Automatic model-turn compaction is unavailable or its budget is exhausted. Compact the conversation before resuming. No over-limit request was sent."
+                    appendSystemInfo(notice, icon: "exclamationmark.triangle")
+                    if let reply = currentTurnAssistantMessage() { reply.error = notice }
+                    await persistErrorInfo(notice)
+                    canResume = true
+                    hitTurnLimit = false
+                    break loopLabel
                 }
                 // [T-ctx-measure-outbound] Compaction has done all it can. Being
                 // above the compact THRESHOLD is not a reason to abandon the
@@ -990,6 +1033,13 @@ extension AIChatViewModel {
             let dispatchInputTokens = recordContextDispatch(history: contextHistory, model: activeModel)
             logger.info("[CtxMeter] dispatch model=\(activeModel.id) estimate=\(self.lastDispatchEstimate) ratio=\(String(format: "%.3f", self.lastDispatchRatio)) predicted=\(dispatchInputTokens) maxTokens=\(self.dynamicMaxTokens(provider: provider, model: activeModel, lastContextTokens: dispatchInputTokens))")
             contextHistory = applyRequestImageBudget(contextHistory)
+            let finalModelTurns = provider.modelTurnCount(messages: contextHistory)
+            if AutoCompactTurnPolicy.shouldCompact(assistantTurns: finalModelTurns,
+                                                   enabled: autoCompactBefore100TurnsEnabled) {
+                pendingTurnCompaction = true
+                turnCount -= 1 // no model request or tool execution took place
+                continue loopLabel
+            }
             // [T-msgidx-oob] Re-resync before subscripting. The loop-top resync
             // (~line 4698) is not sufficient for this site: the in-loop
             // compaction guard above runs `await compactBefore(...)` in between,

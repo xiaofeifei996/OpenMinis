@@ -367,6 +367,10 @@ struct AIChatView: View {
     /// reflects enabled/muted in lockstep with the global voice-output capsule.
     @ObservedObject var voiceOutput = VoiceOutputState.shared
     @AppStorage("cloudSync.v2.enabled") var iCloudSyncEnabled: Bool = false
+    /// [T-chat-auto-compact-100] Independent round-limit protection, enabled
+    /// by default. Observe the shared setting so cached chats and both menu
+    /// hosts reflect changes without changing the existing token opt-in.
+    @AppStorage(AutoCompactTurnPolicy.settingsKey, store: .standard) var autoCompactBefore100TurnsEnabled: Bool = true
     /// [T-codex-fast-mode] Codex Fast Mode toggle ("..." menu, OpenAI OAuth
     /// only). Same key OpenAIProvider reads at request-build time; @AppStorage
     /// so the toolbar (menu checkmark + nav bolt badge) re-renders on flip.

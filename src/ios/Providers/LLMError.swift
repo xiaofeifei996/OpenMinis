@@ -1,5 +1,13 @@
 import Foundation
 
+/// Local final-dispatch guard. Not a provider rejection and never retried.
+struct ModelTurnPreflightError: LocalizedError {
+    let count: Int
+    var errorDescription: String? {
+        "The request contains \(count) model history entries (automatic compaction threshold: 95). Compact the conversation before resuming. No request was sent."
+    }
+}
+
 enum LLMError: LocalizedError {
     case invalidAPIKey(detail: String = "")
     case networkError(underlying: Error)
@@ -65,6 +73,45 @@ enum LLMError: LocalizedError {
         }
     }
 
+    /// Kept here so standalone LLMError extraction remains Foundation-only.
+    /// HTTP requires 400 + a known 100-turn diagnostic. Responses SSE errors
+    /// may instead carry the exact structured code without an HTTP prefix.
+    static func isModelTurnLimitMessage(_ message: String) -> Bool {
+        let text = message.lowercased()
+        func matches(_ pattern: String) -> Bool {
+            text.range(of: pattern, options: .regularExpression) != nil
+        }
+        guard !matches(#"(?:\[(?:401|403|429)\]|\b(?:http|error|code|status|statuscode|status_code)[\s\"':=()_-]*(?:401|403|429)\b)"#) else { return false }
+        let hasHundred = matches(#"(?<![0-9])100(?![0-9])"#)
+        let exactCode = text.contains("[session_turn_limit_exceeded]")
+            || matches(#"\"code\"\s*:\s*\"session_turn_limit_exceeded\""#)
+        if exactCode {
+            // The structured code is authoritative even when the wrapper also
+            // prefixes an HTTP status such as [400]. Reject only a diagnostic
+            // that explicitly names a different model-turn count (for example
+            // 1000), not unrelated numeric metadata.
+            let conflictingTurnCount = matches(#"(?:this conversation has reached|maximum\s+model\s+turns\s+exceeded)\s*\(?\s*(?!100(?![0-9]))[0-9]+"#)
+                || matches(#"模型(?:已回复|回复次数超过限制)[（(\s]*(?!100(?![0-9]))[0-9]+\s*轮"#)
+            return !conflictingTurnCount
+        }
+        guard matches(#"(?:\[400\]|\b(?:http|error|code|status|statuscode|status_code)[\s\"':=()_-]*400\b)"#),
+              hasHundred else { return false }
+        let english = matches(#"maximum\s+model\s+turns\s+exceeded\s*\(?100(?![0-9])\)?"#)
+            || (matches(#"this conversation has reached\s+\d+\s+model turns"#)
+                && matches(#"\b(?:compact|compaction|new conversation|new session)\b"#))
+        let chinese = matches(#"模型回复次数超过限制[（(\s]*100\s*轮"#)
+            || (matches(#"当前会话模型已回复\s*\d+\s*轮"#)
+                && text.contains("达到上限")
+                && (text.contains("压缩") || text.contains("新会话") || text.contains("新对话")))
+        return english || chinese
+    }
+
+    /// Only provider diagnostics, never model text, quota or cancellation.
+    var isModelTurnLimit: Bool {
+        guard case .providerError(let message) = self else { return false }
+        return Self.isModelTurnLimitMessage(message)
+    }
+
     var isNetworkError: Bool {
         if case .networkError = self { return true }
         return false
@@ -100,6 +147,7 @@ enum LLMError: LocalizedError {
     }
 
     var isFallbackable: Bool {
+        if isModelTurnLimit { return false }
         switch self {
         case .rateLimited, .raccoonRateLimited, .accountRestricted, .invalidAPIKey, .providerError:
             // `.accountRestricted` stays fallbackable so a group can move to a

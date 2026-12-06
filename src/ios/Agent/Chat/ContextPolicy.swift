@@ -1184,3 +1184,46 @@ enum ContextTrimPlanner {
         return Result(state: stateOf(extent), messages: current, before: before, after: after, target: target, steps: steps)
     }
 }
+
+/// Independent of token pressure and the task's runaway-tool turn budget.
+/// Responses counts serialized model items, not user turns or UI bubbles.
+enum AutoCompactTurnPolicy {
+    static let settingsKey = "autoCompactBefore100Turns"
+    static let triggerTurns = 95
+
+    static func isEnabled(defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: settingsKey) == nil || defaults.bool(forKey: settingsKey)
+    }
+
+    static func setEnabled(_ enabled: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(enabled, forKey: settingsKey)
+    }
+
+    static func shouldCompact(assistantTurns: Int, enabled: Bool) -> Bool {
+        enabled && assistantTurns >= triggerTurns
+    }
+
+    static func madeProgress(before: Int, after: Int, markerBefore: String?, markerAfter: String?) -> Bool {
+        markerAfter != nil && markerBefore != markerAfter && after < before && after < triggerTurns
+    }
+
+    /// Called AFTER the real Responses converter's tool-pair sanitization.
+    static func countResponsesModelTurns(_ items: [[String: Any]]) -> Int {
+        items.reduce(0) { count, item in
+            let type = item["type"] as? String ?? "message"
+            let isAssistant = type == "message" && item["role"] as? String == "assistant"
+            let isModelItem = type == "reasoning" || type == "function_call"
+                || type == "computer_call" || type == "web_search_call"
+                || type == "file_search_call" || type == "code_interpreter_call"
+                || type == "image_generation_call" || type == "local_shell_call"
+                || type == "shell_call" || type == "custom_tool_call" || type == "mcp_call"
+            return count + (isAssistant || isModelItem ? 1 : 0)
+        }
+    }
+
+    /// Compatibility entry point; classification lives with LLMError so
+    /// existing standalone error fixtures do not depend on context policy.
+    static func isModelTurnLimitMessage(_ message: String) -> Bool {
+        LLMError.isModelTurnLimitMessage(message)
+    }
+}

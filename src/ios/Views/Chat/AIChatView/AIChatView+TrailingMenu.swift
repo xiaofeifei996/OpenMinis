@@ -51,6 +51,7 @@ extension AIChatView {
             isForcePulling: isForcePulling,
             iCloudSyncEnabled: iCloudSyncEnabled,
             memoryEnabled: vm.memoryEnabled,
+            autoCompactBefore100TurnsEnabled: autoCompactBefore100TurnsEnabled,
             speakEnabled: cached.vm.speakEnabled,
             showEnhancedCacheToggle: cached.vm.showEnhancedCacheToggle,
             enhancedCacheEnabled: cached.vm.enhancedCacheEnabled,
@@ -63,6 +64,8 @@ extension AIChatView {
             // [T-chat-menu-compact-entry] Same effect as the /compact slash
             // command (AIChatViewModel+SlashCommands case "compact").
             onCompact: { vm.compactAll() },
+            // Preference only: do not compact/send/clear when toggling it.
+            onToggleAutoCompactBefore100Turns: { vm.autoCompactBefore100TurnsEnabled.toggle() },
             onClearChat: { showClearChatConfirm = true },
             onForceSync: { runForceSync() },
             onForcePull: { showForcePullConfirm = true },

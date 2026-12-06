@@ -29,6 +29,16 @@ final class OpenAIAgentProvider: AgentProvider {
     /// AND same model id.
     static let responsesAPIProviderKind: String = "openai-responses"
 
+    /// Count real wire model entries, not internal assistant message parts.
+    func modelTurnCount(messages: [AgentMessage]) -> Int {
+        if provider.usesChatCompletionsAPI {
+            return messages.filter { $0.role == .assistant }.count
+        }
+        // Reuse the actual converter, including reasoning heads and its final
+        // sanitizeResponsesToolPairing pass. Tool outputs never count.
+        return AutoCompactTurnPolicy.countResponsesModelTurns(convertMessagesResponsesAPI(messages))
+    }
+
     /// [T-responses-reasoning-inherit issue #368] Identity an encrypted
     /// reasoning item may be replayed to.
     ///
@@ -341,10 +351,7 @@ final class OpenAIAgentProvider: AgentProvider {
 
                         // Check for error in SSE stream (OpenRouter / proxy providers)
                         if let error = event["error"] as? [String: Any] {
-                            let message = error["message"] as? String ?? "Unknown streaming error"
-                            let code = error["code"] as? Int
-                            logger.error("SSE stream error: \(message)")
-                            throw LLMError.providerError(message: "[\(code ?? -1)] \(message)")
+                            throw Self.streamingProviderError(error)
                         }
 
                         // [T-agent-model-identity] Every chunk carries the served
@@ -790,6 +797,14 @@ final class OpenAIAgentProvider: AgentProvider {
                               let event = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
 
                         let type = event["type"] as? String ?? ""
+                        // Proxies may use a nested error envelope, while the
+                        // Responses API also supports a top-level error event.
+                        if let error = event["error"] as? [String: Any] {
+                            throw Self.streamingProviderError(error)
+                        }
+                        if type == "error" {
+                            throw Self.streamingProviderError(event)
+                        }
 
                         switch type {
                         // Reasoning text deltas (Responses API)
@@ -2548,6 +2563,16 @@ final class OpenAIAgentProvider: AgentProvider {
     }
 
     // MARK: - Helpers
+
+    /// Preserve symbolic error codes as well as numeric proxy status codes.
+    /// Turn-limit classification must see the original code, even without a
+    /// human-readable message or HTTP status in a successful SSE response.
+    private static func streamingProviderError(_ error: [String: Any]) -> LLMError {
+        let message = error["message"] as? String ?? "Unknown streaming error"
+        let rawCode = error["code"]
+        let code = (rawCode as? String) ?? ((rawCode as? Int).map { String($0) } ?? "-1")
+        return .providerError(message: "[\(code)] \(message)")
+    }
 
     /// Extract the JSON payload from an SSE `data:` line. Returns `nil` for
     /// non-data lines (comments, `event:`, blank). Tolerates the optional

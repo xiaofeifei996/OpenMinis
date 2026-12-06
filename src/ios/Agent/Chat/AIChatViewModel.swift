@@ -1322,6 +1322,12 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             UserDefaults.standard.set(autoCompactEnabled, forKey: "autoCompactOnThreshold")
         }
     }
+    /// [T-chat-auto-compact-100] Independent from the token-capacity opt-in.
+    /// Read live so every cached chat uses the same round-limit preference.
+    var autoCompactBefore100TurnsEnabled: Bool {
+        get { AutoCompactTurnPolicy.isEnabled() }
+        set { AutoCompactTurnPolicy.setEnabled(newValue) }
+    }
     /// When true, shows a prompt telling user to start a new session or clear chat.
     @Published var showContextExhaustedPrompt = false
     /// Message text held back while the compact-before-send prompt is shown.

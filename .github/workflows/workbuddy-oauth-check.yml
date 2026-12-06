@@ -18,6 +18,7 @@ on:
       - fix/checkin-full-notes-20261206
       - fix/prompt-rewrite-20261206
       - feature/contextual-prompt-rewrite-20261206
+      - fix/composer-balance-state-20261206
   pull_request:
     branches:
       - main
@@ -204,6 +205,12 @@ jobs:
             src/ios/Providers/ProviderConfigDB.swift \
             src/ios/Providers/Voice/VoiceProviderFactory.swift \
             src/ios/Providers/Quota/QuotaAdapters.swift \
+            src/ios/Providers/Quota/QuotaStore.swift \
+            src/ios/Providers/Anthropic/OAuthHTTPClient.swift \
+            src/ios/Providers/OpenAI/OpenAIProvider.swift \
+            src/ios/Views/Chat/ChatInputBar.swift \
+            src/ios/Views/Chat/Voice/InlineVoiceInputView.swift \
+            src/ios/Agent/Chat/AIChatViewModel.swift \
             src/ios/Agent/Chat/AIChatViewModel+ProviderFactory.swift \
             src/ios/Agent/Chat/AIChatViewModel+ContextUsage.swift \
             src/ios/Debug/DebugRPCProviderChat.swift \
@@ -266,6 +273,24 @@ jobs:
           set -euo pipefail
           python3 scripts/test_prompt_rewrite_regression.py --require-swift
           python3 scripts/test_openai_simple_completion.py --require-swift
+
+      - name: Test composer balance content ownership with actual Swift
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/composer-balance
+          python3 scripts/test_composer_balance_state.py --require-swift 2>&1 | tee build/composer-balance/coordinator.log
+          python3 scripts/test_composer_quota_refresh.py --require-swift 2>&1 | tee build/composer-balance/quota-refresh.log
+          python3 scripts/test_voice_usage_hint.py --require-swift 2>&1 | tee build/composer-balance/voice-window.log
+
+      - name: Upload composer balance regression evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: composer-balance-regression-${{ github.sha }}
+          path: build/composer-balance/
+          if-no-files-found: error
 
       - name: Test clear speed-test menu and UIKit simulator background
         run: python3 scripts/test_speedtest_menu.py

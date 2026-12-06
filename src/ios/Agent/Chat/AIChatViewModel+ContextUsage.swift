@@ -120,12 +120,76 @@ extension AIChatViewModel {
         logger.info("[ContextUsageHint] post-compact → hint gen\(contextUsageHintGeneration) '\(contextUsageHint?.text ?? "")' (\(usage.usedTokens)/\(usage.windowTokens))")
     }
 
+    /// Refresh content, not the request generation: the Coordinator alone owns
+    /// whether this generation is still pending/visible or already consumed.
+    func refreshComposerQuotaHint() {
+        guard let previous = contextUsageHint else {
+            composerQuotaExpiryTask?.cancel()
+            composerQuotaExpiryTask = nil
+            return
+        }
+        guard let usage = contextUsage else {
+            contextUsageHint = nil
+            return
+        }
+        let next = ContextUsageHint.make(usage: usage, generation: previous.generation,
+                                         quota: composerQuotaPart())
+        if next != previous { contextUsageHint = next }
+        scheduleComposerQuotaExpiry()
+    }
+
+    /// Local one-shot only. No per-VM polling, watching, credential probe or
+    /// refreshIfDue; an overdue foreground resume simply recomputes the hint.
+    func scheduleComposerQuotaExpiry() {
+        composerQuotaExpiryTask?.cancel()
+        composerQuotaExpiryTask = nil
+        guard contextUsageHint != nil, let entry = composerQuotaEntry() else { return }
+        let now = Date()
+        guard let expiry = QuotaStore.shared.nextModelViewExpiry(
+            instanceId: entry.providerInstanceId, modelId: entry.baseModel.id, now: now) else { return }
+        let delay = max(0, expiry.timeIntervalSince(now))
+        composerQuotaExpiryTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
+            catch { return }
+            guard !Task.isCancelled else { return }
+            self?.refreshComposerQuotaHint()
+        }
+    }
+
+    /// A display-only lookup must not run the routing/availability resolver:
+    /// resolveCurrentEntry() can probe Keychain on a cache miss. Use the bound
+    /// entry from config; for unbound/legacy sessions only an unambiguous entry
+    /// is safe. Do not guess a fallback account in a multi-member group.
+    func composerQuotaEntry() -> ModelEntry? {
+        let store = ProviderConfigStore.shared
+        func usable(_ id: String) -> ModelEntry? {
+            guard let entry = store.entry(for: id), !entry.isHidden,
+                  store.instance(for: entry.providerInstanceId)?.isEnabled == true else { return nil }
+            return entry
+        }
+        if let sid = sessionId, let binding = store.binding(for: sid) {
+            switch binding.primarySource {
+            case .directEntry(let id, _): return usable(id)
+            case .group(_, let resolvedId): return usable(resolvedId)
+            }
+        }
+        if !cachedSessionModelId.isEmpty {
+            let matches = store.modelEntries.filter { $0.model.id == cachedSessionModelId }
+                .compactMap { usable($0.id) }
+            if matches.count == 1 { return matches[0] }
+            if !matches.isEmpty { return nil }
+        }
+        guard let groupId = store.defaultPrimaryGroupId, let group = store.group(for: groupId) else { return nil }
+        let matches = group.memberEntryIds.compactMap { usable($0) }
+        return matches.count == 1 ? matches[0] : nil
+    }
+
     /// [T-quota-composer-hint] The current model's quota for the composer's
     /// usage line, from data the quota store already holds (no request here:
     /// the store refreshes on its own schedule). nil when the model has no
     /// quota data — the line is then the context figures alone, as before.
     func composerQuotaPart() -> ContextUsageHint.QuotaPart? {
-        guard let entry = resolveCurrentEntry() else { return nil }
+        guard let entry = composerQuotaEntry() else { return nil }
         let quota = QuotaStore.shared
         let view = quota.modelView(instanceId: entry.providerInstanceId, modelId: entry.baseModel.id)
         guard let seg = QuotaComposerHintRules.segment(view, pools: quota.pools) else { return nil }

@@ -351,6 +351,26 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     init() {
         logger.info("🔄SESSION [vm=\(self.vmInstanceId)] init — new AIChatViewModel created")
 
+        // @Published emits in willSet. Hop to the main queue so reads see the
+        // committed config/auth/revision; never capture the old entry in a sink.
+        QuotaStore.shared.$revision.dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.refreshComposerQuotaHint() }
+            .store(in: &composerQuotaRefreshCancellables)
+        ProviderConfigStore.shared.$config.dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.refreshComposerQuotaHint() }
+            .store(in: &composerQuotaRefreshCancellables)
+        ProviderConfigStore.shared.$authRevision.dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.refreshComposerQuotaHint() }
+            .store(in: &composerQuotaRefreshCancellables)
+        composerQuotaForegroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.refreshComposerQuotaHint() }
+        }
+
         fontChangeObserver = NotificationCenter.default.addObserver(
             forName: .fontSettingsMessageBaseChanged, object: nil, queue: .main
         ) { [weak self] _ in
@@ -467,6 +487,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                   notifSid == sid else { return }
             Task { @MainActor in
                 self.cancelWorkBoundToPreviousModel(reason: "user switched model")
+                self.refreshComposerQuotaHint()
             }
         }
 
@@ -654,6 +675,10 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     }
 
     deinit {
+        composerQuotaExpiryTask?.cancel()
+        if let observer = composerQuotaForegroundObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
         let vmId = vmInstanceId
         // Snapshot tracker-relevant state at deinit so we can spot leaks: if
         // isProcessing was still true when the vm is about to die, the
@@ -752,8 +777,13 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     @Published var contextUsage: ContextUsage?
     /// One request per finished user-visible turn; the composer's Coordinator
     /// acts on each generation exactly once (debounced there).
-    @Published var contextUsageHint: ContextUsageHint?
+    @Published var contextUsageHint: ContextUsageHint? {
+        didSet { scheduleComposerQuotaExpiry() }
+    }
     var contextUsageHintGeneration = 0
+    var composerQuotaExpiryTask: Task<Void, Never>?
+    var composerQuotaRefreshCancellables: Set<AnyCancellable> = []
+    private var composerQuotaForegroundObserver: NSObjectProtocol?
     /// [T-ctx-usage-after-compact] The message whose stamped usage was taken
     /// BEFORE the latest compaction in this session. Its `latestContextTokens`
     /// is the size of the context the compaction replaced, so while it is

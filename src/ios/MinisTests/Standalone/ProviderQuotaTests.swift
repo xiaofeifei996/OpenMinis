@@ -792,7 +792,7 @@ check("store never logs the credential",
       !store.split(separator: "\n").contains { $0.contains("logger.") && ($0.contains("\\(credential") || $0.contains("\\(key)") || $0.contains("\\(token)")) })
 check("foreground only: refresh driven by didBecomeActive / willResignActive",
       store.contains("UIApplication.didBecomeActiveNotification") && store.contains("UIApplication.willResignActiveNotification"))
-check("10-minute gate and single flight are both used", store.contains("QuotaRefreshGate.decide(") && store.contains("singleFlight.run(subjectId)"))
+check("10-minute gate and identity-scoped single flight are both used", store.contains("QuotaRefreshGate.decide(") && store.contains("singleFlight.run(flightKey)"))
 check("404 / unreadable answer (and a refused subscription endpoint) records a failed capability", store.contains("QuotaCapabilityRules.failureDisablesEndpoint(fe.kind, vendor: subjectId.vendor)"))
 let statusIdx = detail.range(of: "// MARK: Status")?.lowerBound
 let quotaIdx = detail.range(of: "ProviderQuotaSection(instance: instance, consoleURL:")?.lowerBound
@@ -808,17 +808,23 @@ let openaiProv = source("Providers/OpenAI/OpenAIProvider.swift")
 let factory = source("Providers/LLMProviderFactory.swift")
 let agentFactory = source("Agent/Chat/AIChatViewModel+ProviderFactory.swift")
 check("Claude OAuth replies feed the passive sink (OAuthURLProtocol didReceive response)",
-      oauthHTTP.contains("QuotaObservationSink.recordAnthropicResponse(instanceId: quotaInstanceId, response: http)")
+      oauthHTTP.contains("QuotaObservationSink.recordAnthropicResponse(instanceId: quotaInstanceId,")
+      && oauthHTTP.contains("credentialStamp: credentialStamp, response: http)")
+      && oauthHTTP.contains("QuotaObservationSink.credentialForRequest(instanceId: instanceId,")
       && oauthHTTP.contains("quotaInstanceId = tokenBox.quotaInstanceId"))
 check("Codex replies feed the passive sink (streamRaw, errors included)",
-      openaiProv.contains("if isCodexOAuth, let http = response as? HTTPURLResponse {\n            QuotaObservationSink.recordCodexResponse(instanceId: quotaInstanceId, response: http)"))
+      openaiProv.contains("if isCodexOAuth, let http = response as? HTTPURLResponse {")
+      && openaiProv.contains("QuotaObservationSink.recordCodexResponse(instanceId: observationInstanceId,")
+      && openaiProv.contains("credentialStamp: quotaCredentialStamp, response: http)")
+      && openaiProv.contains("QuotaObservationSink.credentialForRequest(instanceId: observationInstanceId)"))
 check("both factories tag Claude and Codex OAuth providers with their instance",
       factory.contains("quotaInstanceId: iid") && agentFactory.contains("quotaInstanceId: iid")
       && factory.components(separatedBy: ".quotaInstanceId = iid").count - 1 == 2
       && agentFactory.components(separatedBy: ".quotaInstanceId = iid").count - 1 == 2)
 check("subscription subjects keyed by instance (token rotates), token fetched only after the gates",
       store.contains("Self.subscriptionSubject(vendor: adapter.vendor, instanceId: instanceId)")
-      && store.contains("guard let credential = await credentialSource() else {"))
+      && store.contains("var credential = await credentialSource()")
+      && store.contains("guard let credential else { return note(instanceId, .missingCredential) }"))
 check("header observation counts as a refresh (recordObservation) and merges non-authoritatively",
       store.contains("QuotaRefreshGate.recordObservation(subject.lastRefresh, now: now,") && store.contains("QuotaMerge.ingest(snapshot, authoritative: false"))
 check("the sink allocates nothing unless the reply carries usage headers",

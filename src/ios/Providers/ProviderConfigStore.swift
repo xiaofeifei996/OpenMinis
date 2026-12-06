@@ -446,12 +446,11 @@ final class ProviderConfigStore: ObservableObject {
             CFNotificationCenterGetDarwinNotifyCenter(),
             Unmanaged.passUnretained(self).toOpaque(),
             { _, _, _, _, _ in
-                ProviderCredentialCache.shared.invalidateAll()
-                // [T-ios-provider-row-keychain-in-body] The Providers-list row cache
-                // keys on `authRevision`, which a Keychain sync does NOT bump — clear
-                // it here too or the row would show stale credential state until its
-                // own TTL lapses.
+                // Revoke request/result identities on this notification thread,
+                // before the MainActor publication (the event has no instance ID).
+                ProviderCredentialCache.shared.markAllCredentialsChanged()
                 ProviderRowCredentialCache.shared.invalidateAll()
+                Task { @MainActor in ProviderConfigStore.shared.authRevision &+= 1 }
             },
             "com.apple.security.view-change" as CFString,
             nil,
@@ -3938,7 +3937,8 @@ enum ProviderKeychainHelper {
     /// L2 credential cache entry so the next `hasAnyCredential` re-reads Keychain.
     /// [T-new-session-hang-credential-cache]
     private static func notifyAuthChanged(instanceId: String) {
-        ProviderCredentialCache.shared.invalidate(instanceId)
+        // Publish identity synchronously, before the MainActor authRevision hop.
+        ProviderCredentialCache.shared.markCredentialChanged(instanceId)
         Task { @MainActor in ProviderConfigStore.shared.authRevision &+= 1 }
     }
 
@@ -3971,6 +3971,7 @@ enum ProviderKeychainHelper {
             AppLogger(category: "Keychain").warning("write rawOAuthToken instanceId=\(instanceId.prefix(8)) status=\(status)")
         }
         clearOAuthNeedsReauth(instanceId: instanceId)
+        notifyAuthChanged(instanceId: instanceId)
     }
 
     static func loadRawOAuthToken(instanceId: String) -> Data? {

@@ -1,6 +1,71 @@
 import SwiftUI
 import UIKit
 
+/// One announcement window, with replaceable content but immutable ownership.
+/// Kept in this file so both the production view and the standalone regression
+/// extract the same implementation; no timer, credential or network lookup.
+@MainActor
+final class VoiceUsageHintPresentation: ObservableObject {
+    @Published private(set) var visibleHint: ContextUsageHint?
+    private var latestHint: ContextUsageHint?
+    private var handledGeneration: Int?
+    private var activeWindow: UUID?
+    private var recording = false
+
+    func refresh(_ hint: ContextUsageHint?) {
+        guard let hint else { consume(); return }
+        latestHint = hint
+        guard activeWindow != nil, handledGeneration == hint.generation,
+              visibleHint != nil else { return }
+        visibleHint = hint
+    }
+
+    func setRecording(_ value: Bool) {
+        recording = value
+        if value { consume() }
+    }
+
+    func consume() {
+        activeWindow = nil
+        latestHint = nil
+        visibleHint = nil
+    }
+
+    /// Cancellation/expiry owns this window, not a newer generation that
+    /// onChange may have staged before its replacement task starts.
+    private func finishWindow(_ token: UUID, generation: Int) {
+        guard activeWindow == token else { return }
+        activeWindow = nil
+        visibleHint = nil
+        if latestHint?.generation == generation { latestHint = nil }
+    }
+
+    func announce(_ hint: ContextUsageHint?, debounce: TimeInterval,
+                  duration: TimeInterval, isRecording: Bool) async {
+        guard !Task.isCancelled else { return }
+        guard let hint else { consume(); return }
+        guard handledGeneration != hint.generation else { return }
+        // An onChange may have staged fresher content before this task starts.
+        let current = latestHint?.generation == hint.generation ? latestHint : hint
+        consume()
+        handledGeneration = hint.generation
+        guard !recording, !isRecording else { return }
+        latestHint = current
+        let token = UUID()
+        activeWindow = token
+        defer { finishWindow(token, generation: hint.generation) }
+        do { try await Task.sleep(nanoseconds: UInt64(debounce * 1_000_000_000)) }
+        catch { return }
+        guard !Task.isCancelled, activeWindow == token,
+              let current = latestHint, current.generation == hint.generation else { return }
+        withAnimation(.easeInOut(duration: 0.25)) { visibleHint = current }
+        do { try await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000)) }
+        catch { return }
+        guard !Task.isCancelled, activeWindow == token else { return }
+        withAnimation(.easeInOut(duration: 0.25)) { finishWindow(token, generation: hint.generation) }
+    }
+}
+
 // MARK: - Inline voice input (replaces the text field in the input bar)
 //
 // Tapping the mic switches the composer's text area into this view: a compact
@@ -32,11 +97,9 @@ struct InlineVoiceInputView: View {
     /// voice panel shows it in its status line for a few seconds; see
     /// `voiceUsageHint` for the display rules.
     var contextUsageHint: ContextUsageHint? = nil
-    /// The hint currently on the status line, or nil for the normal label.
-    @State private var voiceUsageHint: ContextUsageHint? = nil
-    /// Last hint generation this panel acted on, so re-renders carrying the
-    /// same request are no-ops.
-    @State private var voiceUsageHintGeneration = 0
+    /// Reference-owned window: content refreshes replace the live snapshot
+    /// without restarting its 3.5 s lifetime or reviving a consumed request.
+    @StateObject private var voiceUsagePresentation = VoiceUsageHintPresentation()
     /// Tear down voice mode (X button / done).
 
     @FocusState private var editFocused: Bool
@@ -660,24 +723,20 @@ struct InlineVoiceInputView: View {
             // the usage line, driven by the request's generation. A newer
             // generation restarts the task (cancelling the old window); the
             // task owns no stored closure capturing the view.
-            .task(id: contextUsageHint?.generation) {
-                guard let hint = contextUsageHint,
-                      hint.generation != voiceUsageHintGeneration else { return }
-                voiceUsageHintGeneration = hint.generation
-                try? await Task.sleep(nanoseconds: UInt64(Self.usageHintDebounce * 1_000_000_000))
-                guard !Task.isCancelled else { return }
-                withAnimation(.easeInOut(duration: 0.25)) { voiceUsageHint = hint }
-                try? await Task.sleep(nanoseconds: UInt64(Self.usageHintDuration * 1_000_000_000))
-                guard !Task.isCancelled, voiceUsageHint?.generation == hint.generation else { return }
-                withAnimation(.easeInOut(duration: 0.25)) { voiceUsageHint = nil }
+            .task(id: contextUsageHint?.generation) { [voiceUsagePresentation, hint = contextUsageHint,
+                                                        recording = viewModel.state == .recording] in
+                voiceUsagePresentation.setRecording(recording)
+                await voiceUsagePresentation.announce(hint,
+                    debounce: Self.usageHintDebounce, duration: Self.usageHintDuration,
+                    isRecording: recording)
             }
-            // Starting a recording is the voice-panel analogue of "input
-            // began": the line yields immediately instead of finishing its
-            // window over the live recording tips.
-            .onChange(of: viewModel.state) { newState in
-                if newState == .recording, voiceUsageHint != nil {
-                    withAnimation(.easeInOut(duration: 0.2)) { voiceUsageHint = nil }
-                }
+            .onChange(of: contextUsageHint) { [voiceUsagePresentation] hint in
+                voiceUsagePresentation.refresh(hint)
+            }
+            // Consume pending as well as already-visible windows. Recording
+            // begun during the debounce must not be covered by a late hint.
+            .onChange(of: viewModel.state) { [voiceUsagePresentation] newState in
+                voiceUsagePresentation.setRecording(newState == .recording)
             }
             .animation(.easeInOut(duration: 0.2), value: viewModel.state)
             .animation(.easeInOut(duration: 0.2), value: viewModel.isEditingTranscript)
@@ -1223,7 +1282,7 @@ struct InlineVoiceInputView: View {
     /// the line reads as a status note, not an alert.
     @ViewBuilder
     private var statusLineText: some View {
-        if let hint = voiceUsageHint {
+        if let hint = voiceUsagePresentation.visibleHint {
             Text(Self.highlightedUsageLine(hint))
                 .transition(.opacity)
                 .id("usage-\(hint.generation)")

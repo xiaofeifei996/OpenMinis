@@ -542,16 +542,18 @@ private final class TokenBox: @unchecked Sendable {
 
     /// Fetch token asynchronously. Returns the token or an error.
     /// This avoids blocking the calling thread with a semaphore.
-    func fetchToken(completion: @escaping (Result<String, Error>) -> Void) {
+    func fetchToken(completion: @escaping (Result<(token: String, stamp: UInt64?), Error>) -> Void) {
         guard let provider = get() else {
             completion(.failure(NSError(domain: "OAuthHTTPClient", code: -1,
                                        userInfo: [NSLocalizedDescriptionKey: "No token provider"])))
             return
         }
+        let instanceId = quotaInstanceId
         Task.detached {
             do {
-                let token = try await provider()
-                completion(.success(token))
+                let acquired = try await QuotaObservationSink.credentialForRequest(instanceId: instanceId,
+                                                                                  provider: provider)
+                completion(.success(acquired))
             } catch {
                 completion(.failure(error))
             }
@@ -626,6 +628,7 @@ private final class OAuthURLProtocol: URLProtocol, URLSessionDataDelegate {
     private var innerTask: URLSessionDataTask?
     /// [T-quota-claude-subscription] Instance this request belongs to (from its TokenBox).
     private var quotaInstanceId: String?
+    private var quotaCredentialStamp: UInt64?
     #if DEBUG
     /// [T-ios-llmcapture-entry-crosstalk] This request instance's capture
     /// entry, so response/usage updates target it and not `_entries.last`.
@@ -778,7 +781,11 @@ private final class OAuthURLProtocol: URLProtocol, URLSessionDataDelegate {
                 logger.error("[URLProtocol] Token fetch error: \(error.localizedDescription)")
                 self.client?.urlProtocol(self, didFailWithError: error)
                 return
-            case .success(let token):
+            case .success(let acquired):
+                let token = acquired.token
+                self.stateLock.lock()
+                self.quotaCredentialStamp = acquired.stamp
+                self.stateLock.unlock()
                 mutable.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
                 // [T-log-redaction] Length only - never a token prefix.
                 logger.info("[URLProtocol] Set Bearer token (len=\(token.count))")
@@ -883,7 +890,11 @@ private final class OAuthURLProtocol: URLProtocol, URLSessionDataDelegate {
             #endif
             // [T-quota-claude-subscription] Passive usage: the subscription's
             // 5h / 7d windows ride on every reply's headers.
-            QuotaObservationSink.recordAnthropicResponse(instanceId: quotaInstanceId, response: http)
+            stateLock.lock()
+            let credentialStamp = quotaCredentialStamp
+            stateLock.unlock()
+            QuotaObservationSink.recordAnthropicResponse(instanceId: quotaInstanceId,
+                                                         credentialStamp: credentialStamp, response: http)
         }
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         completionHandler(.allow)

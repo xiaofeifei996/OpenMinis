@@ -2343,10 +2343,13 @@ struct PastableTextView: UIViewRepresentable {
         /// Pages turned for the current figures; counts across the carousel
         /// pausing off screen, so coming back does not start the rounds over.
         private var hintPageTurns = 0
+        /// Completed cycles, independent of a quota page arriving/disappearing.
+        /// Content-only refreshes must not buy another three rounds.
+        private var hintCompletedRounds = 0
         private var hintCarouselFinished = false
 
-        /// Called from `updateUIView` on every re-render; acts only when the
-        /// parent's hint carries a generation not yet seen.
+        /// A new generation starts one announcement. Updates within that
+        /// generation refresh its content without reviving a consumed line.
         func syncContextUsageHint(in textView: UITextView) {
             // Diagnostic: what this Coordinator SEES on each re-render. Logged
             // only when it changes, since updateUIView runs constantly.
@@ -2355,8 +2358,52 @@ struct PastableTextView: UIViewRepresentable {
                 lastSyncLogState = seen
                 hintLog.info("[sync] \(seen)")
             }
-            guard let hint = parent.contextUsageHint,
-                  hint.generation != contextHintGeneration else { return }
+            guard let hint = parent.contextUsageHint else {
+                // Identity/eligibility invalidation is stronger than a normal
+                // content refresh. Nothing captured before it may reappear.
+                contextHintDebounce?.cancel()
+                contextHintDebounce = nil
+                stopHintCarousel()
+                if hasUnconsumedTransientHint || isTransientHintOnLabel {
+                    hasUnconsumedTransientHint = false
+                    transientHint = nil
+                    transientHintApplied = false
+                    hasProtectedFirstFocus = false
+                    isTransientHintOnLabel = false
+                    transientPageIndex = 0
+                    placeholderPoolIndex = 0
+                    if let label = textView.viewWithTag(999) as? UILabel {
+                        if let font = textView.font { label.font = font }
+                        label.accessibilityLabel = nil
+                        label.text = placeholderPool[0]
+                    }
+                }
+                // Keep contextHintGeneration: restoring the same generation
+                // may update the rotation pool, never replay the announcement.
+                return
+            }
+            if hint.generation == contextHintGeneration {
+                guard hasUnconsumedTransientHint, transientHint != hint else { return }
+                transientHint = hint
+                if hint.pages.isEmpty || transientPageIndex >= hint.pages.count {
+                    transientPageIndex = 0
+                }
+                if transientHintApplied, let label = textView.viewWithTag(999) as? UILabel {
+                    label.attributedText = fittedHint(hint, in: textView, fallbackFont: label.font)
+                    label.accessibilityLabel = hint.text
+                } else if isTransientHintOnLabel, let label = textView.viewWithTag(999) as? UILabel {
+                    // The next generation is still debouncing over an older
+                    // label. Do not leave that older quota on screen after an
+                    // identity/content invalidation while waiting to apply.
+                    if let font = textView.font { label.font = font }
+                    label.accessibilityLabel = nil
+                    label.text = placeholderPool[0]
+                    isTransientHintOnLabel = false
+                }
+                if hint.pages.count <= 1 { stopHintCarousel() }
+                else { startHintCarouselIfNeeded(in: textView) }
+                return
+            }
             contextHintGeneration = hint.generation
             hintLog.info("[sync] new gen\(hint.generation) → debounce 0.4s (textEmpty=\(textView.text.isEmpty))")
             // Claim the label NOW, before the debounce: from this instant a
@@ -2371,12 +2418,19 @@ struct PastableTextView: UIViewRepresentable {
             stopHintCarousel()
             transientPageIndex = 0
             hintPageTurns = 0
+            hintCompletedRounds = 0
             hintCarouselFinished = false
             contextHintDebounce?.cancel()
+            let generation = hint.generation
             let work = DispatchWorkItem { [weak self, weak textView] in
-                guard let self, let textView else { return }
+                guard let self, let textView,
+                      self.hasUnconsumedTransientHint,
+                      self.contextHintGeneration == generation,
+                      let current = self.transientHint, current.generation == generation else { return }
                 self.contextHintDebounce = nil
-                self.showTransientHint(hint, in: textView)
+                // A same-generation quota refresh can replace the snapshot
+                // during the debounce. Apply that value, not a captured one.
+                self.showTransientHint(current, in: textView)
             }
             contextHintDebounce = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
@@ -2385,7 +2439,10 @@ struct PastableTextView: UIViewRepresentable {
         private func showTransientHint(_ hint: ContextUsageHint, in textView: UITextView) {
             // Re-checked at fire time: the user may have started typing during
             // the debounce, and the label is hidden behind text anyway.
-            guard textView.text.isEmpty,
+            guard hasUnconsumedTransientHint,
+                  contextHintGeneration == hint.generation,
+                  transientHint == hint,
+                  textView.text.isEmpty,
                   let label = textView.viewWithTag(999) as? UILabel else {
                 hintLog.info("[show] gen\(hint.generation) SKIPPED textEmpty=\(textView.text.isEmpty) label=\(textView.viewWithTag(999) != nil)")
                 return
@@ -2444,9 +2501,11 @@ struct PastableTextView: UIViewRepresentable {
             }
             transientPageIndex = (transientPageIndex + 1) % hint.pages.count
             hintPageTurns += 1
-            // [T-composer-hint-carousel-rounds] After the last round the turn
-            // lands back on page 0 (context): stay there.
-            if hintPageTurns >= Self.hintCarouselRounds * hint.pages.count {
+            // Count actual returns to the context page, not a product of
+            // today's page count. A late quota/removal is a content change,
+            // not permission to restart the announcement's round budget.
+            if transientPageIndex == 0 { hintCompletedRounds += 1 }
+            if hintCompletedRounds >= Self.hintCarouselRounds {
                 hintCarouselFinished = true
                 transientPageIndex = 0
                 stopHintCarousel()
@@ -2475,6 +2534,8 @@ struct PastableTextView: UIViewRepresentable {
         func consumeTransientHintIfNeeded(in textView: UITextView) {
             guard hasUnconsumedTransientHint, !textView.text.isEmpty else { return }
             hintLog.info("[consume] gen\(transientHint?.generation ?? -1) input began (\(textView.text.count) chars) → back to default")
+            contextHintDebounce?.cancel()
+            contextHintDebounce = nil
             stopHintCarousel()
             transientPageIndex = 0
             hasUnconsumedTransientHint = false

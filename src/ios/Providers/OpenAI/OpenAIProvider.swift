@@ -1110,12 +1110,18 @@ final class OpenAIProvider: LLMProvider {
         var request: URLRequest
 
         let isCodexOAuth = isResponsesAPI && !forceResponsesAPI && isOAuth && customBaseURL == nil
+        let observationInstanceId = quotaInstanceId
+        var quotaCredentialStamp: UInt64?
         let token: String
 
         if isResponsesAPI && isCodexOAuth {
             url = URL(string: "https://chatgpt.com/backend-api/codex/responses")!
             request = URLRequest(url: url)
-            token = try await getToken()
+            let acquired = try await QuotaObservationSink.credentialForRequest(instanceId: observationInstanceId) {
+                try await self.getToken()
+            }
+            token = acquired.token
+            quotaCredentialStamp = acquired.stamp
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             request.setValue(Self.codexClientVersion, forHTTPHeaderField: "Version")
             request.setValue("responses=experimental", forHTTPHeaderField: "Openai-Beta")
@@ -1248,7 +1254,8 @@ final class OpenAIProvider: LLMProvider {
         // [T-quota-codex-subscription] Passive usage: the Codex backend reports the
         // subscription's windows on every reply, errors (429) included.
         if isCodexOAuth, let http = response as? HTTPURLResponse {
-            QuotaObservationSink.recordCodexResponse(instanceId: quotaInstanceId, response: http)
+            QuotaObservationSink.recordCodexResponse(instanceId: observationInstanceId,
+                                                     credentialStamp: quotaCredentialStamp, response: http)
         }
 
         if statusCode == 401, retryUnauthorized, let refresh = oauthRefreshOnUnauthorized {

@@ -414,6 +414,38 @@ final class ProviderCredentialCache: @unchecked Sendable {
 
     private let lock = NSLock()
     private var entries: [String: (value: Bool, at: Date)] = [:]
+    // Identity epochs are deliberately independent of cache TTL / foreground clears.
+    private var credentialStamps: [String: UInt64] = [:]
+
+    /// Cheap, synchronous and Keychain-free, including on the composer hot path.
+    func cheapCredentialStamp(for instanceId: String) -> UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        let stamp = credentialStamps[instanceId, default: 0]
+        // Track readers too: a Darwin event has no instance ID and must revoke
+        // even a request / validated quota that has never seen a local write.
+        credentialStamps[instanceId] = stamp
+        return stamp
+    }
+
+    /// Credential writes/deletes call this; ordinary cache invalidation must not.
+    func markCredentialChanged(_ instanceId: String) {
+        lock.lock()
+        credentialStamps[instanceId, default: 0] &+= 1
+        entries.removeValue(forKey: instanceId)
+        lock.unlock()
+    }
+
+    /// Incoming Keychain sync has no instance ID. Revoke all observed identities
+    /// synchronously, including epoch-zero readers; no Keychain work under lock.
+    func markAllCredentialsChanged() {
+        lock.lock()
+        for id in Array(credentialStamps.keys) {
+            credentialStamps[id, default: 0] &+= 1
+        }
+        entries.removeAll()
+        lock.unlock()
+    }
 
     private init() {}
 
@@ -444,8 +476,8 @@ final class ProviderCredentialCache: @unchecked Sendable {
         lock.unlock()
     }
 
-    /// Drop everything — foreground backstop, and the Keychain iCloud-sync hook
-    /// (a sync event carries no instanceId, so the safe move is a full clear).
+    /// Drop availability entries only (TTL / foreground backstop). Identity
+    /// changes must use markCredentialChanged / markAllCredentialsChanged.
     func invalidateAll() {
         lock.lock()
         entries.removeAll()

@@ -13,6 +13,7 @@ final class WorkBuddyCheckInStore: ObservableObject {
     private var restored = false
     private var revision: UInt64 = 0
     private var persisted: [String: WorkBuddyCheckInEngine.Record] = [:]
+    private var pendingBalanceObservations: [String: (WorkBuddyCheckInEngine.Account, NativeBalanceObservation)] = [:]
     private let session = URLSession(configuration: .ephemeral,
                                      delegate: WorkBuddyBillingRedirectBlocker(), delegateQueue: nil)
     private lazy var accounts = WorkBuddyCheckInAccountCache(descriptor: Self.descriptor, load: { descriptor in
@@ -36,6 +37,16 @@ final class WorkBuddyCheckInStore: ObservableObject {
             return try await self.request(acc, path: path)
         }
         engine.changed = { [weak self] in self?.publish() }
+        engine.balanceRefreshStarted = { [weak self] account in
+            guard let self, self.accounts.account(account.id) == account else { return }
+            self.pendingBalanceObservations[account.id] = nil
+            QuotaStore.shared.invalidateNativeBalance(instanceId: account.id)
+        }
+        engine.balanceObserved = { [weak self] account, remaining in
+            guard let self, let pending = self.pendingBalanceObservations[account.id], pending.0 == account else { return }
+            self.pendingBalanceObservations[account.id] = nil
+            QuotaStore.shared.observeNativeBalance(pending.1, remaining: remaining)
+        }
         return engine
     }()
 
@@ -79,6 +90,8 @@ final class WorkBuddyCheckInStore: ObservableObject {
         await prepare(id)
         guard !Task.isCancelled else { return }
         await engine.run(id, intent: intent)
+        // Only the engine's newly accepted flight revokes the previous balance.
+        // A resumed/coalesced waiter must never clear a newer flight's result.
     }
 
     func start() {
@@ -127,6 +140,8 @@ final class WorkBuddyCheckInStore: ObservableObject {
         // purged by the config reconciliation observer.
         guard let instance = ProviderConfigStore.shared.instance(for: instanceId), Self.supports(instance) else { return }
         accounts.discard(instanceId)
+        pendingBalanceObservations[instanceId] = nil
+        QuotaStore.shared.invalidateNativeBalance(instanceId: instanceId)
         objectWillChange.send()
         engine.reset(instanceId)
         Task { await reconcile() }
@@ -166,6 +181,7 @@ final class WorkBuddyCheckInStore: ObservableObject {
             throw try WorkBuddyCheckInOAuthError.failure(error)
         }
         try Task.checkCancellation()
+        let balanceCredentialStamp = ProviderCredentialCache.shared.cheapCredentialStamp(for: acc.id)
         // Fresh background identity check also catches external Keychain sync
         // that did not pass through the process-local revocation gate. Do not
         // use the UI TTL or join a snapshot older than token retrieval here.
@@ -185,15 +201,32 @@ final class WorkBuddyCheckInStore: ObservableObject {
         request.setValue(acc.region.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue(acc.region.acceptLanguage, forHTTPHeaderField: "Accept-Language")
         request.httpShouldHandleCookies = false
+        let balanceObservation: NativeBalanceObservation?
+        if path == "/billing/meter/get-user-resource-summary" {
+            let stamp = WorkBuddyOAuthCredentialGate.shared.stamp(instanceId: acc.id)
+            guard stamp.generation == acc.credentialVersion,
+                  WorkBuddyOAuthCredentialGate.shared.isCurrent(stamp) else { throw CancellationError() }
+            // Token rotation and forced native identity validation are complete.
+            // Capture the generic epoch HERE, never relabel it after awaiting.
+            balanceObservation = ProviderCredentialCache.shared.cheapCredentialStamp(for: acc.id) == balanceCredentialStamp
+                ? QuotaStore.shared.beginNativeBalanceObservation(instanceId: acc.id, fence: .workBuddy(stamp)) : nil
+        } else { balanceObservation = nil }
+        pendingBalanceObservations[acc.id] = balanceObservation.map { (acc, $0) }
         let (data, response) = try await session.data(for: request)
         try Task.checkCancellation()
+        if balanceObservation != nil {
+            await accounts.resolve(acc.id, force: true)
+            try Task.checkCancellation()
+            guard accounts.account(acc.id) == acc else { throw CancellationError() }
+        }
         guard let http = response as? HTTPURLResponse else { throw WorkBuddyCheckInEngine.Failure.invalidResponse }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
         formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
-        return .init(status: http.statusCode, data: data,
+        let reply = WorkBuddyCheckInEngine.Reply(status: http.statusCode, data: data,
                      serverDate: http.value(forHTTPHeaderField: "Date").flatMap(formatter.date(from:)))
+        return reply
     }
 }
 

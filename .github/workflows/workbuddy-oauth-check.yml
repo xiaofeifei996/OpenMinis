@@ -19,6 +19,7 @@ on:
       - fix/prompt-rewrite-20261206
       - feature/contextual-prompt-rewrite-20261206
       - fix/composer-balance-state-20261206
+      - feature/native-composer-credits-20261206
   pull_request:
     branches:
       - main
@@ -273,6 +274,22 @@ jobs:
           set -euo pipefail
           python3 scripts/test_prompt_rewrite_regression.py --require-swift
           python3 scripts/test_openai_simple_completion.py --require-swift
+
+      - name: Test passive native credits bridge with actual Swift
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/native-composer-credits
+          python3 scripts/test_native_composer_credits.py --require-swift 2>&1 | tee build/native-composer-credits/tests.log
+
+      - name: Upload native credits bridge regression evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-composer-credits-${{ github.sha }}
+          path: build/native-composer-credits/
+          if-no-files-found: warn
 
       - name: Test composer balance content ownership with actual Swift
         timeout-minutes: 5

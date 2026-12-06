@@ -85,14 +85,19 @@ check('Task.detached(priority: .userInitiated)' in manager and '@Sendable (Strin
 check('return gate.commit(stamp, write:' in manager and 'guard read(instanceId) == credentials' in manager,
       'background refresh retains indivisible snapshot comparison + rotated writes')
 request = between(store, 'private func request(', '\n}\n\n/// Never forward')
-check(request.count('guard accounts.account(acc.id) == acc') == 2
-      and request.rindex('guard accounts.account(acc.id) == acc') > request.index('validAccessToken(')
-      and request.rindex('guard accounts.account(acc.id) == acc') < request.index('session.data(for: request)'),
-      'live memory epoch/identity checked before token retrieval and before transmission')
-check(request.index('await accounts.resolve(acc.id, force: true)') > request.index('validAccessToken(')
-      and request.index('await accounts.resolve(acc.id, force: true)') < request.rindex('guard accounts.account(acc.id) == acc')
+identity_checks = [match.start() for match in re.finditer(
+    re.escape('guard accounts.account(acc.id) == acc'), request)]
+resolutions = [match.start() for match in re.finditer(
+    re.escape('await accounts.resolve(acc.id, force: true)'), request)]
+token_at = request.index('validAccessToken(')
+send_at = request.index('session.data(for: request)')
+check(len(identity_checks) == 3 and identity_checks[0] < token_at
+      and token_at < identity_checks[1] < send_at < identity_checks[2],
+      'live memory identity checked before token retrieval, before transmission and after response')
+check(len(resolutions) == 2 and token_at < resolutions[0] < identity_checks[1] < send_at
+      and send_at < resolutions[1] < identity_checks[2]
       and 'if !force, account(id)' in cache and 'if !force, flight.descriptor' in cache,
-      'pre-send background identity check bypasses UI TTL and any older shared snapshot')
+      'pre-send and post-response identity checks bypass UI TTL and older shared snapshots')
 check('accounts.discard(instanceId)' in store and 'engine.reset(instanceId)' in store,
       'explicit replacement clears resolved identity and engine state')
 check('await restoration?.value' in store and 'await accounts.resolve(id)' in store,

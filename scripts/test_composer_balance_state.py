@@ -194,6 +194,12 @@ def main():
         check("import UIKit" not in program and "import SwiftUI" not in program
               and "URLSession" not in program and "SecItem" not in program,
               "Foundation-only harness has no UIKit/SwiftUI/network/Keychain")
+        check("var bounds = FixtureTextBounds()" in fixture
+              and "struct FixtureTextBounds" in fixture
+              and "var width: CGFloat { size.width }" in fixture
+              and "r.view.bounds.size.width = 200" in fixture
+              and "CGRect(" not in fixture,
+              "geometry boundary is width-only; no platform CGRect initializer overlay")
         fixture_code = code_mask(fixture)
         registered = re.findall(r"await run\([^\n]*, (\w+)\)", fixture)
         check(len(registered) >= 19 and len(set(registered)) == len(registered)

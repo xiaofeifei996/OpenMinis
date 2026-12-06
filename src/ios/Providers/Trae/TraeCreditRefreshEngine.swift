@@ -21,6 +21,8 @@ final class TraeCreditRefreshEngine {
     private var records: [String: (Account, Record)] = [:]
     private var flights: [String: Flight] = [:]
     var changed: (() -> Void)?
+    /// Only a parsed, post-await/post-parse validated flight may publish balance.
+    var balanceObserved: ((Account, TraeCreditSummary) -> Void)?
 
     init(account: @escaping (String) -> Account?, now: @escaping () -> Date = Date.init,
          transport: @escaping (Account) async throws -> Wire.Reply) {
@@ -59,7 +61,9 @@ final class TraeCreditRefreshEngine {
                 let reply = try await self.transport(acc)
                 try self.validate(acc, flightID)
                 let summary = try TraeCreditSummary.parse(reply, now: self.now())
+                try self.validate(acc, flightID)
                 self.records[id] = (acc, Record(summary: summary))
+                self.balanceObserved?(acc, summary)
             } catch {
                 guard (try? self.validate(acc, flightID)) != nil else { return }
                 if let failure = Wire.failure(error) {

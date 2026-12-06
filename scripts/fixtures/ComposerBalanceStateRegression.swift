@@ -35,10 +35,17 @@ final class UILabel {
         set { attributed = newValue; value = newValue?.string }
     }
 }
+// Only width is observed by the extracted coordinator. Geometry/layout stays
+// outside this suite; avoid CoreGraphics overlay initializer requirements.
+struct FixtureTextBounds {
+    struct Size { var width: CGFloat = 320 }
+    var size = Size()
+    var width: CGFloat { size.width }
+}
 final class UITextView {
     var text = ""
     var font: UIFont? = UIFont()
-    var bounds = CGRect(x: 0, y: 0, width: 320, height: 60)
+    var bounds = FixtureTextBounds()
     var window: NSObject? = NSObject()
     var isFirstResponder = false
     let label = UILabel()

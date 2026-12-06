@@ -27,6 +27,11 @@ enum QuotaVendor: String, Codable, Sendable, CaseIterable {
     case claudeSubscription, anthropicPlatform
     case geminiAPIKey, geminiCodeAssist, antigravity
     case xAI, kimiCode, githubCopilot
+    /// Native services publish existing successful balance requests only.
+    case workBuddy, trae
+
+    /// Native balances are process-memory observations, never disk cache data.
+    var isTransientNativeBalance: Bool { self == .workBuddy || self == .trae }
     /// Xiaomi MiMo: its balance is only exposed to the web console's login
     /// session, never to the `sk-` API key.
     case xiaomiMiMo
@@ -69,6 +74,41 @@ struct QuotaPoolKey: Hashable, Codable, Sendable, RawRepresentable, CustomString
     func encode(to encoder: Encoder) throws {
         var c = encoder.singleValueContainer()
         try c.encode(rawValue)
+    }
+}
+
+/// Pure conversion of an already validated native remaining-credit observation.
+/// Never infer a total, usage, percentage, daily reward or cross-vendor balance.
+/// Kept Foundation-only so the same rules can be exercised by standalone tests.
+enum NativeRemainingQuotaSnapshot {
+    static func make(vendor: QuotaVendor, instanceId: String, remaining: Double?,
+                     now: Date, validBefore: Date? = nil) -> UpstreamQuotaSnapshot? {
+        guard vendor.isTransientNativeBalance, let remaining, remaining.isFinite,
+              remaining >= 0 || (vendor == .trae && remaining == -1),
+              validBefore.map({ $0 > now }) ?? true else { return nil }
+        let unlimited = remaining == -1
+        let amounts: QuotaAmounts?
+        if unlimited {
+            amounts = nil
+        } else {
+            guard let value = Decimal(string: String(remaining), locale: Locale(identifier: "en_US_POSIX")),
+                  !value.isNaN, value >= 0 else { return nil }
+            amounts = QuotaAmounts(total: nil, used: nil, remaining: value)
+        }
+        let subject = QuotaSubjectID(vendor: vendor, accountKey: "instance:\(instanceId)")
+        let provenance = QuotaProvenance(source: .providerDashboardAPI, confidence: .observedClient,
+                                         adapterId: "native.\(vendor.rawValue).remaining",
+                                         endpoint: nil, relayHost: nil)
+        let key = QuotaPoolKey(subject: subject, family: "remaining-credits")
+        let pool = QuotaPool(id: key, subjectId: subject, kind: .prepaidBalance,
+                             unit: .credits(name: nil), vendorLabel: nil, amounts: amounts,
+                             windows: [], verdict: nil, unlimited: unlimited,
+                             provenance: provenance, observedAt: now, validBefore: validBefore)
+        return UpstreamQuotaSnapshot(id: UUID(), subjectId: subject, provenance: provenance,
+                                     capturedAt: now, serverClockOffset: nil, plan: nil,
+                                     pools: [pool], bindings: [QuotaPoolBinding(poolKey: key, target: .subject,
+                                                                             evidence: .assumedSubjectWide)],
+                                     accountAvailable: nil)
     }
 }
 
@@ -214,6 +254,8 @@ struct QuotaPool: Codable, Sendable, Identifiable, Equatable {
     var provenance: QuotaProvenance
     /// Newest of amounts/windows.
     var observedAt: Date
+    /// A known upstream entitlement boundary, exclusive. nil for direct balances.
+    var validBefore: Date? = nil
 
     enum Kind: String, Codable, Sendable {
         /// Money/credits held, can be topped up → never a percent.

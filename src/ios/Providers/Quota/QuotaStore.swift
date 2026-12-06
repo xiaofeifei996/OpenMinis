@@ -70,6 +70,59 @@ enum QuotaCredentialFence {
     }
 }
 
+/// Synchronous config epoch, including endpoint/enable/type ABA transitions.
+/// No QuotaStore initialization, persistence or credential access is needed.
+@MainActor
+enum NativeBalanceConfigurationGate {
+    private static var generations: [String: UUID] = [:]
+    static func generation(_ id: String) -> UUID {
+        if generations[id] == nil { generations[id] = UUID() }
+        return generations[id]!
+    }
+    static func apply(previous: [ProviderInstance], current: [ProviderInstance]) {
+        let before = Dictionary(previous.map { ($0.id, QuotaStore.descriptor(for: $0)) },
+                                uniquingKeysWith: { first, _ in first })
+        let after = Dictionary(current.map { ($0.id, QuotaStore.descriptor(for: $0)) },
+                               uniquingKeysWith: { first, _ in first })
+        for id in Set(before.keys).union(after.keys) {
+            guard before[id] != after[id] else { continue }
+            let native = [before[id], after[id]].compactMap { $0 }.contains {
+                $0.providerKind == .workBuddyChina || $0.providerKind == .workBuddyAI
+                    || $0.providerKind == .trae || $0.providerKind == .traeInternational
+            }
+            if native { generations[id] = UUID() }
+        }
+    }
+}
+
+/// Value fences, not retained validator closures. All checks are credential-free.
+enum NativeBalanceCredentialFence {
+    case workBuddy(WorkBuddyOAuthCredentialGate.Stamp)
+    case trae(TraeCheckInCredentialGate.Stamp, configuration: UUID)
+
+    var vendor: QuotaVendor {
+        switch self { case .workBuddy: return .workBuddy; case .trae: return .trae }
+    }
+    @MainActor func isCurrent(instanceId: String) -> Bool {
+        switch self {
+        case .workBuddy(let stamp):
+            return stamp.instanceId == instanceId && WorkBuddyOAuthCredentialGate.shared.isCurrent(stamp)
+        case .trae(let stamp, let configuration):
+            guard stamp.instanceId == instanceId, TraeCheckInCredentialGate.shared.isCurrent(stamp),
+                  let instance = ProviderConfigStore.shared.instance(for: instanceId) else { return false }
+            return TraeCheckInConfigurationGate.shared.generation(for: instance.traeCheckInConfiguration) == configuration
+        }
+    }
+}
+
+struct NativeBalanceObservation {
+    let id = UUID()
+    let descriptor: QuotaInstanceDescriptor
+    let credentialStamp: UInt64
+    let configuration: UUID
+    let nativeFence: NativeBalanceCredentialFence
+}
+
 @MainActor
 final class QuotaStore: ObservableObject {
     static let shared = QuotaStore()
@@ -97,6 +150,8 @@ final class QuotaStore: ObservableObject {
     // Never persisted: a disk mapping is not proof of the current credential.
     private var validatedStamps: [String: UInt64] = [:]
     private var validatedDescriptors: [String: QuotaInstanceDescriptor] = [:]
+    /// Survives detail visibility, but never identity/config/epoch changes or disk.
+    private var nativeObservations: [String: NativeBalanceObservation] = [:]
     private struct FlightKey: Hashable {
         let subjectId: QuotaSubjectID
         let epoch: UInt64
@@ -126,28 +181,39 @@ final class QuotaStore: ObservableObject {
 
     func subjectId(for instanceId: String) -> QuotaSubjectID? {
         ensureLoaded()
-        return instanceSubjects[instanceId]
+        guard let sid = instanceSubjects[instanceId] else { return nil }
+        if sid.vendor.isTransientNativeBalance, !credentialIsValidated(instanceId) { return nil }
+        return sid
     }
 
-    func subject(_ id: QuotaSubjectID) -> QuotaSubject? { subjects[id] }
+    func subject(_ id: QuotaSubjectID) -> QuotaSubject? {
+        guard nativeSubjectIsReadable(id) else { return nil }
+        return subjects[id]
+    }
+
+    private func nativeSubjectIsReadable(_ id: QuotaSubjectID) -> Bool {
+        !id.vendor.isTransientNativeBalance || subjects[id]?.instanceIds.contains(where: credentialIsValidated) == true
+    }
 
     /// Each canonical pool of a subject exactly once, stable order.
     func pools(of subject: QuotaSubjectID) -> [QuotaPool] {
-        pools.values.filter { $0.subjectId == subject }.sorted { a, b in
+        guard nativeSubjectIsReadable(subject) else { return [] }
+        return pools.values.filter { $0.subjectId == subject }.sorted { a, b in
             if a.kind != b.kind { return Self.kindOrder(a.kind) < Self.kindOrder(b.kind) }
             return a.id.rawValue < b.id.rawValue
         }
     }
 
     func bindings(of subject: QuotaSubjectID) -> [QuotaPoolBinding] {
-        bindings.filter { pools[$0.poolKey]?.subjectId == subject }
+        guard nativeSubjectIsReadable(subject) else { return [] }
+        return bindings.filter { pools[$0.poolKey]?.subjectId == subject }
     }
 
     func isRefreshing(_ instanceId: String) -> Bool { refreshingInstanceIds.contains(instanceId) }
 
     /// Other instances resolving to the same account (for the "don't add them up" note).
     func sharingInstanceIds(for instanceId: String) -> [String] {
-        guard let sid = instanceSubjects[instanceId], let s = subjects[sid] else { return [] }
+        guard let sid = subjectId(for: instanceId), let s = subject(sid) else { return [] }
         return s.instanceIds.filter { $0 != instanceId }.sorted()
     }
 
@@ -155,6 +221,11 @@ final class QuotaStore: ObservableObject {
         ensureLoaded()
         let d = Self.descriptor(for: instance)
         let cap = QuotaAdapterRegistry.adapter(for: d).capability(for: d)
+        if QuotaVendorDetector.vendor(for: d).isTransientNativeBalance {
+            guard instance.isEnabled, credentialIsValidated(instance.id),
+                  let sid = instanceSubjects[instance.id], !pools(of: sid).isEmpty else { return .hidden }
+            return .pools(sid)
+        }
         guard cap.active else { return .unsupported(cap.unsupportedReason ?? .providerTypeUnsupported) }
         if !instance.isEnabled { return .hidden }
         if instanceNotes[instance.id] != nil { return .hidden }
@@ -209,7 +280,7 @@ final class QuotaStore: ObservableObject {
     /// header tag (yellow = low, red = nothing left).
     func subjectLevel(instanceId: String, now: Date = Date()) -> QuotaLevel {
         ensureLoaded()
-        guard let sid = instanceSubjects[instanceId] else { return .normal }
+        guard let sid = subjectId(for: instanceId) else { return .normal }
         return QuotaLevelRules.level(pools(of: sid).map { (poolStatus($0, now: now), $0) })
     }
 
@@ -229,7 +300,8 @@ final class QuotaStore: ObservableObject {
         for pool in pools {
             if (pool.amounts != nil || pool.windows.isEmpty),
                freshness.freshness(ofAmountsIn: pool, now: now) != .expired {
-                deadlines.append(pool.observedAt.addingTimeInterval(freshness.activeAmountsStale + epsilon))
+                let ageExpiry = pool.observedAt.addingTimeInterval(freshness.activeAmountsStale + epsilon)
+                deadlines.append(pool.validBefore.map { min($0, ageExpiry) } ?? ageExpiry)
             }
             for window in pool.windows where freshness.freshness(of: window, now: now) != .expired {
                 let ageExpiry = window.observedAt.addingTimeInterval(freshness.activeWindowStale)
@@ -242,6 +314,9 @@ final class QuotaStore: ObservableObject {
     private func credentialIsValidated(_ instanceId: String) -> Bool {
         guard let current = ProviderConfigStore.shared.instance(for: instanceId),
               validatedDescriptors[instanceId] == Self.descriptor(for: current) else { return false }
+        if instanceSubjects[instanceId]?.vendor.isTransientNativeBalance == true {
+            guard let ticket = nativeObservations[instanceId], nativeObservationIsCurrent(ticket) else { return false }
+        }
         return QuotaCredentialFence.accepts(validated: validatedStamps[instanceId],
             current: ProviderCredentialCache.shared.cheapCredentialStamp(for: instanceId))
     }
@@ -258,7 +333,7 @@ final class QuotaStore: ObservableObject {
     /// The pool that best represents the instance's account in one short line.
     func headline(instanceId: String, now: Date = Date()) -> (pool: QuotaPool, status: PoolStatus)? {
         ensureLoaded()
-        guard let sid = instanceSubjects[instanceId] else { return nil }
+        guard let sid = subjectId(for: instanceId) else { return nil }
         return QuotaHeadline.pick(pools(of: sid), now: now, freshness: freshnessPolicy, thresholds: thresholds)
     }
 
@@ -612,6 +687,55 @@ final class QuotaStore: ObservableObject {
     private func pruneDeletedInstances() {
         let live = Set(ProviderConfigStore.shared.instances.map(\.id))
         for id in instanceSubjects.keys where !live.contains(id) { detach(instanceId: id) }
+    }
+
+    // MARK: - Passive native remaining balances
+
+    /// Call at the actual existing balance send boundary, AFTER token acquisition
+    /// and native identity validation. Never stamp an old record at response time.
+    func beginNativeBalanceObservation(instanceId: String,
+                                       fence: NativeBalanceCredentialFence) -> NativeBalanceObservation? {
+        ensureLoaded()
+        invalidateNativeBalance(instanceId: instanceId)
+        guard let instance = ProviderConfigStore.shared.instance(for: instanceId), instance.isEnabled,
+              instance.credentialType == .oauth, fence.isCurrent(instanceId: instanceId) else { return nil }
+        let descriptor = Self.descriptor(for: instance)
+        guard QuotaVendorDetector.vendor(for: descriptor) == fence.vendor else { return nil }
+        let ticket = NativeBalanceObservation(descriptor: descriptor,
+            credentialStamp: ProviderCredentialCache.shared.cheapCredentialStamp(for: instanceId),
+            configuration: NativeBalanceConfigurationGate.generation(instanceId), nativeFence: fence)
+        nativeObservations[instanceId] = ticket
+        return ticket
+    }
+
+    private func nativeObservationIsCurrent(_ ticket: NativeBalanceObservation) -> Bool {
+        let id = ticket.descriptor.instanceId
+        guard nativeObservations[id]?.id == ticket.id,
+              NativeBalanceConfigurationGate.generation(id) == ticket.configuration,
+              ProviderCredentialCache.shared.cheapCredentialStamp(for: id) == ticket.credentialStamp,
+              let current = ProviderConfigStore.shared.instance(for: id), current.isEnabled,
+              Self.descriptor(for: current) == ticket.descriptor else { return false }
+        return ticket.nativeFence.isCurrent(instanceId: id)
+    }
+
+    /// Invalid input/HTTP/native failure leaves no previous success visible.
+    /// Superseded replies cannot erase a newer flight's observation.
+    func observeNativeBalance(_ ticket: NativeBalanceObservation, remaining: Double?, validBefore: Date? = nil) {
+        let id = ticket.descriptor.instanceId
+        guard nativeObservationIsCurrent(ticket) else { return }
+        guard let snapshot = NativeRemainingQuotaSnapshot.make(vendor: ticket.nativeFence.vendor,
+            instanceId: id, remaining: remaining, now: Date(), validBefore: validBefore) else {
+            invalidateNativeBalance(instanceId: id)
+            return
+        }
+        attach(instanceId: id, to: snapshot.subjectId, maskedKey: "OAuth", stamp: ticket.credentialStamp)
+        QuotaMerge.ingest(snapshot, authoritative: true, pools: &pools, bindings: &bindings)
+        changed(persist: false)
+    }
+
+    func invalidateNativeBalance(instanceId: String) {
+        nativeObservations[instanceId] = nil
+        if instanceSubjects[instanceId]?.vendor.isTransientNativeBalance == true { detach(instanceId: instanceId) }
     }
 
     // MARK: - Passive observation (response headers)

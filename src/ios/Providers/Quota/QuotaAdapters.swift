@@ -56,6 +56,12 @@ struct QuotaInstanceDescriptor: Sendable, Equatable {
 
 enum QuotaVendorDetector {
     static func vendor(for d: QuotaInstanceDescriptor) -> QuotaVendor {
+        // Only supported native default/OAuth instances are passive. Custom
+        // chat endpoints retain the existing relay detection and capability path.
+        if d.isOAuth, d.customBaseURL == nil {
+            if d.providerKind == .workBuddyChina || d.providerKind == .workBuddyAI { return .workBuddy }
+            if d.providerKind == .trae { return .trae }
+        }
         if d.providerKind == .unsupported { return .unknown }
         if d.isOpenCodeChannel { return .openCode }
         if let host = d.customHost {
@@ -325,6 +331,10 @@ enum QuotaAdapterRegistry {
             // [T-quota-relay-probe] The relay's own account ledger, labelled as
             // relay-reported (never as the upstream vendor's balance).
             return RelayQuotaAdapter()
+        case .workBuddy:
+            return NativeBalanceQuotaAdapter(vendor: vendor)
+        case .trae:
+            return NativeBalanceQuotaAdapter(vendor: vendor)
         case .unknown:
             return UnsupportedQuotaAdapter(vendor: vendor, reason: .unknownVendor)
         }
@@ -332,6 +342,20 @@ enum QuotaAdapterRegistry {
 
     static func adapter(for d: QuotaInstanceDescriptor) -> any ProviderQuotaAdapter {
         adapter(for: QuotaVendorDetector.vendor(for: d))
+    }
+}
+
+/// Observation-only: the native stores own request timing and eligibility.
+/// Inactive is intentional; a composer watcher cannot start billing or check-in.
+struct NativeBalanceQuotaAdapter: ProviderQuotaAdapter {
+    let vendor: QuotaVendor
+    var adapterId: String { "native.\(vendor.rawValue).remaining" }
+    func capability(for d: QuotaInstanceDescriptor) -> QuotaCapability {
+        QuotaCapability(active: false, source: .providerDashboardAPI, confidence: .observedClient,
+                        manualRefresh: false, unsupportedReason: nil)
+    }
+    func fetch(_ ctx: QuotaFetchContext) async throws -> QuotaFetchOutcome {
+        throw QuotaFetchError(kind: .unsupportedResponse, detail: "passive native balance only")
     }
 }
 
@@ -868,7 +892,7 @@ enum QuotaConsoleLink {
         // your current usage in the console").
         case .openCode: raw = "https://opencode.ai/auth"
         case .siliconFlow, .geminiAPIKey, .geminiCodeAssist, .antigravity, .xAI, .githubCopilot,
-             .customRelay, .unknown:
+             .workBuddy, .trae, .customRelay, .unknown:
             raw = nil
         }
         return raw.flatMap(URL.init(string:))

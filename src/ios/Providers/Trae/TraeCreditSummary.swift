@@ -31,12 +31,17 @@ struct TraeCreditSummary: Equatable, Sendable {
     let reportedTraeBalance: Amount?
     /// May include Doubao; never assign this to a TRAE endpoint or fallback to status credits.
     let reportedCombinedBalance: Amount?
+    /// Earliest pack start/end/expiry that can change a derived balance. Direct
+    /// source=1 balances are independent of pack details and have no such boundary.
+    let fallbackValidBefore: Date?
+    var balanceValidBefore: Date? { reportedTraeBalance == nil ? fallbackValidBefore : nil }
 
     init(endpoints: [Endpoint: EndpointSummary], reportedTraeBalance: Amount? = nil,
-         reportedCombinedBalance: Amount? = nil) {
+         reportedCombinedBalance: Amount? = nil, fallbackValidBefore: Date? = nil) {
         self.endpoints = endpoints
         self.reportedTraeBalance = reportedTraeBalance
         self.reportedCombinedBalance = reportedCombinedBalance
+        self.fallbackValidBefore = fallbackValidBefore
     }
 
     /// Only complete endpoint balances can supply the pure-TRAE fallback.
@@ -96,6 +101,7 @@ struct TraeCreditSummary: Equatable, Sendable {
             rawPacks = []
         }
         var packs: [Pack] = []
+        var fallbackValidBefore: Date?
         var unknownScope = false
         for raw in rawPacks {
             guard let pack = raw as? [String: Any] else { unknownScope = true; continue }
@@ -112,9 +118,18 @@ struct TraeCreditSummary: Equatable, Sendable {
             // tJ/jR is called WITHOUT isActiveStatus in the actual page.
             // Do not conflate the distinct Active=0 and Active=1 enums.
             var valid = true
+            // Include excluded future packs: their activation also invalidates
+            // the current fallback. Treat end and expire independently so the
+            // earliest known boundary wins, even when both fields are supplied.
+            for value in [base["start_time"], base["end_time"], pack["expire_time"]] {
+                if let time = timestamp(value), time > now.timeIntervalSince1970 {
+                    let date = Date(timeIntervalSince1970: time)
+                    fallbackValidBefore = fallbackValidBefore.map { min($0, date) } ?? date
+                }
+            }
             if let start = timestamp(base["start_time"]), start > now.timeIntervalSince1970 { continue }
-            if let end = timestamp(base["end_time"]) ?? timestamp(pack["expire_time"]),
-               end <= now.timeIntervalSince1970 { continue }
+            if [timestamp(base["end_time"]), timestamp(pack["expire_time"])].compactMap({ $0 })
+                .contains(where: { $0 <= now.timeIntervalSince1970 }) { continue }
             for value in [base["start_time"], base["end_time"], pack["expire_time"]] {
                 if let value, !(value is NSNull), number(value) == nil { valid = false }
             }
@@ -179,7 +194,7 @@ struct TraeCreditSummary: Equatable, Sendable {
             result[endpoint] = EndpointSummary(plan: plan, extra: extra, remaining: remaining)
         }
         return Self(endpoints: result, reportedTraeBalance: reportedTraeBalance,
-                    reportedCombinedBalance: reportedCombinedBalance)
+                    reportedCombinedBalance: reportedCombinedBalance, fallbackValidBefore: fallbackValidBefore)
     }
 
     /// Official find(source === 1): never sum duplicates or skip an invalid first match.

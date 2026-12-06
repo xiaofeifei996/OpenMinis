@@ -793,6 +793,29 @@
         }
       }
     },
+    "No recent balance is available. Refresh remaining credits in the provider details." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : { "stringUnit" : { "state" : "translated", "value" : "Keine aktuellen Guthabendaten verfügbar. Aktualisiere die verbleibenden Credits in den Anbieterdetails." } },
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "No recent balance is available. Refresh remaining credits in the provider details." } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "No hay datos recientes del saldo. Actualiza los créditos restantes en los detalles del proveedor." } },
+        "fil" : { "stringUnit" : { "state" : "translated", "value" : "Walang kamakailang datos ng balanse. I-refresh ang natitirang credits sa mga detalye ng provider." } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Aucun solde récent disponible. Actualisez les crédits restants dans les détails du fournisseur." } },
+        "hr" : { "stringUnit" : { "state" : "translated", "value" : "Nema nedavnih podataka o stanju. Osvježite preostale kredite u pojedinostima pružatelja." } },
+        "id" : { "stringUnit" : { "state" : "translated", "value" : "Data saldo terbaru belum tersedia. Segarkan sisa kredit di detail penyedia." } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "最近の残高データがありません。プロバイダーの詳細で残りのクレジットを更新してください。" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "최근 잔액 데이터가 없습니다. 제공업체 상세 정보에서 남은 크레딧을 새로고침하세요." } },
+        "ms" : { "stringUnit" : { "state" : "translated", "value" : "Tiada data baki terkini. Muat semula baki kredit dalam butiran penyedia." } },
+        "pl" : { "stringUnit" : { "state" : "translated", "value" : "Brak aktualnych danych o saldzie. Odśwież pozostałe kredyty w szczegółach dostawcy." } },
+        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Não há dados recentes de saldo. Atualize os créditos restantes nos detalhes do provedor." } },
+        "ro" : { "stringUnit" : { "state" : "translated", "value" : "Nu sunt disponibile date recente despre sold. Reîmprospătează creditele rămase în detaliile furnizorului." } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Нет актуальных данных о балансе. Обновите оставшиеся кредиты в сведениях о провайдере." } },
+        "th" : { "stringUnit" : { "state" : "translated", "value" : "ยังไม่มีข้อมูลยอดคงเหลือล่าสุด โปรดรีเฟรชเครดิตคงเหลือในรายละเอียดผู้ให้บริการ" } },
+        "tr" : { "stringUnit" : { "state" : "translated", "value" : "Güncel bakiye verisi yok. Sağlayıcı ayrıntılarında kalan kredileri yenileyin." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "暂无近期余额数据，请在服务商详情中刷新剩余积分。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "暫無近期餘額資料，請在服務商詳情中重新整理剩餘積分。" } }
+      }
+    },
     "Remaining credits" : {
       "extractionState" : "manual",
       "localizations" : {

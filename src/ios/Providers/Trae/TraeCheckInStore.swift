@@ -26,6 +26,7 @@ final class TraeCheckInStore: ObservableObject {
     private var resolutions: [String: Resolution] = [:]
     private var preparations: [String: UUID] = [:]
     private var visible: [String: UUID] = [:]
+    private var pendingBalanceObservations: [String: (TraeCheckInEngine.Account, NativeBalanceObservation)] = [:]
     private var restoration: Task<Void, Never>?
     private var preferenceRevision: UInt64 = 0
     private var observations = Set<AnyCancellable>()
@@ -89,6 +90,18 @@ final class TraeCheckInStore: ObservableObject {
         }
         engine.changed = { [weak self] in self?.objectWillChange.send() }
         creditEngine.changed = { [weak self] in self?.objectWillChange.send() }
+        creditEngine.balanceObserved = { [weak self] account, summary in
+            guard let self, let pending = self.pendingBalanceObservations[account.id], pending.0 == account else { return }
+            self.pendingBalanceObservations[account.id] = nil
+            let remaining: Double?
+            switch summary.traeRemainingBalance {
+            case .finite(let value): remaining = value
+            case .unlimited: remaining = -1
+            case nil: remaining = nil
+            }
+            QuotaStore.shared.observeNativeBalance(pending.1, remaining: remaining,
+                                                    validBefore: summary.balanceValidBefore)
+        }
         ProviderConfigStore.shared.$config.dropFirst().sink { [weak self] _ in
             Task { @MainActor in
                 await Task.yield()
@@ -110,10 +123,16 @@ final class TraeCheckInStore: ObservableObject {
     }
     /// Called synchronously via the credential gate and then on MainActor by
     /// shared Keychain helpers. Rotation conservatively revokes observations too.
-    func credentialsReplaced(instanceId: String) { clear(instanceId) }
+    func credentialsReplaced(instanceId: String) {
+        QuotaStore.shared.invalidateNativeBalance(instanceId: instanceId)
+        clear(instanceId)
+    }
     func clear(_ id: String) {
+        // Detail cancellation intentionally leaves an accepted passive balance
+        // in QuotaStore. Its independent native/config/generic gates still apply.
         visible[id] = nil
         preparations[id] = nil
+        pendingBalanceObservations[id] = nil
         resolutions[id] = nil
         engine.reset(id)
         creditEngine.reset(id)
@@ -124,6 +143,7 @@ final class TraeCheckInStore: ObservableObject {
     func suspend() {
         visible.removeAll()
         preparations.removeAll()
+        pendingBalanceObservations.removeAll()
         resolutions.removeAll()
         engine.resetAll()
         creditEngine.resetAll()
@@ -143,6 +163,8 @@ final class TraeCheckInStore: ObservableObject {
         if visible[id] != nil { visible[id] = UUID() }
         let lease = visible[id]
         preparations[id] = nil
+        pendingBalanceObservations[id] = nil
+        QuotaStore.shared.invalidateNativeBalance(instanceId: id)
         creditEngine.reset(id)
         engine.setAutomatic(enabled, id: id)
         preferenceRevision += 1
@@ -178,7 +200,10 @@ final class TraeCheckInStore: ObservableObject {
                     generation: snapshot.stamp.generation, configuration: config) : nil
         resolutions[id] = Resolution(stamp: snapshot.stamp, configuration: config, account: account)
         objectWillChange.send()
-        guard let account else { engine.reset(id); creditEngine.reset(id); return }
+        guard let account else {
+            QuotaStore.shared.invalidateNativeBalance(instanceId: id)
+            engine.reset(id); creditEngine.reset(id); return
+        }
         if intent == .automatic { await engine.enterForeground(id) }
         else { await engine.run(id, intent: intent) }
         // No entitlement request exists in TraeAPI/AccountManager/quota. Reuse
@@ -186,6 +211,7 @@ final class TraeCheckInStore: ObservableObject {
         // AFTER the status/claim/confirmation chain (also after status errors).
         guard !Task.isCancelled, visible[id] == lease, preparations[id] == preparation,
               currentAccount(id) == account else { return }
+        QuotaStore.shared.invalidateNativeBalance(instanceId: id)
         await creditEngine.refresh(id)
     }
     private nonisolated static func load(_ id: String) async -> Snapshot {
@@ -208,6 +234,7 @@ final class TraeCheckInStore: ObservableObject {
     }
     private func request(_ account: TraeCheckInEngine.Account, _ endpoint: Request) async throws -> Wire.Reply {
         try Task.checkCancellation()
+        let balanceCredentialStamp = ProviderCredentialCache.shared.cheapCredentialStamp(for: account.id)
         let snapshot = await Self.load(account.id)
         try Task.checkCancellation()
         guard currentAccount(account.id) == account, snapshot.eligible,
@@ -218,6 +245,21 @@ final class TraeCheckInStore: ObservableObject {
         switch endpoint {
         case .checkIn(let value): request = try Wire.request(value, credential: snapshot.credential)
         case .credits: request = try TraeCreditProtocol.request(credential: snapshot.credential)
+        }
+        let balanceObservation: NativeBalanceObservation?
+        switch endpoint {
+        case .checkIn: balanceObservation = nil
+        case .credits:
+            // Self.load and the native account/gate checks above have finished;
+            // this ticket keeps the exact generic epoch at the send boundary.
+            balanceObservation = ProviderCredentialCache.shared.cheapCredentialStamp(for: account.id) == balanceCredentialStamp
+                ? QuotaStore.shared.beginNativeBalanceObservation(instanceId: account.id,
+                    fence: .trae(snapshot.stamp, configuration: account.configuration)) : nil
+        }
+        switch endpoint {
+        case .checkIn: break
+        case .credits:
+            pendingBalanceObservations[account.id] = balanceObservation.map { (account, $0) }
         }
         let flight = UUID()
         let task = Task {
@@ -242,7 +284,8 @@ final class TraeCheckInStore: ObservableObject {
               fresh.identity == account.identity, fresh.stamp == snapshot.stamp,
               Gate.shared.isCurrent(fresh.stamp) else { throw CancellationError() }
         guard let http = response as? HTTPURLResponse else { throw Wire.Failure.invalidResponse }
-        return Wire.Reply(status: http.statusCode, data: data)
+        let reply = Wire.Reply(status: http.statusCode, data: data)
+        return reply
     }
 }
 

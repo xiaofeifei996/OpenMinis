@@ -52,6 +52,11 @@ final class WorkBuddyCheckInEngine {
     private let transport: Transport
     private let now: () -> Date
     var changed: (() -> Void)?
+    /// Runs once for a new accepted flight, never for coalesced/late waiters.
+    var balanceRefreshStarted: ((Account) -> Void)?
+    /// A successful resource summary accepted by THIS live engine flight only.
+    /// Transport completion, status rewards and restored records cannot invoke it.
+    var balanceObserved: ((Account, Double?) -> Void)?
 
     init(records: [String: Record] = [:], account: @escaping (String) -> Account?,
          now: @escaping () -> Date = Date.init, transport: @escaping Transport) {
@@ -165,6 +170,7 @@ final class WorkBuddyCheckInEngine {
         let id = acc.id
         do {
             guard valid(acc, intent, generation) else { return }
+            balanceRefreshStarted?(acc)
             records[id]?.error = nil
             if acc.region == .international {
                 // Never invoked by the daily scheduler. No daily status endpoint exists.
@@ -199,9 +205,11 @@ final class WorkBuddyCheckInEngine {
             let json = try Self.decode(summary)
             guard Self.code(json) == 0, let data = json["data"] as? [String: Any] else { throw Failure.invalidResponse }
             let credits = WorkBuddyCreditSummary.parse(data)
+            guard valid(acc, intent, generation) else { return }
             records[id]?.credits = credits
             records[id]?.balance = credits.remainingCredits
             records[id]?.retryAfter = nil
+            balanceObserved?(acc, credits.remainingCredits)
         } catch {
             guard valid(acc, intent, generation) else { return }
             // Whitelisted error categories only; no server text, tokens or PII.

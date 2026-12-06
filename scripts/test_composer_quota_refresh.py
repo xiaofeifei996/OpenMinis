@@ -296,6 +296,10 @@ def main():
         check(set(re.findall(r"^import (\w+)", program, re.M)) == {"Foundation"}
               and all(t not in code_mask(program) for t in ["URLSession", "SecItem", "import UIKit"]),
               "generated harness is Foundation-only without network/Keychain entry points")
+        check("var nativeObservations: [String: FixtureNativeObservation] = [:]" in template
+              and 'preconditionFailure("native observation needs the native-composer-credits suite")' in template
+              and "nativeObservations = [:]" in template,
+              "generic-only fixture refuses unverified native observations; native suite covers real tickets")
         registered = re.findall(r"await run\(\"[^\"]+\", (\w+)\)", template)
         check(len(registered) >= 20 and len(registered) == len(set(registered))
               and all("static func " + n + "() async" in template for n in registered),

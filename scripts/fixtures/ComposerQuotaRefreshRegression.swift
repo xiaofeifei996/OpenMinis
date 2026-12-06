@@ -70,8 +70,16 @@ struct FixtureGroup { var memberEntryIds: [String] }
     func group(for id: String) -> FixtureGroup? { groups[id] }
 }
 
+// This suite exercises generic providers. Native票据行为由独立原生余额回归
+// 注入真实实现；这里拒绝任何意外进入原生分支，不能假装它已获验证。
+struct FixtureNativeObservation {}
+
 @MainActor final class QuotaStore {
     static let shared = QuotaStore()
+    var nativeObservations: [String: FixtureNativeObservation] = [:]
+    private func nativeObservationIsCurrent(_ ticket: FixtureNativeObservation) -> Bool {
+        preconditionFailure("native observation needs the native-composer-credits suite")
+    }
     var pools: [QuotaPoolKey: QuotaPool] = [:]
     var bindings: [QuotaPoolBinding] = []
     var instanceSubjects: [String: QuotaSubjectID] = [:]
@@ -94,6 +102,7 @@ struct FixtureGroup { var memberEntryIds: [String] }
     func reset() {
         pools = [:]; bindings = []; instanceSubjects = [:]
         validatedStamps = [:]; validatedDescriptors = [:]; subjectEpochs = [:]
+        nativeObservations = [:]
         loadCalls = 0; networkTriggerCalls = 0
     }
     /*@@STORE@@*/

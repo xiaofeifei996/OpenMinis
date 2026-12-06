@@ -34,11 +34,29 @@ struct QuotaStoreFile: Codable, Equatable {
 
     init() {}
 
+    /// Defense at BOTH serialization boundaries: an unrelated later flush must
+    /// never accidentally persist an in-memory native observation or binding.
+    private var excludingNativeBalances: QuotaStoreFile {
+        var file = self
+        func nativeKey(_ key: QuotaPoolKey) -> Bool {
+            [QuotaVendor.workBuddy, .trae].contains { key.rawValue.hasPrefix($0.rawValue + ":") }
+        }
+        file.subjects.removeAll { $0.id.vendor.isTransientNativeBalance }
+        file.pools.removeAll { $0.subjectId.vendor.isTransientNativeBalance || nativeKey($0.id) }
+        file.bindings.removeAll { nativeKey($0.poolKey) }
+        file.mappings.removeAll { nativeKey($0.poolKey) }
+        file.summaries.removeAll { $0.subjectId.vendor.isTransientNativeBalance }
+        file.instanceSubjects = file.instanceSubjects.filter { !$0.value.vendor.isTransientNativeBalance }
+        // Capability records may belong to custom relay endpoints on these
+        // provider kinds. Passive observations add none; preserve existing ones.
+        return file
+    }
+
     static func encode(_ file: QuotaStoreFile) throws -> Data {
         let enc = JSONEncoder()
         enc.dateEncodingStrategy = .iso8601
         enc.outputFormatting = [.sortedKeys]
-        return try enc.encode(file)
+        return try enc.encode(file.excludingNativeBalances)
     }
 
     /// nil for an unreadable or future-version file. The caller then starts
@@ -48,7 +66,7 @@ struct QuotaStoreFile: Codable, Equatable {
         dec.dateDecodingStrategy = .iso8601
         guard let file = try? dec.decode(QuotaStoreFile.self, from: data),
               file.version <= currentVersion else { return nil }
-        return file
+        return file.excludingNativeBalances
     }
 }
 
@@ -194,6 +212,7 @@ enum QuotaFormat {
     static func shortText(pool: QuotaPool, status: PoolStatus, locale: Locale = .current) -> String? {
         switch pool.kind {
         case .prepaidBalance:
+            if pool.unlimited { return String(format: String(localized: "Balance %@"), "∞") }
             guard let r = pool.amounts?.remaining else { return nil }
             return String(format: String(localized: "Balance %@"), amount(r, unit: pool.unit, locale: locale))
         case .spendCap, .allowance, .usageWindow:
@@ -277,7 +296,10 @@ enum QuotaPickerHintRules {
         let text: String
         let isPercent: Bool
         let usedPercent = status.utilization?.percent
-        if let u = status.utilization {
+        if pool.unlimited {
+            text = "∞"
+            isPercent = false
+        } else if let u = status.utilization {
             text = QuotaFormat.percentUsedText(u.percent)
             isPercent = true
         } else if let r = pool.amounts?.remaining {

@@ -155,6 +155,11 @@ struct ProviderQuotaSection: View {
     // MARK: - Actions
 
     private func canRefresh(_ display: QuotaInstanceDisplay) -> Bool {
+        // Native credit pools are passive observations. Their dedicated
+        // credits section owns refresh; generic quota must not offer a no-op.
+        if QuotaVendorDetector.vendor(for: QuotaStore.descriptor(for: instance)).isTransientNativeBalance {
+            return false
+        }
         switch display {
         case .hidden: return false
         case .unsupported(let reason): return reason == .capabilityProbeFailed

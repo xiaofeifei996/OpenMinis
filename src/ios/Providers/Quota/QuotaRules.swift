@@ -64,6 +64,7 @@ struct QuotaFreshnessPolicy: Sendable {
     init() {}
 
     func freshness(ofAmountsIn pool: QuotaPool, now: Date) -> QuotaFreshness {
+        if let validBefore = pool.validBefore, now >= validBefore { return .expired }
         let age = now.timeIntervalSince(pool.observedAt)
         if age < activeFresh { return .fresh }
         return age <= activeAmountsStale ? .stale : .expired
@@ -140,12 +141,14 @@ enum QuotaStatusRules {
         }
 
         // Non-windowed amounts.
-        var amountStatus: QuotaStatus = .unknown
+        var amountStatus: QuotaStatus = pool.unlimited && pool.kind == .prepaidBalance ? .available : .unknown
         var amountUtil: QuotaUtilization?
         if let amounts = pool.amounts {
             switch pool.kind {
             case .prepaidBalance:
-                if let remaining = amounts.remaining {
+                if pool.unlimited {
+                    amountStatus = .available
+                } else if let remaining = amounts.remaining {
                     if remaining <= 0 {
                         amountStatus = .exhausted
                     } else if case .currency(let code) = pool.unit,
@@ -332,6 +335,7 @@ enum QuotaMerge {
                 existing.amounts = incoming.amounts
                 existing.verdict = incoming.verdict
                 existing.unlimited = incoming.unlimited
+                existing.validBefore = incoming.validBefore
                 existing.provenance = incoming.provenance
             }
             var byId = Dictionary(existing.windows.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })

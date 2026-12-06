@@ -273,12 +273,15 @@ private final class LatencyProbeRace {
 enum ChatOptimizerError: LocalizedError {
     case rewriteFailed(underlying: Error)
     case emptyRewrite
+    case unchangedRewrite
     var errorDescription: String? {
         switch self {
         case .rewriteFailed(let underlying):
             return String(format: AppLocalized("Prompt rewrite failed: %@", comment: "optimize rewrite failure"), underlying.localizedDescription)
         case .emptyRewrite:
             return AppLocalized("The rewrite returned nothing.", comment: "optimize returned nothing")
+        case .unchangedRewrite:
+            return AppLocalized("The model did not change the prompt. Try another model.", comment: "optimize returned the original prompt")
         }
     }
 }
@@ -322,10 +325,14 @@ final class ChatOptimizer {
     /// fan out a duplicate network call.
     private var rewriteInFlight: Set<String> = []
 
-    /// Rewrite `text` into a clearer prompt, yielding each delta as it arrives.
-    /// Cache hits emit the full cached text immediately. If a rewrite for the
-    /// exact same text is already in flight, the caller WAITS for it to land in
-    /// the cache and replays the result.
+    // Includes provider creation and complete stream consumption, not just
+    // time to first token. A timed-out candidate cannot publish partial text.
+    private let rewriteCandidateTimeoutNanoseconds: UInt64 = 20_000_000_000
+
+    /// Rewrite `text` into a clearer prompt, yielding one complete, validated
+    /// result. Candidate deltas stay private so a failed or echoing candidate
+    /// cannot partially replace the composer. Cache hits emit the full result;
+    /// duplicate callers wait for the in-flight result as before.
     func optimizeStreaming(
         _ text: String,
         using entry: ModelEntry
@@ -333,28 +340,39 @@ final class ChatOptimizer {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
 
         return AsyncThrowingStream { continuation in
-            Task { @MainActor in
+            let producer = Task { @MainActor in
+                guard !Task.isCancelled else {
+                    continuation.finish(throwing: CancellationError())
+                    return
+                }
                 if let cached = rewriteCache[trimmed] {
                     continuation.yield(cached)
                     continuation.finish()
                     return
                 }
                 if rewriteInFlight.contains(trimmed) {
-                    // [T-optimize-dedup-wait] A rewrite for this exact text is
-                    // already in flight. Do NOT return empty — wait (bounded) for
-                    // it to land in the cache, then replay the finished rewrite.
-                    for _ in 0..<60 {
-                        try? await Task.sleep(nanoseconds: 100_000_000)
+                    // [T-optimize-dedup-wait] Allow the original request its
+                    // full three-candidate budget. Never call a wait timeout an
+                    // empty successful rewrite, and never swallow cancellation.
+                    let polls = Int(rewriteCandidateTimeoutNanoseconds / 100_000_000) * 3 + 10
+                    for _ in 0..<polls {
+                        do {
+                            try await Task.sleep(nanoseconds: 100_000_000)
+                        } catch {
+                            continuation.finish(throwing: error)
+                            return
+                        }
                         if let c = rewriteCache[trimmed] {
                             continuation.yield(c)
-                            break
+                            continuation.finish()
+                            return
                         }
                         if !rewriteInFlight.contains(trimmed) {
-                            if let c = rewriteCache[trimmed] { continuation.yield(c) }
-                            break
+                            continuation.finish(throwing: ChatOptimizerError.emptyRewrite)
+                            return
                         }
                     }
-                    continuation.finish()
+                    continuation.finish(throwing: URLError(.timedOut))
                     return
                 }
                 rewriteInFlight.insert(trimmed)
@@ -373,34 +391,28 @@ final class ChatOptimizer {
                 }
                 var lastError: Error? = nil
                 var didWriteCache = false
-                for (idx, cand) in candidates.enumerated() {
+                for cand in candidates {
                     do {
                         // [T-optimize-buffer-replay] Collect each candidate's
                         // deltas FIRST and only replay the winner. Streaming
                         // live let a model that echoed the input overwrite the
                         // composer with garbage, and the winner's rewrite got
                         // CONCATENATED onto the loser's.
-                        var deltas: [String] = []
-                        let stream = try await optimizeStreamForCandidate(trimmed, using: cand)
-                        for try await chunk in stream {
-                            if case .text(let delta) = chunk, !delta.isEmpty {
-                                deltas.append(delta)
-                            }
-                        }
-                        let out = deltas.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+                        try Task.checkCancellation()
+                        let out = try await collectRewriteCandidate(trimmed, using: cand)
+                        try Task.checkCancellation()
                         if out.isEmpty {
                             lastError = ChatOptimizerError.emptyRewrite
                             continue
                         }
-                        // [T-optimize-echo] A candidate that echoes the input
-                        // back verbatim didn't rewrite anything. If another
-                        // candidate remains, fall through to it; only accept an
-                        // echo from the LAST candidate.
-                        let isLast = idx == candidates.count - 1
-                        if out == trimmed && !isLast {
+                        // [T-optimize-echo] An echo is not a successful rewrite,
+                        // even from the final candidate. Keep the original input
+                        // and report it instead of silently caching a no-op.
+                        if out == trimmed {
+                            lastError = ChatOptimizerError.unchangedRewrite
                             continue
                         }
-                        for d in deltas { continuation.yield(d) }
+                        continuation.yield(out)
                         if self.rewriteCache.count >= 64 {
                             self.rewriteCache.removeAll(keepingCapacity: true)
                         }
@@ -408,6 +420,10 @@ final class ChatOptimizer {
                         didWriteCache = true
                         break
                     } catch {
+                        if error is CancellationError || Task.isCancelled {
+                            continuation.finish(throwing: CancellationError())
+                            return
+                        }
                         logger.warning("[optimize] candidate \(cand.model.id) failed: \(error.localizedDescription)")
                         lastError = error
                     }
@@ -418,7 +434,64 @@ final class ChatOptimizer {
                     continuation.finish(throwing: lastError ?? ChatOptimizerError.emptyRewrite)
                 }
             }
+            continuation.onTermination = { _ in producer.cancel() }
         }
+    }
+
+    /// Collect one complete candidate behind a cancellable deadline. This is
+    /// deliberately not a task group: an opener that ignores cancellation must
+    /// not hold the UI hostage while the group waits for it to exit.
+    private func rewriteCandidateStream(
+        _ text: String,
+        using entry: ModelEntry
+    ) -> AsyncThrowingStream<String, Error> {
+        let timeout = rewriteCandidateTimeoutNanoseconds
+        return AsyncThrowingStream { continuation in
+            let producer = Task { @MainActor in
+                do {
+                    try Task.checkCancellation()
+                    let stream = try await optimizeStreamForCandidate(text, using: entry)
+                    try Task.checkCancellation()
+                    var deltas: [String] = []
+                    candidateChunks: for try await chunk in stream {
+                        try Task.checkCancellation()
+                        switch chunk {
+                        case .text(let delta) where !delta.isEmpty:
+                            deltas.append(delta)
+                        case .finished:
+                            break candidateChunks
+                        default:
+                            break
+                        }
+                    }
+                    try Task.checkCancellation()
+                    continuation.yield(deltas.joined().trimmingCharacters(in: .whitespacesAndNewlines))
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            let deadline = Task { @MainActor in
+                do {
+                    try await Task.sleep(nanoseconds: timeout)
+                    continuation.finish(throwing: URLError(.timedOut))
+                } catch { /* the producer or consumer finished first */ }
+            }
+            continuation.onTermination = { _ in
+                producer.cancel()
+                deadline.cancel()
+            }
+        }
+    }
+
+    private func collectRewriteCandidate(_ text: String, using entry: ModelEntry) async throws -> String {
+        var result = ""
+        for try await value in rewriteCandidateStream(text, using: entry) {
+            try Task.checkCancellation()
+            result = value
+        }
+        try Task.checkCancellation()
+        return result
     }
 
     /// Drop the cache entry for `text` (e.g. when the user edits the prompt).
@@ -465,12 +538,16 @@ final class ChatOptimizer {
     func optimize(_ text: String, using entry: ModelEntry) async throws -> String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return text }
+        try Task.checkCancellation()
         var acc = ""
         for try await delta in optimizeStreaming(trimmed, using: entry) {
+            try Task.checkCancellation()
             acc += delta
         }
+        try Task.checkCancellation()
         let out = acc.trimmingCharacters(in: .whitespacesAndNewlines)
-        return out.isEmpty ? trimmed : out
+        guard !out.isEmpty else { throw ChatOptimizerError.emptyRewrite }
+        return out
     }
 
     // MARK: Latency speed-test

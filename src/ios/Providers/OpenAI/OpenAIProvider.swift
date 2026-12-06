@@ -896,6 +896,34 @@ final class OpenAIProvider: LLMProvider {
                                 if let usage = self.parseResponsesAPIUsage(event) {
                                     continuation.yield(.usage(usage))
                                 }
+                                switch event["type"] as? String {
+                                case "response.completed":
+                                    // Usage above must precede finish. Responses
+                                    // can keep SSE open after its terminal event;
+                                    // do not wait for EOF or a Chat-style [DONE].
+                                    continuation.yield(.finished(stopReason: "completed"))
+                                    continuation.finish()
+                                    return
+                                case "response.failed":
+                                    let response = event["response"] as? [String: Any]
+                                    let err = response?["error"] as? [String: Any]
+                                    let code = (err?["code"] as? String) ?? "unknown"
+                                    let message = (err?["message"] as? String) ?? "response.failed with no error detail"
+                                    if code == "server_error" || code == "rate_limit_exceeded" {
+                                        throw LLMError.transientError(message: "[\(code)] \(message)")
+                                    }
+                                    throw LLMError.providerError(message: "[\(code)] \(message)")
+                                case "response.incomplete":
+                                    let response = event["response"] as? [String: Any]
+                                    let reason = ((response?["incomplete_details"] as? [String: Any])?["reason"] as? String) ?? "unknown"
+                                    throw LLMError.providerError(
+                                        message: "Response ended incomplete (reason: \(reason))"
+                                            + (reason == "max_output_tokens"
+                                               ? " — output hit max_output_tokens; raise the model's Max Output Tokens or shorten the request."
+                                               : ""))
+                                default:
+                                    break
+                                }
                             }
                         }
                     }

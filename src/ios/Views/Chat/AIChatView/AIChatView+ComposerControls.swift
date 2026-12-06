@@ -93,10 +93,17 @@ extension AIChatView {
         Button {
             Task { await runOptimizePrompt() }
         } label: {
-            Image(systemName: optimizingPrompt ? "arrow.clockwise" : "sparkles")
-                .font(.system(size: 18))
-                .foregroundStyle(optimizingPrompt ? Color.secondary : Color.accentColor)
-                .frame(width: 34, height: 34)
+            Group {
+                if optimizingPrompt {
+                    ProgressView()
+                        .controlSize(.small)
+                } else {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 18))
+                        .foregroundStyle(Color.accentColor)
+                }
+            }
+            .frame(width: 34, height: 34)
         }
         .disabled(optimizingPrompt || vm.inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         .accessibilityLabel(Text("Rewrite prompt"))
@@ -104,31 +111,39 @@ extension AIChatView {
 
     @MainActor
     private func runOptimizePrompt() async {
+        guard !optimizingPrompt else { return }
         let original = vm.inputText
         guard !original.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        optimizingPrompt = true
-        defer { optimizingPrompt = false }
-        // Resolve the active entry; fall back to the session's current entry.
         guard let entry = vm.resolveCurrentEntry() else {
-            AppLogger(category: "ChatOptimizer").warning("[optimize] no active entry; skip")
+            AppLogger(category: "ChatOptimizer").warning("[optimize] no active entry; showing toast")
+            MinisToast.show(AppLocalized("No model selected"), duration: 2.4,
+                            systemImage: "exclamationmark.triangle.fill")
             return
         }
-        // Prompt rewrite is a standalone request, not a conversation turn.
-        // Stream the result back into the composer so the first token appears
-        // well before the rewrite finishes; cache + in-flight dedup make a
-        // repeated tap instant. Only apply while the user hasn't typed more.
+        let originalSessionId = vm.sessionId
+        let originalDraftId = vm.draftId
+        optimizingPrompt = true
+        defer { optimizingPrompt = false }
+        // Candidate responses are already buffered and validated by the
+        // optimizer. Apply the complete winner once, not its first delta:
+        // a partial self-write must not be mistaken for a user's edit.
         do {
-            var accumulated = ""
-            let stream = ChatOptimizer.shared.optimizeStreaming(original, using: entry)
-            for try await delta in stream {
-                accumulated += delta
-                if vm.inputText == original {
-                    vm.inputText = accumulated
-                }
+            let rewritten = try await ChatOptimizer.shared.optimize(original, using: entry)
+            try Task.checkCancellation()
+            guard vm.sessionId == originalSessionId,
+                  vm.draftId == originalDraftId,
+                  vm.resolveCurrentEntry()?.id == entry.id else { return }
+            if vm.inputText == original {
+                vm.inputText = rewritten
             }
         } catch {
-            // [T-optimize-prompt] Surface the failure instead of silently keeping
-            // the original text — the user must know the rewrite didn't happen.
+            // Suppress failures after cancellation or an observed input,
+            // session, draft or selected-entry change. Preserve the composer.
+            guard !(error is CancellationError), !Task.isCancelled,
+                  vm.sessionId == originalSessionId,
+                  vm.draftId == originalDraftId,
+                  vm.resolveCurrentEntry()?.id == entry.id,
+                  vm.inputText == original else { return }
             AppLogger(category: "ChatOptimizer").warning("[optimize] rewrite failed, showing toast: \(error.localizedDescription)")
             MinisToast.show((error as? LocalizedError)?.errorDescription ?? error.localizedDescription,
                             duration: 2.4,

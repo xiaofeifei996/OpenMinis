@@ -16,6 +16,7 @@ on:
       - fix/checkin-card-spacing-20261206
       - fix/checkin-three-functions-20261206
       - fix/checkin-full-notes-20261206
+      - fix/prompt-rewrite-20261206
   pull_request:
     branches:
       - main
@@ -256,6 +257,14 @@ jobs:
       - name: Test chat auto-helpers and live SwiftUI List rendering
         run: |
           python3 scripts/test_chat_optimizer.py
+
+      - name: Test prompt rewrite regression with actual Swift
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/test_prompt_rewrite_regression.py --require-swift
+          python3 scripts/test_openai_simple_completion.py --require-swift
 
       - name: Test clear speed-test menu and UIKit simulator background
         run: python3 scripts/test_speedtest_menu.py

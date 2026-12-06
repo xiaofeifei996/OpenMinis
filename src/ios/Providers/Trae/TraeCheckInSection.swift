@@ -112,7 +112,9 @@ struct TraeCheckInSection: View {
             }
             .foregroundStyle(.secondary)
         }
-        .frame(minHeight: 44)
+        // Same single-line baseline as remaining, check-in and automatic rows.
+        // Keep this a minimum so multiple endpoints and Dynamic Type can expand.
+        .frame(minHeight: 36)
     }
     private func creditValues(_ summary: TraeCreditSummary?,
                               value: @escaping (TraeCreditSummary.EndpointSummary) -> String) -> some View {

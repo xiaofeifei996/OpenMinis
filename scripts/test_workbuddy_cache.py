@@ -88,6 +88,16 @@ check(rows.index('creditRow("Plan credits"') < rows.index('creditRow("Extra cred
       'credits card keeps plan/extra/remaining/action/automatic order')
 check('if let' not in rows and 'if checkedToday &&' not in rows and 'if engine.busy' not in rows,
       'loading/results do not insert or remove credit/action rows')
+check('Base + plan bonus' not in ui and 'Purchased + platform rewards' not in ui
+      and 'Text(detail)' not in ui and 'detail: LocalizedStringKey' not in ui,
+      'plan/extra rows have no category-explanation subtitles')
+row_heights = re.findall(r'\.frame\(minHeight:\s*(\d+)\)', ui)
+check(len(row_heights) == 4 and set(row_heights) == {'36'},
+      'plan/extra/remaining/check-in/automatic share the 36-point minimum content height')
+credit_row = between(ui, 'private func creditRow(', 'private static func amount(')
+check('VStack' not in credit_row and 'Text(title).lineLimit(1)' in credit_row
+      and '.frame(height:' not in ui,
+      'single-line credit titles align with balance; larger text can grow without a fixed height')
 header = between(ui, '} header:', '} footer:')
 check('Text("Credits")' in header and 'arrow.clockwise' in header and 'ZStack' in header and '.frame(width: 24, height: 24)' in header,
       'title-right refresh/spinner occupy one constant slot')

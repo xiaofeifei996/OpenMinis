@@ -136,6 +136,11 @@ check('Text("Work credits")' in ui and 'Text("General credits")' in ui
       "General and Work remain endpoint details, not destinations for all-source total")
 check("statusCredits(" not in ui and 'Text("Check-in status credits")' not in ui,
       "check-in status credits no longer presented as a balance")
+check('Base + plan bonus' not in ui and 'Purchased + platform rewards' not in ui,
+      "TRAE card keeps the same subtitle-free plan/extra layout as WorkBuddy")
+row_heights = re.findall(r'\.frame\(minHeight:\s*(\d+)\)', ui)
+check(len(row_heights) == 5 and set(row_heights) == {'36'} and '.frame(height:' not in ui,
+      "all TRAE credit/action/toggle rows share 36-point minimum height, not clipped fixed heights")
 check('Text("Plan and extra show used / total. Remaining shows TRAE credits; all-source total may include other sources.")' in ui,
       "footer distinguishes used/total details, pure TRAE Remaining and all-source total")
 check('return "—"' in engine and 'return "∞"' in engine

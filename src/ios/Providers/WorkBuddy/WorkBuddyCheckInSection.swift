@@ -22,8 +22,8 @@ struct WorkBuddyCheckInSection: View {
             Section {
                 // Always present, even before identity/status resolves. Missing
                 // fields are unknown (—), never zero or total-minus-remaining.
-                creditRow("Plan credits", detail: "Base + plan bonus", metrics: record?.credits?.plan)
-                creditRow("Extra credits", detail: "Purchased + platform rewards", metrics: record?.credits?.extra)
+                creditRow("Plan credits", metrics: record?.credits?.plan)
+                creditRow("Extra credits", metrics: record?.credits?.extra)
                 HStack {
                     Text("Remaining credits").lineLimit(1)
                     Spacer()
@@ -117,20 +117,19 @@ struct WorkBuddyCheckInSection: View {
         }
     }
 
-    private func creditRow(_ title: LocalizedStringKey, detail: LocalizedStringKey,
+    private func creditRow(_ title: LocalizedStringKey,
                            metrics: WorkBuddyCreditSummary.Metrics?) -> some View {
         HStack {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).lineLimit(1)
-                Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }
+            Text(title).lineLimit(1)
             Spacer()
             Text(String(format: String(localized: "Used %@ / %@"),
                         Self.amount(metrics?.used), Self.amount(metrics?.total)))
                 .foregroundStyle(.secondary).monospacedDigit()
                 .lineLimit(1).minimumScaleFactor(0.8)
         }
-        .frame(minHeight: 44)
+        // Same single-line baseline as remaining, check-in and automatic rows.
+        // Keep this a minimum so Dynamic Type can expand without clipping.
+        .frame(minHeight: 36)
     }
 
     private static func amount(_ value: Double?) -> String {

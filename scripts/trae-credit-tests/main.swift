@@ -416,8 +416,29 @@ struct TraeCreditFixtures {
                 try expect(parse([pack(), p]).endpoints[.general]?.plan.total == .finite(100))
             }
         }
-        try await test("base positive end takes precedence over expire fallback") {
-            try expect(parse([pack(end: 1_800_001_000, expire: 1_799_999_999)]).endpoints[.general]?.remaining == .finite(80))
+        try await test("end and expire independently exclude packs at the earliest boundary") {
+            for candidate in [
+                pack(end: 1_800_001_000, expire: 1_799_999_999),
+                pack(end: 1_799_999_999, expire: 1_800_001_000),
+                pack(end: 1_800_001_000, expire: 1_800_000_000),
+                pack(end: 1_800_000_000, expire: 1_800_001_000)
+            ] {
+                let value = try parse([pack(), candidate])
+                try expect(value.endpoints[.general]?.plan.total == .finite(100)
+                    && value.endpoints[.general]?.remaining == .finite(80),
+                    "an expired pack remained usable because its other boundary was future")
+                try expect(parse([candidate]).traeRemainingBalance == nil,
+                           "an independently expired pack supplied a fallback balance")
+            }
+            for candidate in [
+                pack(end: 1_800_001_000, expire: 1_800_000_500),
+                pack(end: 1_800_000_500, expire: 1_800_001_000)
+            ] {
+                let value = try parse([candidate])
+                try expect(value.traeRemainingBalance == .finite(80)
+                    && value.balanceValidBefore == fixedNow.addingTimeInterval(500),
+                    "future pack fallback did not use the earliest end or expire boundary")
+            }
         }
         try await test("not yet started packs excluded and invalid dates unknown") {
             try expect(parse([pack(), pack(start: 1_800_001_000)]).endpoints[.general]?.plan.total == .finite(100))

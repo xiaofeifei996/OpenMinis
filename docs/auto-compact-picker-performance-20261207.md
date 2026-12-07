@@ -67,6 +67,27 @@ python3 scripts/test_model_picker_performance.py --require-swift --emit-dir buil
 
 行为边界：挂起只影响流式正文/快照的 UI 落地，不取消请求、不改 SSE 解析、不缓冲丢弃工具事件；网络与持久化路径未变。断言覆盖 sheet 块内的接线、恢复必须走 chokepoint（flush + clear + republish，防止被改成裸置 `false` 丢内容）以及离开页面的配对清理。
 
+## 挂起只挡住文字还不够：下层列表仍在布局（`9cf6d09`）
+
+用户反馈装了 `4f95ab3` 之后“跑任务时滑动模型列表还是卡”。`[T-picker-open-suspend]` 本身没写错，但覆盖面不够：它只挡住了 `setStreamingTextBlockContent` 这条**正文写入**路径。`.sheet` 下面的 `UICollectionView` 并没有被卸载，流式的每个 tick 仍然带着一批主线程工作进来，而这些帧正好就是 picker 的 `List` 在滚动的那批帧：
+
+| 仍会执行的路径 | 每 tick 的代价 |
+| --- | --- |
+| `flushStreamingLayout` → `layout.invalidateLayout()` | 整张列表重新走一遍 `CollectionViewLayout`（含自测量），自动滚动时 100 ms 一次 |
+| `scheduleCoalescedScroll` → `scrollToBottomNow` | 80 ms 合并后写 `contentOffset`，必要时同步布局 |
+| `contentSize` KVO 的 `delta > 0` 分支 | `absorbPendingComposerShrink` + 直接写 `contentOffset`，内容每增长一帧就一次 |
+| `updateUIViewController` → `applySubViewportCompensation` | 每次 SwiftUI 重渲染都同步 `layoutIfNeeded` + 写 inset/offset（未完整测量的列表上尤其贵） |
+| `.thinkingDelta` 周期 flush、`.toolInputDelta` 预览 | 子块是 `ObservableObject`，赋值即发布，隐藏的聊天 body 全量重算 |
+| `scrollToBottomSignal` 订阅 | 每次信号一次同步 `scrollToBottomNow` |
+
+处理方式仍是同一个闸门 `streamingUIUpdatesSuspended`，只是把它接到真正耗时的四（六）处，并新增 `pendingStreamingLayoutOnResume`：
+
+- 挂起期间 `flushStreamingLayout` 记下“漏了一次”，直接返回；恢复 hook 里强制跑一次 flush（`lastStreamingLayoutTime = .distantPast`），让挂起窗口内落地的正文补上 invalidate + pin。否则会出现“文字已写入、行高还是旧的”。
+- `scheduleCoalescedScroll`、`scrollToBottomSignal`、`contentSize` 的钉底分支、`applySubViewportCompensation` 在挂起时跳过。恢复后 `objectWillChange.send()` 触发一次真实重渲染，`updateUIViewController` 会重新执行补偿；快照与 pin 由既有 resume 路径补齐。
+- `.thinkingDelta` 的周期 flush 在挂起时直接跳过（缓冲本身不清空，`.done`/后续 flush 仍会输出全文）；`.toolInputDelta` 保留写入但跳过显式发布与 `scrollToBottomSignal`。
+
+没有新造状态机、没有改动请求/SSE 解析/持久化，也没有降低任何既有回归。新增 6 条静态断言分别钉住这六个闸门与恢复补刷，`test_model_picker_performance.py --static-only` 为 51/51。
+
 ## 边界
 
-本机无 Swift/Xcode 时仅提供静态及提取证据。未取得用户设备 Instruments/滚动帧时间数据，也未调用真实服务商或签到接口。基线 d87760f 的既有成功 CI/安装包不代表此修复已编译通过。
+本机无 Swift/Xcode 时仅提供静态及提取证据。未取得用户设备 Instruments/滚动帧时间数据，也未调用真实服务商或签到接口。基线 d87760f 的既有成功 CI/安装包不代表此修复已编译通过。`9cf6d09` 目前只在本地分支，尚未推送、未触发 CI、未出新 IPA；上一版 `4f95ab3` 的 Swift 回归 job 七次均因 GitHub macOS runner 容量取消，整条 CI 尚未全绿。

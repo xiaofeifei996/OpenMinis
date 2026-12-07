@@ -372,6 +372,13 @@ final class QuotaStore: ObservableObject {
         discardChangedIdentity(instanceId)
         guard let instance = ProviderConfigStore.shared.instance(for: instanceId), instance.isEnabled else { return }
         let d = Self.descriptor(for: instance)
+        // Native balances keep observation-only adapters. Route their read-only
+        // transport BEFORE the generic capability guard; otherwise picker
+        // watchers silently stop without ever requesting a fresh balance.
+        if QuotaVendorDetector.vendor(for: d).isTransientNativeBalance {
+            NativeBalanceRefreshCoordinator.shared.refreshIfDue(instanceId: instanceId, reason: reason)
+            return
+        }
         guard QuotaAdapterRegistry.adapter(for: d).capability(for: d).active else { return }
         if credentialIsValidated(instanceId), let sid = instanceSubjects[instanceId],
            !QuotaRefreshGate.decide(subjects[sid]?.lastRefresh, now: Date(), forced: false,
@@ -396,6 +403,12 @@ final class QuotaStore: ObservableObject {
             return .notConfigured(.instanceDisabled)
         }
         let d = Self.descriptor(for: instance)
+        if QuotaVendorDetector.vendor(for: d).isTransientNativeBalance {
+            guard instance.isEnabled else { return note(instanceId, .instanceDisabled) }
+            discardChangedIdentity(instanceId)
+            return await NativeBalanceRefreshCoordinator.shared.refresh(instanceId: instanceId,
+                                                                         forced: forced, reason: reason)
+        }
         let adapter = QuotaAdapterRegistry.adapter(for: d)
         guard adapter.capability(for: d).active else { return .unsupported }
         guard instance.isEnabled else { return note(instanceId, .instanceDisabled) }
@@ -834,6 +847,7 @@ final class QuotaStore: ObservableObject {
     }
 
     private func becameActive() {
+        NativeBalanceRefreshCoordinator.shared.becameActive()
         foregroundTask?.cancel()
         foregroundTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(Self.postForegroundSettle * 1_000_000_000))
@@ -865,6 +879,7 @@ final class QuotaStore: ObservableObject {
     }
 
     private func resignedActive() {
+        NativeBalanceRefreshCoordinator.shared.resignedActive()
         foregroundTask?.cancel()
         foregroundTask = nil
         flushPersist()
@@ -883,6 +898,14 @@ final class QuotaStore: ObservableObject {
             // (credentialsChanged clears the note).
             guard instanceNotes[instance.id] == nil else { return false }
             let d = Self.descriptor(for: instance)
+            if QuotaVendorDetector.vendor(for: d).isTransientNativeBalance {
+                // Do not wake every native account on every foreground tick.
+                // Only a visible watcher or an instance recently viewed is
+                // selected; chat consumption has its own fenced dirty trigger.
+                let recent = lastViewed[instance.id].map { now.timeIntervalSince($0) < Self.recentUseWindow } ?? false
+                return NativeBalanceRequestContext.make(instance: instance) != nil
+                    && (isWatched(instance.id) || recent)
+            }
             guard QuotaAdapterRegistry.adapter(for: d).capability(for: d).active else { return false }
             // Skip without a Keychain read when the known subject is not due.
             if credentialIsValidated(instance.id), let sid = instanceSubjects[instance.id],

@@ -13,6 +13,7 @@ final class WorkBuddyCheckInStore: ObservableObject {
     private var restored = false
     private var revision: UInt64 = 0
     private var persisted: [String: WorkBuddyCheckInEngine.Record] = [:]
+    private var balanceRefreshLeases: [String: UUID] = [:]
     private var pendingBalanceObservations: [String: (WorkBuddyCheckInEngine.Account, NativeBalanceObservation)] = [:]
     private let session: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
@@ -58,6 +59,18 @@ final class WorkBuddyCheckInStore: ObservableObject {
     }()
 
     private func publish() {
+        // Engine.changed fires immediately after an accepted flight is installed
+        // and again after that exact flight is removed/cancelled. Tie ownership
+        // to engine busy state, NOT a coalesced observer's await/cancellation.
+        for id in Set(engine.records.keys).union(balanceRefreshLeases.keys) {
+            if engine.busy(id) {
+                if balanceRefreshLeases[id] == nil {
+                    balanceRefreshLeases[id] = NativeBalanceRefreshCoordinator.shared.beginCheckIn(instanceId: id)
+                }
+            } else if let lease = balanceRefreshLeases.removeValue(forKey: id) {
+                NativeBalanceRefreshCoordinator.shared.endCheckIn(instanceId: id, lease: lease)
+            }
+        }
         objectWillChange.send()
         // Busy/observer notifications do not encode/write unchanged records.
         guard restored, engine.records != persisted else { return }

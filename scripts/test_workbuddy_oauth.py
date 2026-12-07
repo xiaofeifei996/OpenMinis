@@ -88,9 +88,26 @@ if not compiler:
     sys.exit(1 if '--require-swift' in sys.argv else 0)
 with tempfile.TemporaryDirectory(prefix='workbuddy-oauth-offline-') as tmp:
     binary = Path(tmp) / 'oauth-tests'
+    # Real legacy fixture is scripts/workbuddy-oauth-tests/main.swift (NOT a
+    # scripts/fixtures/WorkBuddyOAuthRegression.swift). Do not rewrite or replace
+    # its 18+ cases. The exact production manager's new default persist closure
+    # needs this app-only symbol to typecheck, even though every legacy manager
+    # injects persist. Trap on access: it must never silently fake a runtime pass.
+    cache_stub = Path(tmp) / 'OfflineProviderCredentialCache.swift'
+    cache_stub.write_text('''// Explicit offline FAKE; legacy injected sinks must not use it.
+import Foundation
+enum ProviderCredentialCache {
+    static let shared = Adapter()
+    struct Adapter: Sendable {
+        func cheapCredentialStamp(for id: String) -> UInt64 {
+            fatalError("unexpected default credential cache access in legacy OAuth fixture")
+        }
+    }
+}
+''')
     sources = ['WorkBuddyRegion.swift', 'WorkBuddyCreditSummary.swift', 'WorkBuddyCheckInEngine.swift', 'WorkBuddyOAuthCredentialGate.swift',
                'WorkBuddyChinaOAuthFlow.swift', 'WorkBuddyChinaOAuthManager.swift', 'WorkBuddyCheckInOAuthError.swift']
     subprocess.run([compiler, '-swift-version', '5', '-parse-as-library',
-                    *[str(WB / name) for name in sources], str(ROOT / 'scripts/workbuddy-oauth-tests/main.swift'),
+                    *[str(WB / name) for name in sources], str(cache_stub), str(ROOT / 'scripts/workbuddy-oauth-tests/main.swift'),
                     '-o', str(binary)], check=True, timeout=180)
     subprocess.run([str(binary)], check=True, timeout=90)

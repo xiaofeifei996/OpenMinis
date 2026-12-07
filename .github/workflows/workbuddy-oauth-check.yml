@@ -22,6 +22,7 @@ on:
       - feature/native-composer-credits-20261206
       - feature/auto-compact-100-turns-20261206
       - fix/native-checkin-balance-live-20261207
+      - fix/native-balance-live-refresh-20261207
   pull_request:
     branches:
       - main
@@ -52,6 +53,32 @@ jobs:
         run: |
           xcodebuild -version
           swift --version
+
+      - name: Test independent native balance refresh with actual Swift
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/native-balance-live-refresh
+          python3 scripts/test_native_balance_live_refresh.py --require-swift --emit-dir build/native-balance-live-refresh 2>&1 | tee build/native-balance-live-refresh/tests.log
+          for file in \
+            src/ios/Providers/Quota/NativeBalanceRefreshCoordinator.swift \
+            src/ios/Providers/Quota/QuotaStore.swift \
+            src/ios/Providers/LLMProviderFactory.swift \
+            src/ios/Providers/OpenAI/OpenAIProvider.swift \
+            src/ios/Providers/WorkBuddy/WorkBuddyCheckInStore.swift \
+            src/ios/Providers/Trae/TraeCheckInStore.swift
+          do
+            swiftc -frontend -parse "$file"
+          done
+
+      - name: Upload independent native balance refresh evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-balance-live-refresh-${{ github.sha }}
+          path: build/native-balance-live-refresh/
+          if-no-files-found: error
 
       - name: Test live native check-in balances with actual Swift
         timeout-minutes: 10

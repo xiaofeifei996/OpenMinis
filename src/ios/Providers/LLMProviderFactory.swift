@@ -454,6 +454,9 @@ enum LLMProviderFactory {
                 appendV1Suffix: false
             )
         }
+        // Eligibility belongs to the construction instance (OAuth + canonical
+        // native endpoint), not the currently selected model at response time.
+        provider.nativeBalanceContext = NativeBalanceRequestContext.make(instance: instance)
         provider.customBaseURL = instance.effectiveCustomBaseURL ?? region.chatBase
         provider.appendV1Suffix = false
         provider.extraHeaders.merge([
@@ -732,6 +735,8 @@ enum LLMProviderFactory {
                 _ = try await TraeAccountManager.shared.validAccessToken(
                     instanceId: iid, expectedSite: expectedSite, forceRefresh: true)
             }
+            // A manual-token provider is not the managed native billing account.
+            provider.nativeBalanceContext = NativeBalanceRequestContext.make(instance: instance)
         }
         provider.authHeaderName = "Authorization"
         provider.authHeaderPrefix = "Cloud-IDE-JWT "

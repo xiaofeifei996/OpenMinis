@@ -26,6 +26,7 @@ final class TraeCheckInStore: ObservableObject {
     private var resolutions: [String: Resolution] = [:]
     private var preparations: [String: UUID] = [:]
     private var visible: [String: UUID] = [:]
+    private var balanceRefreshLeases: [String: UUID] = [:]
     private var pendingBalanceObservations: [String: (TraeCheckInEngine.Account, NativeBalanceObservation)] = [:]
     private var restoration: Task<Void, Never>?
     private var preferenceRevision: UInt64 = 0
@@ -136,7 +137,12 @@ final class TraeCheckInStore: ObservableObject {
         resolutions[id] = nil
         engine.reset(id)
         creditEngine.reset(id)
+        releaseBalanceLease(id)
         objectWillChange.send()
+    }
+    private func releaseBalanceLease(_ id: String) {
+        guard let lease = balanceRefreshLeases.removeValue(forKey: id) else { return }
+        NativeBalanceRefreshCoordinator.shared.endCheckIn(instanceId: id, lease: lease)
     }
     /// Called when leaving foreground. Returning never restores an old "signed"
     /// flag based on local date. Only a fresh status query can establish it.
@@ -147,6 +153,7 @@ final class TraeCheckInStore: ObservableObject {
         resolutions.removeAll()
         engine.resetAll()
         creditEngine.resetAll()
+        for id in Array(balanceRefreshLeases.keys) { releaseBalanceLease(id) }
         objectWillChange.send()
     }
     /// Detail-only scheduling: no application-wide hook or timer is installed.
@@ -167,6 +174,7 @@ final class TraeCheckInStore: ObservableObject {
         QuotaStore.shared.invalidateNativeBalance(instanceId: id)
         creditEngine.reset(id)
         engine.setAutomatic(enabled, id: id)
+        releaseBalanceLease(id)
         preferenceRevision += 1
         let revision = preferenceRevision
         Task {
@@ -203,6 +211,11 @@ final class TraeCheckInStore: ObservableObject {
         guard let account else {
             QuotaStore.shared.invalidateNativeBalance(instanceId: id)
             engine.reset(id); creditEngine.reset(id); return
+        }
+        let balanceLease = NativeBalanceRefreshCoordinator.shared.beginCheckIn(instanceId: id)
+        balanceRefreshLeases[id] = balanceLease
+        defer {
+            if balanceRefreshLeases[id] == balanceLease { releaseBalanceLease(id) }
         }
         // This preparation owns the refresh. Revoke both presentation paths
         // BEFORE status/claim suspends; cancellation or a failed confirmation

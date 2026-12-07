@@ -411,6 +411,7 @@
 		E5QTA03B /* QuotaAdapters.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5QTA03F /* QuotaAdapters.swift */; };
 		E5QTA04B /* QuotaPersistence.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5QTA04F /* QuotaPersistence.swift */; };
 		E5QTA05B /* QuotaStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5QTA05F /* QuotaStore.swift */; };
+		E5QTA09B /* NativeBalanceRefreshCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5QTA09F /* NativeBalanceRefreshCoordinator.swift */; };
 		E5QTA06B /* ProviderQuotaSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5QTA06F /* ProviderQuotaSection.swift */; };
 		E5QTA07B /* QuotaPickerHints.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5QTA07F /* QuotaPickerHints.swift */; };
 		E5QTA08B /* QuotaDetailSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5QTA08F /* QuotaDetailSheet.swift */; };
@@ -1269,6 +1270,7 @@
 		E5QTA03F /* QuotaAdapters.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuotaAdapters.swift; sourceTree = "<group>"; };
 		E5QTA04F /* QuotaPersistence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuotaPersistence.swift; sourceTree = "<group>"; };
 		E5QTA05F /* QuotaStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuotaStore.swift; sourceTree = "<group>"; };
+		E5QTA09F /* NativeBalanceRefreshCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeBalanceRefreshCoordinator.swift; sourceTree = "<group>"; };
 		E5QTA06F /* ProviderQuotaSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderQuotaSection.swift; sourceTree = "<group>"; };
 		E5QTA07F /* QuotaPickerHints.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuotaPickerHints.swift; sourceTree = "<group>"; };
 		E5QTA08F /* QuotaDetailSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuotaDetailSheet.swift; sourceTree = "<group>"; };
@@ -2281,6 +2283,7 @@
 				E5QTA03F /* QuotaAdapters.swift */,
 				E5QTA04F /* QuotaPersistence.swift */,
 				E5QTA05F /* QuotaStore.swift */,
+				E5QTA09F /* NativeBalanceRefreshCoordinator.swift */,
 			);
 			path = Quota;
 			sourceTree = "<group>";
@@ -3605,6 +3608,7 @@
 				E5QTA03B /* QuotaAdapters.swift in Sources */,
 				E5QTA04B /* QuotaPersistence.swift in Sources */,
 				E5QTA05B /* QuotaStore.swift in Sources */,
+				E5QTA09B /* NativeBalanceRefreshCoordinator.swift in Sources */,
 				E5QTA06B /* ProviderQuotaSection.swift in Sources */,
 				E5QTA07B /* QuotaPickerHints.swift in Sources */,
 				E5QTA08B /* QuotaDetailSheet.swift in Sources */,

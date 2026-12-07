@@ -149,6 +149,9 @@ final class OpenAIProvider: LLMProvider {
     /// [T-quota-codex-subscription] Provider instance of a Codex OAuth provider,
     /// so a reply's `x-codex-*` usage headers update that instance's quota.
     var quotaInstanceId: String?
+    /// Immutable factory identity for native read-only balance refreshes. Never
+    /// derive request ownership from whichever model is selected at completion.
+    var nativeBalanceContext: NativeBalanceRequestContext?
     /// Optional custom API base URL for proxy services (e.g. "https://my-proxy.com").
     var customBaseURL: String?
     /// When false, customBaseURL is used verbatim without appending "/v1".
@@ -703,7 +706,7 @@ final class OpenAIProvider: LLMProvider {
         }
 
         let serialized = messages.map { useChat ? Self.openAIMessageDict($0) : Self.responsesAPIMessageDict($0) }
-        let request = try await buildRequest(
+        let prepared = try await buildRequest(
             systemPrompt: systemPrompt,
             messages: serialized,
             tools: nil,
@@ -711,7 +714,17 @@ final class OpenAIProvider: LLMProvider {
             stream: false
         )
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let consumption = try await Self.captureNativeBalanceRequest(
+            context: prepared.nativeContext, credentialStamp: prepared.credentialStamp)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await URLSession.shared.data(for: prepared.request)
+        } catch {
+            await Self.finishNativeBalanceRequest(consumption)
+            throw error
+        }
+        await Self.finishNativeBalanceRequest(consumption)
         let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
 
         guard (200..<300).contains(statusCode) else {
@@ -779,7 +792,7 @@ final class OpenAIProvider: LLMProvider {
     ) async throws -> AsyncThrowingStream<LLMStreamChunk, Error> {
         let useChat = usesChatCompletionsAPI
         let serialized = messages.map { useChat ? Self.openAIMessageDict($0) : Self.responsesAPIMessageDict($0) }
-        let request = try await buildRequest(
+        let prepared = try await buildRequest(
             systemPrompt: systemPrompt,
             messages: serialized,
             tools: nil,
@@ -790,19 +803,23 @@ final class OpenAIProvider: LLMProvider {
         // [T-ios-stream-connection-reuse] Own session for this stream; see
         // `makeStreamingSession()`. Invalidated on every exit path below so the
         // connection is torn down rather than returned to a long-lived pool.
+        let consumption = try await Self.captureNativeBalanceRequest(
+            context: prepared.nativeContext, credentialStamp: prepared.credentialStamp)
         let session = makeStreamingSession()
         let byteStream: URLSession.AsyncBytes
         let response: URLResponse
         do {
-            (byteStream, response) = try await session.bytes(for: request)
+            (byteStream, response) = try await session.bytes(for: prepared.request)
         } catch {
             session.finishTasksAndInvalidate()
+            await Self.finishNativeBalanceRequest(consumption)
             throw error
         }
         let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
 
         if statusCode == 401, retryUnauthorized, let refresh = oauthRefreshOnUnauthorized {
             session.finishTasksAndInvalidate()
+            await Self.finishNativeBalanceRequest(consumption)
             try await refresh()
             return try await streamMessage(messages: messages, systemPrompt: systemPrompt,
                                            maxTokens: maxTokens, temperature: temperature,
@@ -815,8 +832,15 @@ final class OpenAIProvider: LLMProvider {
         }
         if !(200..<300).contains(statusCode) {
             var body = ""
-            for try await line in byteStream.lines { body += line }
+            do {
+                for try await line in byteStream.lines { body += line }
+            } catch {
+                session.finishTasksAndInvalidate()
+                await Self.finishNativeBalanceRequest(consumption)
+                throw error
+            }
             session.finishTasksAndInvalidate()
+            await Self.finishNativeBalanceRequest(consumption)
             throw mapHTTPError(statusCode: statusCode, body: body)
         }
 
@@ -825,7 +849,8 @@ final class OpenAIProvider: LLMProvider {
                 do {
                     continuation.yield(.started)
                     let isTrae = self.streamTranslator != nil
-                    let lines = self.responseLines(byteStream, session: session, translateTrae: isTrae)
+                    let lines = self.responseLines(byteStream, session: session, translateTrae: isTrae,
+                                                   nativeConsumption: consumption)
                     for try await line in lines {
                         // Tolerate `data:` with or without the optional space
                         // — see OpenAIAgentProvider.ssePayload for context
@@ -1111,13 +1136,15 @@ final class OpenAIProvider: LLMProvider {
 
         let isCodexOAuth = isResponsesAPI && !forceResponsesAPI && isOAuth && customBaseURL == nil
         let observationInstanceId = quotaInstanceId
+        let nativeContext = nativeBalanceContext
         var quotaCredentialStamp: UInt64?
         let token: String
 
         if isResponsesAPI && isCodexOAuth {
             url = URL(string: "https://chatgpt.com/backend-api/codex/responses")!
             request = URLRequest(url: url)
-            let acquired = try await QuotaObservationSink.credentialForRequest(instanceId: observationInstanceId) {
+            let acquired = try await QuotaObservationSink.credentialForRequest(
+                instanceId: nativeContext?.instanceId ?? observationInstanceId) {
                 try await self.getToken()
             }
             token = acquired.token
@@ -1158,7 +1185,11 @@ final class OpenAIProvider: LLMProvider {
                 url = try requireEndpointURL(defaultPath: "/responses")
             }
             request = URLRequest(url: url)
-            token = try await getToken()
+            let acquired = try await QuotaObservationSink.credentialForRequest(instanceId: nativeContext?.instanceId) {
+                try await self.getToken()
+            }
+            token = acquired.token
+            quotaCredentialStamp = acquired.stamp
             applyKeyAuth(&request, token: token)
         } else {
             // [T-ios-azure-openai] Azure chat-completions variant.
@@ -1168,7 +1199,11 @@ final class OpenAIProvider: LLMProvider {
                 url = try requireEndpointURL(defaultPath: "/chat/completions")
             }
             request = URLRequest(url: url)
-            token = try await getToken()
+            let acquired = try await QuotaObservationSink.credentialForRequest(instanceId: nativeContext?.instanceId) {
+                try await self.getToken()
+            }
+            token = acquired.token
+            quotaCredentialStamp = acquired.stamp
             applyKeyAuth(&request, token: token)
         }
 
@@ -1241,6 +1276,8 @@ final class OpenAIProvider: LLMProvider {
         // [T-ios-stream-connection-reuse] Own session for this stream; see
         // `makeStreamingSession()`. This is the agent loop's request path — the
         // one the 22:11 stall happened on.
+        let consumption = try await Self.captureNativeBalanceRequest(
+            context: nativeContext, credentialStamp: quotaCredentialStamp)
         let session = makeStreamingSession()
         let byteStream: URLSession.AsyncBytes
         let response: URLResponse
@@ -1248,6 +1285,7 @@ final class OpenAIProvider: LLMProvider {
             (byteStream, response) = try await session.bytes(for: request)
         } catch {
             session.finishTasksAndInvalidate()
+            await Self.finishNativeBalanceRequest(consumption)
             throw error
         }
         let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
@@ -1260,6 +1298,7 @@ final class OpenAIProvider: LLMProvider {
 
         if statusCode == 401, retryUnauthorized, let refresh = oauthRefreshOnUnauthorized {
             session.finishTasksAndInvalidate()
+            await Self.finishNativeBalanceRequest(consumption)
             try await refresh()
             return try await streamRaw(body: body, isResponsesAPI: isResponsesAPI,
                                        retryUnauthorized: false)
@@ -1270,13 +1309,21 @@ final class OpenAIProvider: LLMProvider {
         }
         if !(200..<300).contains(statusCode) {
             var body = ""
-            for try await line in byteStream.lines { body += line }
+            do {
+                for try await line in byteStream.lines { body += line }
+            } catch {
+                session.finishTasksAndInvalidate()
+                await Self.finishNativeBalanceRequest(consumption)
+                throw error
+            }
             session.finishTasksAndInvalidate()
+            await Self.finishNativeBalanceRequest(consumption)
             throw mapHTTPError(statusCode: statusCode, body: body)
         }
 
         let lineStream = responseLines(byteStream, session: session,
-                                       translateTrae: streamTranslator != nil && !isResponsesAPI)
+                                       translateTrae: streamTranslator != nil && !isResponsesAPI,
+                                       nativeConsumption: consumption)
         return (lineStream, statusCode)
     }
 
@@ -1285,7 +1332,8 @@ final class OpenAIProvider: LLMProvider {
     private func responseLines(
         _ bytes: URLSession.AsyncBytes,
         session: URLSession,
-        translateTrae: Bool
+        translateTrae: Bool,
+        nativeConsumption: NativeBalanceConsumption?
     ) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
@@ -1307,6 +1355,9 @@ final class OpenAIProvider: LLMProvider {
                 } catch {
                     continuation.finish(throwing: error)
                 }
+                // Both streaming callers transfer their sole finish ownership
+                // to the network pump, never the header return / parser pump.
+                await Self.finishNativeBalanceRequest(nativeConsumption)
             }
             continuation.onTermination = { _ in
                 task.cancel()
@@ -1328,13 +1379,45 @@ final class OpenAIProvider: LLMProvider {
         return false
     }
 
+    /// A request and the identity sampled around the SAME token acquisition.
+    /// Keep these together across async extraAuthHeaders/body construction;
+    /// never sample a new stamp for an already-built Authorization header.
+    private struct PreparedChatRequest {
+        let request: URLRequest
+        let nativeContext: NativeBalanceRequestContext?
+        let credentialStamp: UInt64?
+    }
+
+    private static func captureNativeBalanceRequest(
+        context: NativeBalanceRequestContext?, credentialStamp: UInt64?
+    ) async throws -> NativeBalanceConsumption? {
+        guard let context else { return nil }
+        try Task.checkCancellation()
+        let consumption = await MainActor.run {
+            NativeBalanceRefreshCoordinator.shared.captureRequest(
+                context: context, credentialStamp: credentialStamp)
+        }
+        // A cancelled preflight is NOT a send and must not manufacture finish.
+        try Task.checkCancellation()
+        return consumption
+    }
+
+    private static func finishNativeBalanceRequest(_ consumption: NativeBalanceConsumption?) async {
+        guard let consumption else { return }
+        // MainActor.run is nonthrowing and still executes when the transport /
+        // producer task has been cancelled. Do not spawn cancellable cleanup.
+        await MainActor.run {
+            NativeBalanceRefreshCoordinator.shared.requestFinished(consumption)
+        }
+    }
+
     private func buildRequest(
         systemPrompt: String?,
         messages: [[String: Any]],
         tools: [[String: Any]]?,
         maxTokens: Int,
         stream: Bool
-    ) async throws -> URLRequest {
+    ) async throws -> PreparedChatRequest {
         if usesChatCompletionsAPI {
             return try await buildChatCompletionsRequest(
                 systemPrompt: systemPrompt,
@@ -1395,7 +1478,7 @@ final class OpenAIProvider: LLMProvider {
         tools: [[String: Any]]?,
         maxTokens: Int,
         stream: Bool
-    ) async throws -> URLRequest {
+    ) async throws -> PreparedChatRequest {
         let url: URL
         if isAzure, let azure = azureURL(path: "/chat/completions") {
             url = azure
@@ -1407,7 +1490,11 @@ final class OpenAIProvider: LLMProvider {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
 
-        let token = try await getToken()
+        let nativeContext = nativeBalanceContext
+        let acquired = try await QuotaObservationSink.credentialForRequest(instanceId: nativeContext?.instanceId) {
+            try await self.getToken()
+        }
+        let token = acquired.token
         applyKeyAuth(&request, token: token)
         for (key, value) in extraHeaders {
             request.setValue(value, forHTTPHeaderField: key)
@@ -1505,7 +1592,8 @@ final class OpenAIProvider: LLMProvider {
         )
         #endif
 
-        return request
+        return PreparedChatRequest(request: request, nativeContext: nativeContext,
+                                   credentialStamp: acquired.stamp)
     }
 
     private func buildResponsesAPIRequest(
@@ -1514,7 +1602,7 @@ final class OpenAIProvider: LLMProvider {
         tools: [[String: Any]]?,
         maxTokens: Int,
         stream: Bool
-    ) async throws -> URLRequest {
+    ) async throws -> PreparedChatRequest {
         let url: URL
         let isCodexOAuth = !forceResponsesAPI && isOAuth && customBaseURL == nil
 
@@ -1534,7 +1622,11 @@ final class OpenAIProvider: LLMProvider {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
 
-        let token = try await getToken()
+        let nativeContext = nativeBalanceContext
+        let acquired = try await QuotaObservationSink.credentialForRequest(instanceId: nativeContext?.instanceId) {
+            try await self.getToken()
+        }
+        let token = acquired.token
         applyKeyAuth(&request, token: token)
 
         if isCodexOAuth {
@@ -1644,7 +1736,8 @@ final class OpenAIProvider: LLMProvider {
         logOutgoingRequest(url: url, headers: request.allHTTPHeaderFields, body: body)
         #endif
 
-        return request
+        return PreparedChatRequest(request: request, nativeContext: nativeContext,
+                                   credentialStamp: acquired.stamp)
     }
 
     // MARK: - Debug Logging

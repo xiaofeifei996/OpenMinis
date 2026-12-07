@@ -1,5 +1,25 @@
 import Foundation
 
+/// Credential-free evidence around the shared manager's normal rotation sink.
+/// Stamps describe generic cache epochs only; callers must still compare the
+/// complete native tuple under its gate before accepting a renewal.
+final class WorkBuddyOAuthRotationReceipts: @unchecked Sendable {
+    private let lock = NSLock()
+    private var latest: [String: (before: UInt64, after: UInt64)] = [:]
+
+    func record(_ instanceId: String, before: UInt64, after: UInt64) {
+        lock.lock()
+        defer { lock.unlock() }
+        latest[instanceId] = (before: before, after: after)
+    }
+
+    func contains(_ instanceId: String, before: UInt64, after: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let receipt = latest[instanceId] else { return false }
+        return receipt.before == before && receipt.after == after
+    }
+}
 /// Keeps WorkBuddy OAuth credentials usable for chat and billing. The actor
 /// owns singleflight bookkeeping; the synchronous gate owns credential lifetime.
 @MainActor
@@ -9,6 +29,8 @@ final class WorkBuddyChinaOAuthManager {
         "manual-oauth-token", "workbuddy-access-expiry", "workbuddy-refresh-token",
         "workbuddy-refresh-expiry", "workbuddy-domain", "workbuddy-enterprise-id", "workbuddy-user-id"
     ]
+    /// Last normal shared-manager raw-write boundary, with no credential data.
+    nonisolated static let rotationReceipts = WorkBuddyOAuthRotationReceipts()
 
     private struct Flight {
         let id: UUID
@@ -35,8 +57,12 @@ final class WorkBuddyChinaOAuthManager {
              return values
          },
          persist: @escaping @Sendable (String, [String: String], Bool) -> Void = { id, values, preserve in
+             let cache = ProviderCredentialCache.shared
+             let before = cache.cheapCredentialStamp(for: id)
              ProviderKeychainHelper.writeWorkBuddyOAuthRotation(values, instanceId: id,
                                                                preservesWorkBuddyCheckIn: preserve)
+             let after = cache.cheapCredentialStamp(for: id)
+             WorkBuddyChinaOAuthManager.rotationReceipts.record(id, before: before, after: after)
          },
          region: @escaping @MainActor (String) -> WorkBuddyRegion? = { id in
              guard let instance = ProviderConfigStore.shared.instance(for: id),

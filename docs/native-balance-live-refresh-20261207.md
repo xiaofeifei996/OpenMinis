@@ -9,7 +9,7 @@
 ## 触发与展示
 
 - 实际聊天请求终止后（完整响应、失败、已发送后的取消），用该次请求构造时冻结的实例与同一次 token/stamp 记录消费。预发送取消或取凭据失败不会制造已发送消费。
-- 流式响应由真正的网络行生产者在读取结束后通知，不以收到 headers、解析到 `[DONE]` 或当前选中的模型代替请求完成；401 的真实重试分别归属于各自的发送。
+- 流式响应由真正的网络行生产者在读取结束或抛错后通知，不以收到 headers、解析到 `[DONE]`、请求取消或当前选中的模型代替请求完成；401 的真实重试分别归属于各自的发送。TRAE marker 后停止内容归一化，但余额 finish 仍等待迭代终止；外层文本 parser 保持原有业务 terminal 的及时完成时机，不为了余额拖延普通 Chat/nil-native/Responses 请求的成功返回。业务结束或取消会传到实际 URLSession task；取消请求不等于余额 finish，`onTermination` 不发布余额完成。
 - 打开模型列表的现有 quota watcher 可按需查询。回到前台后只选择正在观察/最近查看的实例；服务自行恢复已记录 dirty，不遍历全部账号主动请求。
 - 结果仍进入现有 `QuotaStore`，由现有 revision 订阅更新已有输入框提示和列表余额。没有余额提示时不会凭空启动新的输入框轮播，也没有逐 token 的账单估算。
 - 接受新余额读时隐藏旧金额，失败维持未知而不是继续展示上次成功值；刷新成功才重新显示。服务端记账可能有延迟，不能承诺每次响应后金额立即扣减。
@@ -45,7 +45,11 @@
 ```sh
 python3 scripts/test_native_balance_live_refresh.py --static-only --emit-dir build/native-balance-live-refresh-static
 python3 scripts/test_native_balance_live_refresh.py --require-swift --emit-dir build/native-balance-live-refresh
+python3 scripts/test_native_balance_transport_finish.py --static-only --emit-dir build/native-balance-transport-static
+python3 scripts/test_native_balance_transport_finish.py --require-swift --emit-dir build/native-balance-transport-finish
 ```
+
+传输结束套件逐字节提取完整生产 `responseLines`、文本流 parser closure 与 TRAE dialect，使用真实 Task/AsyncThrowingStream 和受控 AsyncBytes/session/sink。其 cancel/invalidate 只记录取消请求，必须另行确认迭代终止，故可区分业务 marker、请求取消与真正 EOF/错误。它不是 Darwin URLSession/socket 或完整 App 的端到端验收；新旧套件、Swift 编译及 semantic mutants 的实际计数以对应提交的 CI 产物为准。
 
 本地 Minis/iSH 没有 `swiftc` 或 iOS SDK；static-only 不代表 Swift 类型检查、运行场景通过、完整 App 构建或真机验收。`--require-swift` 在本机必须明确因缺少编译器失败，不能把该预期失败当作发布通过。
 

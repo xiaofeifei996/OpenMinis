@@ -80,6 +80,23 @@ jobs:
           path: build/native-balance-live-refresh/
           if-no-files-found: error
 
+      - name: Test native balance transport finish with actual Swift
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/native-balance-transport-finish
+          python3 scripts/test_native_balance_transport_finish.py --require-swift --emit-dir build/native-balance-transport-finish 2>&1 | tee build/native-balance-transport-finish/tests.log
+          swiftc -frontend -parse src/ios/Providers/OpenAI/OpenAIProvider.swift
+
+      - name: Upload native balance transport finish evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-balance-transport-finish-${{ github.sha }}
+          path: build/native-balance-transport-finish/
+          if-no-files-found: error
+
       - name: Test live native check-in balances with actual Swift
         timeout-minutes: 10
         shell: bash
@@ -358,7 +375,16 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/test_prompt_rewrite_regression.py --require-swift
-          python3 scripts/test_openai_simple_completion.py --require-swift
+          mkdir -p build/openai-simple-completion
+          python3 scripts/test_openai_simple_completion.py --require-swift --emit-dir build/openai-simple-completion 2>&1 | tee build/openai-simple-completion/tests.log
+
+      - name: Upload simple completion regression evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: openai-simple-completion-${{ github.sha }}
+          path: build/openai-simple-completion/
+          if-no-files-found: error
 
       - name: Test passive native credits bridge with actual Swift
         timeout-minutes: 5

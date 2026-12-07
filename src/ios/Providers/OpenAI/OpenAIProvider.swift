@@ -861,6 +861,9 @@ final class OpenAIProvider: LLMProvider {
                         if payload == "[DONE]" {
                             // Trae's state already emitted its one finish reason.
                             if !isTrae { continuation.yield(.finished(stopReason: nil)) }
+                            // Business success must not wait for HTTP EOF. The
+                            // independently owned pump finishes balance only
+                            // after its bytes.lines iterator ends or throws.
                             break
                         }
 
@@ -957,11 +960,11 @@ final class OpenAIProvider: LLMProvider {
                     continuation.finish(throwing: self.mapError(error))
                 }
             }
-            // [T-ios-stream-connection-reuse] Cancel the pump AND tear down
-            // this stream's session. Fires on normal finish, thrown error, and
-            // consumer cancellation alike, so the connection is never returned
-            // to a pool that could hand it to a later request.
+            // Cancellation must reach the actual URLSession task as well as
+            // the parser task, including cancellation before its first next().
+            // Neither layer owns balance finish; the network pump does.
             continuation.onTermination = { _ in
+                byteStream.task.cancel()
                 task.cancel()
                 session.finishTasksAndInvalidate()
             }
@@ -1337,29 +1340,43 @@ final class OpenAIProvider: LLMProvider {
     ) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
+                var translationError: Error?
                 do {
                     var state = TraeStreamState()
                     for try await line in bytes.lines {
-                        try Task.checkCancellation()
+                        // Never use Task.checkCancellation() here: buffered
+                        // lines are not evidence that URLSession has stopped.
+                        // onTermination cancels bytes.task; keep reading until
+                        // its iterator actually ends or throws.
+                        guard translationError == nil else { continue }
                         if translateTrae {
-                            for normalized in try state.consume(line) { continuation.yield(normalized) }
-                            if state.streamEnded { break }
+                            do {
+                                for normalized in try state.consume(line) { continuation.yield(normalized) }
+                                // [DONE] stops normalization, not the HTTP body.
+                                // TraeStreamState ignores later frames itself.
+                            } catch {
+                                translationError = error
+                                bytes.task.cancel()
+                            }
                         } else {
                             continuation.yield(line)
                         }
                     }
+                    if let translationError { throw translationError }
                     if translateTrae {
                         for normalized in try state.finish() { continuation.yield(normalized) }
                     }
                     continuation.finish()
                 } catch {
-                    continuation.finish(throwing: error)
+                    continuation.finish(throwing: translationError ?? error)
                 }
                 // Both streaming callers transfer their sole finish ownership
-                // to the network pump, never the header return / parser pump.
+                // to the network pump, after iterator EOF/error, not after a
+                // business marker, cancel request, or parser termination.
                 await Self.finishNativeBalanceRequest(nativeConsumption)
             }
             continuation.onTermination = { _ in
+                bytes.task.cancel()
                 task.cancel()
                 session.finishTasksAndInvalidate()
             }

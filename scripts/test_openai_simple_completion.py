@@ -4,9 +4,11 @@
 Python tests below are SOURCE/STATIC checks, NOT Swift runtime tests. When
 swiftc is present, compile the actual production stream pump, parsers, error
 mapper, chunk/usage types and LLMError in a fake normalized-SSE harness. Only
-transport, Trae translation and unused Raccoon dependencies are stubbed. The
-fake input stays open unless a case explicitly closes it; a hung pump fails
-via the executable timeout. This is not a URLSession/iOS/live-provider test.
+transport (including its cancellable task), the nil-native balance sink, Trae
+translation and unused Raccoon dependencies are stubbed. The fake input stays
+open unless a case explicitly closes it; DONE and Responses terminal cases
+must finish the business sequence without EOF. A hung pump fails via the
+executable timeout. This is not a URLSession/iOS/live-provider test.
 
 CI (macOS or Linux with Swift):
     python3 scripts/test_openai_simple_completion.py --require-swift
@@ -60,11 +62,31 @@ CHUNKS = "enum LLMStreamChunk:" + between(
 HARNESS = r'''
 import Foundation
 
+// Offline transport double: normalized lines plus the task.cancel() surface
+// used by production. Cancellation is immediately acknowledged by this fake;
+// transport-finish ordering is covered by test_native_balance_transport_finish.py.
+final class FakeTransportTask: @unchecked Sendable {
+    let input: AsyncThrowingStream<String, Error>.Continuation
+    init(_ input: AsyncThrowingStream<String, Error>.Continuation) { self.input = input }
+    func cancel() { input.finish(throwing: CancellationError()) }
+}
+struct FakeByteStream: Sendable {
+    let lines: AsyncThrowingStream<String, Error>
+    let task: FakeTransportTask
+}
+
+// No coordinator, account, stamp or credential behavior is simulated here.
+// The responseLines sink below rejects non-nil native consumption explicitly.
+struct NativeBalanceConsumption: Sendable {}
+
 final class FakeSession: @unchecked Sendable {
     let input: AsyncThrowingStream<String, Error>.Continuation
+    let task: FakeTransportTask
     private let lock = NSLock()
     private var invalidated = false
-    init(_ input: AsyncThrowingStream<String, Error>.Continuation) { self.input = input }
+    init(_ input: AsyncThrowingStream<String, Error>.Continuation) {
+        self.input = input; task = FakeTransportTask(input)
+    }
     func finishTasksAndInvalidate() {
         lock.lock(); invalidated = true; lock.unlock()
         input.finish(throwing: CancellationError())
@@ -97,11 +119,18 @@ final class Probe: @unchecked Sendable {
         usesChatCompletionsAPI = chat; streamTranslator = trae ? true : nil
     }
     static func raccoonRestrictionCode(from body: String) -> Int? { nil }
-    private func responseLines(_ input: AsyncThrowingStream<String, Error>,
-                               session: FakeSession, translateTrae: Bool)
-        -> AsyncThrowingStream<String, Error> { input }
-    func stream(_ byteStream: AsyncThrowingStream<String, Error>, session: FakeSession)
+    private func responseLines(_ input: FakeByteStream,
+                               session: FakeSession, translateTrae: Bool,
+                               nativeConsumption: NativeBalanceConsumption?)
+        -> AsyncThrowingStream<String, Error> {
+        guard case nil = nativeConsumption else {
+            fatalError("Offline simple-completion fixture requires nil native consumption")
+        }
+        return input.lines
+    }
+    func stream(_ byteStream: FakeByteStream, session: FakeSession)
         -> AsyncThrowingStream<LLMStreamChunk, Error> {
+        let consumption: NativeBalanceConsumption? = nil
 __PUMP__
     }
 __HELPERS__
@@ -138,17 +167,23 @@ func completed(_ response: [String: Any] = [:]) -> String {
 }
 
 func run(_ frames: [String], chat: Bool = false, trae: Bool = false,
-         eof: Bool = false, closeError: Error? = nil) async -> (Snapshot, FakeSession) {
+         eof: Bool = false,
+         closeError: Error? = nil) async -> (Snapshot, FakeSession) {
     var feed: AsyncThrowingStream<String, Error>.Continuation!
     let input = AsyncThrowingStream<String, Error> { feed = $0 }
     let session = FakeSession(feed)
-    let output = Probe(chat: chat, trae: trae).stream(input, session: session)
+    let output = Probe(chat: chat, trae: trae).stream(
+        FakeByteStream(lines: input, task: session.task), session: session)
     for frame in frames { feed.yield(frame) }
     if let error = closeError { feed.finish(throwing: error) }
     else if eof { feed.finish() }
     // No EOF/[DONE] is manufactured for the default (keep-open) cases.
     var snapshot = Snapshot()
-    do { for try await chunk in output { snapshot.chunks.append(chunk) } }
+    do {
+        for try await chunk in output {
+            snapshot.chunks.append(chunk)
+        }
+    }
     catch { snapshot.error = error }
     return (snapshot, session)
 }
@@ -275,7 +310,7 @@ MAIN = r'''
         var feed: AsyncThrowingStream<String, Error>.Continuation!
         let input = AsyncThrowingStream<String, Error> { feed = $0 }
         let session = FakeSession(feed)
-        let output = Probe().stream(input, session: session)
+        let output = Probe().stream(FakeByteStream(lines: input, task: session.task), session: session)
         let consumer = Task { for try await _ in output {} }
         consumer.cancel()
         _ = await consumer.result
@@ -326,17 +361,47 @@ class StaticSourceChecks(unittest.TestCase):
         self.assertIn('if !isTrae { continuation.yield(.finished(stopReason: nil)) }', PUMP)
 
     def test_cleanup_and_parser_sources_are_preserved(self):
-        self.assertRegex(PUMP, r'continuation\.onTermination = \{ _ in\s*task\.cancel\(\)\s*'
+        self.assertRegex(PUMP, r'continuation\.onTermination = \{ _ in\s*'
+                         r'(?:byteStream\.task\.cancel\(\)\s*)?task\.cancel\(\)\s*'
                          r'session\.finishTasksAndInvalidate\(\)')
         self.assertIn('line.hasPrefix("data:")', PUMP)
         self.assertIn('after.first == " " ? String(after.dropFirst()) : String(after)', PUMP)
         self.assertIn('type == "response.output_text.delta"', HELPERS)
         self.assertIn('type == "response.completed"', HELPERS)
 
+    def test_nil_native_sink_and_cancellable_transport_fixture(self):
+        code = harness()
+        self.assertIn('nativeConsumption: consumption', PUMP)
+        self.assertIn('let consumption: NativeBalanceConsumption? = nil\n' + PUMP, code)
+        sink = between(HARNESS, '    private func responseLines(', '\n    func stream(')
+        self.assertIn('nativeConsumption: NativeBalanceConsumption?', sink)
+        self.assertIn('guard case nil = nativeConsumption else {', sink)
+        self.assertIn('fatalError("Offline simple-completion fixture requires nil native consumption")', sink)
+        self.assertIn('return input.lines', sink)
+        transport = between(HARNESS, 'final class FakeTransportTask:', 'final class FakeSession:')
+        self.assertIn('func cancel() { input.finish(throwing: CancellationError()) }', transport)
+        self.assertIn('let task: FakeTransportTask', transport)
+        self.assertIn('let lines: AsyncThrowingStream<String, Error>', transport)
+        self.assertEqual(code.count('FakeByteStream(lines: input, task: session.task)'), 2)
+        self.assertNotIn('NativeBalanceRefreshCoordinator', code)
+
+    def test_keep_open_completed_and_done_fixture(self):
+        # Every terminal case, including nil-native Chat and TRAE, must end
+        # the business stream without the test ever supplying transport EOF.
+        completed_case = between(MAIN, 'let result = try await success(', 'let usages =')
+        self.assertNotIn('eof:', completed_case)
+        self.assertIn('eof: Bool = false', HARNESS)
+        self.assertNotIn('eofAfterFinish', HARNESS + MAIN)
+        self.assertNotIn('feed.finish()', between(HARNESS, 'for try await chunk in output {', 'catch {'))
+        self.assertEqual(MAIN.count('eof: true'), 1)  # Existing Chat EOF-only case.
+        self.assertIn('delta("must not read after terminal")', MAIN)
+        self.assertIn('"must not read after DONE"', MAIN)
+
     def test_harness_extracts_production_instead_of_reimplementing_pump(self):
         code = harness()
         self.assertIn(PUMP, SOURCE)
-        self.assertIn(PUMP, code)
+        self.assertEqual(code.count(PUMP), 1)
+        self.assertIn(HELPERS, code)
         for signature in ['    func parseResponsesAPIUsage(', '    func mapError(']:
             self.assertIn(method(signature), code)
         self.assertIn(CHUNKS, TYPES)
@@ -374,7 +439,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--require-swift", action="store_true",
                         help="fail instead of skipping when swiftc is missing (CI)")
+    parser.add_argument("--emit-dir", type=Path,
+                        help="write the byte-exact extracted Regression.swift for offline inspection")
     args, unittest_args = parser.parse_known_args()
     REQUIRE_SWIFT = args.require_swift
+    if args.emit_dir is not None:
+        args.emit_dir.mkdir(parents=True, exist_ok=True)
+        emitted = args.emit_dir / "Regression.swift"
+        emitted.write_text(harness())
+        print(f"EMIT: {emitted} (not compiled or executed)", flush=True)
     print("Python checks are STATIC, not Swift runtime tests; all fixtures are offline.", flush=True)
     unittest.main(argv=[__file__, *unittest_args], verbosity=2)

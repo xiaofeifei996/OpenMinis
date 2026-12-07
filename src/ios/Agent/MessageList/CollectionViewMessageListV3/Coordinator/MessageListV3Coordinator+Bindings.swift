@@ -151,6 +151,14 @@ extension CollectionViewMessageListV3.Coordinator {
                 // Always main-thread: the chokepoint runs on the main actor, but
                 // hop defensively so flush never races a background caller.
                 let work = {
+                    // [T-picker-open-suspend] A streaming layout flush skipped
+                    // while the sheet was up (deferred text, invalidate + pin)
+                    // must run now that the gate is open.
+                    if self.pendingStreamingLayoutOnResume {
+                        self.pendingStreamingLayoutOnResume = false
+                        self.lastStreamingLayoutTime = .distantPast
+                        self.flushStreamingLayout()
+                    }
                     // [T-ios-ui-frozen-on-tool-while-loop-runs] Flush regardless
                     // of isProcessing — see the objectWillChange sub above. A
                     // foreground-resume while the loop is still running must
@@ -187,6 +195,13 @@ extension CollectionViewMessageListV3.Coordinator {
                 .receive(on: DispatchQueue.main)
                 .sink { [weak self] in
                     guard let self, self.scrollMode == .autoScrolling else { return }
+                    // [T-picker-open-suspend] Every streaming tick sends this
+                    // signal; each one used to force a synchronous layout pass
+                    // (`scrollToBottomNow` → `layoutIfNeeded` inside
+                    // `applySubViewportCompensation`) on the main thread while
+                    // the picker sheet was scrolling on top of this list. Not
+                    // needed off-screen — the resume hook re-pins.
+                    if self.vm?.streamingUIUpdatesSuspended == true { return }
                     self.scrollToBottomNow()
                 }
                 .store(in: &subscriptions)

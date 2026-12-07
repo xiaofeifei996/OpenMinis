@@ -145,6 +145,18 @@ extension CollectionViewMessageListV3.Coordinator {
                 }
 
                 if delta > 0 && self.scrollMode == .autoScrolling {
+                    // [T-picker-open-suspend] While a covering sheet holds the
+                    // streaming UI suspended the list is not visible, so a pin
+                    // here is pure main-thread cost on the frames the sheet's
+                    // List is scrolling on. Skip the offset write and the shrink
+                    // absorption (the geometry work below is skipped too, since
+                    // this returns early); the resume path re-runs
+                    // `applySubViewportCompensation` on the next render and
+                    // re-pins to the real bottom.
+                    guard self.vm?.streamingUIUpdatesSuspended != true else {
+                        self.vm?.contentSizeDeltaSignal.send(delta)
+                        return
+                    }
                     // [T-send-composer-shrink-absorb] Rows appended right after
                     // a send go into the space the composer is giving up.
                     self.absorbPendingComposerShrink(caller: "contentSizeKVO")

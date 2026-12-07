@@ -241,6 +241,12 @@ extension CollectionViewMessageListV3 {
         var lastStreamingLayoutTime: Date = .distantPast
         /// Trailing-edge work item so the final streaming update isn't lost.
         var pendingStreamingLayout: DispatchWorkItem?
+        /// [T-picker-open-suspend] Set when a streaming layout flush was SKIPPED
+        /// because a covering sheet had streaming UI suspended. The suspend-resume
+        /// hook runs one forced flush, so text that landed while deferred still
+        /// gets its invalidate + pin (the message-level subscription that would
+        /// normally do it fires while the gate is still closed).
+        var pendingStreamingLayoutOnResume: Bool = false
 
 
         /// Scroll coalescing: batches rapid scroll signals into one 80ms action.

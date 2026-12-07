@@ -264,7 +264,17 @@ struct CollectionViewMessageListV3: UIViewControllerRepresentable {
             cvTop.contentInset.top = coord.baseContentInsetTop
         }
 
-        coord.applySubViewportCompensation(caller: "updateUIVC")
+        // [T-picker-open-suspend] `updateUIViewController` runs on EVERY
+        // SwiftUI re-render of this list, and `applySubViewportCompensation`
+        // does the expensive part synchronously: `layoutIfNeeded` on a
+        // partially measured list, a contentInset write, then an offset write.
+        // With a covering sheet up, that work lands on the same main thread the
+        // sheet's List scrolls on — visible as stutter even though the chat is
+        // not on screen. The inset bookkeeping is recovered by the first render
+        // after resume (this function runs again) and the resume flush pins.
+        if !vm.streamingUIUpdatesSuspended {
+            coord.applySubViewportCompensation(caller: "updateUIVC")
+        }
 
         // [T-message-list-empty-on-foreground] Backstop: if a snapshot was
         // deferred during a load (bind1) but binding 3's true→false edge was

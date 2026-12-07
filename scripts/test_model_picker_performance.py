@@ -151,6 +151,40 @@ def main():
           and 'objectWillChange.send()' in suspend_body)
     check('static.picker-suspend-paired-on-leave',
           'if showModelPicker {\n                vm.setStreamingUIUpdatesSuspended(false, caller: "chatDisappear"' in chat_view)
+    # [T-picker-open-suspend] Suspending only the streaming TEXT writes was not
+    # enough: the hidden message list kept running a layout invalidate + a
+    # coalesced pin (and the contentSize KVO pin, and a sync layout inside
+    # applySubViewportCompensation) on every streaming tick — the same main
+    # thread the picker's List scrolls on. These four gates are what actually
+    # keeps a running task off the sheet's frames; without them the residual
+    # "list still stutters while a task runs" report comes straight back.
+    coord = ROOT / 'src/ios/Agent/MessageList/CollectionViewMessageListV3'
+    streaming_src = (coord / 'Coordinator/MessageListV3Coordinator+Streaming.swift').read_text()
+    setup_src = (coord / 'Coordinator/MessageListV3Coordinator+Setup.swift').read_text()
+    bindings_src = (coord / 'Coordinator/MessageListV3Coordinator+Bindings.swift').read_text()
+    list_src = (coord / 'CollectionViewMessageListV3.swift').read_text()
+    flush_body = streaming_src.split('func flushStreamingLayout() {', 1)[1].split('func scheduleCoalescedScroll()', 1)[0]
+    check('static.picker-suspend-skips-layout-invalidate',
+          flush_body.index('if vm?.streamingUIUpdatesSuspended == true {') < flush_body.index('            layout.invalidateLayout()')
+          and 'pendingStreamingLayoutOnResume = true' in flush_body)
+    check('static.picker-suspend-skips-coalesced-pin',
+          'if self.vm?.streamingUIUpdatesSuspended == true { return }' in streaming_src.split('func scheduleCoalescedScroll() {', 1)[1])
+    check('static.picker-suspend-skips-contentsize-pin',
+          'guard self.vm?.streamingUIUpdatesSuspended != true else' in setup_src
+          and setup_src.index('guard self.vm?.streamingUIUpdatesSuspended != true else') < setup_src.index('self.absorbPendingComposerShrink(caller: "contentSizeKVO")'))
+    check('static.picker-suspend-skips-compensation-and-scroll-sink',
+          'if !vm.streamingUIUpdatesSuspended {\n            coord.applySubViewportCompensation(caller: "updateUIVC")\n        }' in list_src
+          and bindings_src.count('if self.vm?.streamingUIUpdatesSuspended == true { return }') >= 1)
+    # The skip must be recoverable: the resume hook runs one forced flush so
+    # deferred text gets its invalidate + pin, instead of landing without layout.
+    check('static.picker-suspend-flushes-layout-on-resume',
+          'if self.pendingStreamingLayoutOnResume {' in bindings_src
+          and 'self.flushStreamingLayout()' in bindings_src.split('onStreamingUIUpdatesResumed = {', 1)[1])
+    # Streaming DELTAS that bypass the text chokepoint must respect the same gate.
+    sse_src = (ROOT / 'src/ios/Agent/Chat/AIChatViewModel+SSEStream.swift').read_text()
+    check('static.picker-suspend-gates-thinking-and-tool-deltas',
+          'guard self.streamingUIUpdatesSuspended != true else { return }' in sse_src
+          and 'if shouldScroll && !uiSuspended { scrollToBottomSignal.send() }' in sse_src)
     check('static.auth-config-foreground-hooks', all(x in picker for x in ['.onChange(of: store.authRevision)', '.onChange(of: sectionInput)', '.onChange(of: scenePhase)', 'availabilityTask?.cancel()']))
     check('static.session-identity-boundary', 'ModelPickerSessionBoundary.canReuse(lhs.sessionId, rhs.sessionId)' in session and '.equatable()' in session)
     check('static.session-store-still-observed', '@ObservedObject private var store = ProviderConfigStore.shared' in session and 'store.binding(for: sid)' in session and 'store.defaultPrimaryGroupId' in session)

@@ -141,12 +141,37 @@ extension CollectionViewMessageListV3.Coordinator {
             if let msgs = vm?.messages { applySnapshot(messages: msgs, caller: "flushPending(\(caller))") }
         }
 
-        private func flushStreamingLayout() {
+        /// Internal (not private): the suspend-resume hook in `+Bindings` runs
+        /// one forced flush when a covering sheet lifts (see
+        /// `pendingStreamingLayoutOnResume`).
+        func flushStreamingLayout() {
             // Check if a deferred snapshot can now be applied (sheet dismissed).
             flushPendingSnapshotIfNeeded(caller: "flushStreamingLayout")
 
             guard let cv = viewController?.collectionView,
                   let layout = viewController?.messageListLayout else { return }
+
+            // [T-picker-open-suspend] A covering sheet does NOT unmount this
+            // list. Suspending the streaming text writes alone was not enough:
+            // every text/tool tick still ran `layout.invalidateLayout()` and
+            // the coalesced pin below, i.e. a full CollectionViewLayout pass
+            // (+ contentOffset writes + self-sizing) every 100 ms on the same
+            // main thread the picker's List scrolls on. That is the residual
+            // "list still stutters while a task runs" report. While a covering
+            // sheet suspends streaming UI, do neither: the resume hook
+            // (`onStreamingUIUpdatesResumed` → pending-snapshot flush, and the
+            // next tick after resume) rebuilds and re-pins. The text itself is
+            // already deferred by `setStreamingTextBlockContent`, so stopping
+            // here loses nothing.
+            if vm?.streamingUIUpdatesSuspended == true {
+                // Remember that a flush was missed so the resume hook can run
+                // one forced pass; otherwise a text tick that landed while
+                // deferred would never get its invalidate + pin (the message
+                // subscription fires while the gate is still closed).
+                pendingStreamingLayoutOnResume = true
+                return
+            }
+            pendingStreamingLayoutOnResume = false
 
             // Adaptive throttle: 100ms when auto-scrolling (user watching),
             // 3s when user has scrolled away (reading earlier content).
@@ -194,6 +219,11 @@ extension CollectionViewMessageListV3.Coordinator {
                 guard let self else { return }
                 let isTracking = self.viewController?.collectionView?.isTracking ?? false
                 if self.scrollMode != .autoScrolling || isTracking { return }
+                // [T-picker-open-suspend] A pin is a layout + contentOffset
+                // write on the main thread; skipping it while a covering sheet
+                // has streaming UI suspended keeps the picker's scroll smooth.
+                // `scrollToBottomNow` re-pins right after resume.
+                if self.vm?.streamingUIUpdatesSuspended == true { return }
                 self.scrollToBottomNow()
             }
             pendingScrollWork = work

@@ -866,6 +866,15 @@ extension AIChatViewModel {
                     // the primary param hasn't streamed yet (e.g. only
                     // `tool_title` arrived so far) — keep whatever was
                     // there to avoid flashing raw JSON in the terminal.
+                    //
+                    // [T-picker-open-suspend] While a covering sheet holds the
+                    // streaming UI suspended the chat body is not on screen;
+                    // publishing here (explicitly, or implicitly through the
+                    // block's own objectWillChange) re-evaluates it on the same
+                    // main thread the sheet's List is scrolling on. Skip the
+                    // publish + pin; the resume flush invalidates and re-pins,
+                    // so the newest preview still lands.
+                    let uiSuspended = self.streamingUIUpdatesSuspended
                     if let preview { blk.content = preview }
                     if let desc { blk.toolSummary = desc }
                     if let streamingContent { blk.streamingFileContent = streamingContent }
@@ -876,13 +885,13 @@ extension AIChatViewModel {
                     let displayContent = preview ?? blk.content
                     logger.debug("[TOOL:STREAMING] \(name) displayText=\"\(blk.toolSummary ?? blk.toolDescription)\" content=\"\(displayContent.prefix(120))\" bytes:\(byteCount)")
                     #endif
-                    if !hadSummary && blk.toolSummary != nil {
+                    if !hadSummary && blk.toolSummary != nil, !uiSuspended {
                         // [T-ios-stream-publish-transition-gap] This is the
                         // `[TOOL:STREAMING]` site whose publishes straddled the
                         // teardown in the 2026-08-10 crash log.
                         publishUnlessTransitioning()
                     }
-                    if shouldScroll { scrollToBottomSignal.send() }
+                    if shouldScroll && !uiSuspended { scrollToBottomSignal.send() }
                 }
 
             case .toolCallComplete(let rawId, let name, let args, let metadata):
@@ -1077,6 +1086,14 @@ extension AIChatViewModel {
                         guard msgIdx < self.messages.count,
                               let thinkIdx = currentThinkingBlockIdx,
                               thinkIdx < self.messages[msgIdx].blocks.count else { return }
+                        // [T-picker-open-suspend] Same gate as the text path: while
+                        // a covering sheet holds streaming UI suspended, flushing
+                        // here would publish `objectWillChange` and re-evaluate the
+                        // whole chat body for a view nobody can see — on the main
+                        // thread the sheet's List is scrolling on. The buffer is
+                        // untouched (appendThinkingDelta already collected it), so
+                        // a later flush or `.done` emits the full tail.
+                        guard self.streamingUIUpdatesSuspended != true else { return }
                         self.messages[msgIdx].blocks[thinkIdx].flushThinkingBuffer()
                         // [T-ios-stream-publish-transition-gap]
                         self.publishUnlessTransitioning()

@@ -1123,6 +1123,19 @@ struct AIChatView: View {
             }
             .presentationDetents([.large])
         }
+        // [T-picker-open-suspend] A presented sheet does NOT unmount the chat
+        // underneath it: this view keeps observing `vm`, so every streamed
+        // chunk still re-evaluates the chat body while the picker is on top.
+        // With a task running, that main-thread work lands on the same frames
+        // the picker's List is scrolling in, which is what "the model list
+        // stutters while a task runs" is. Suspend the streaming UI for as long
+        // as the picker is up (the same gate scroll-drag uses): text writes are
+        // deferred instead of applied, and dismissing the sheet resumes through
+        // the normal chokepoint, which flushes the deferred text and rebuilds
+        // any snapshot it queued — so nothing is lost, it just lands at once.
+        .onChange(of: showModelPicker) { shown in
+            vm.setStreamingUIUpdatesSuspended(shown, caller: "modelPickerSheet", file: #fileID)
+        }
         .sheet(isPresented: $showTokenUsage) {
             TokenUsageSheet(vm: cached.vm)
                 .presentationDetents([.fraction(0.8), .large])
@@ -1535,6 +1548,14 @@ struct AIChatView: View {
         }))
         .onDisappear {
             isChatViewVisible = false
+            // [T-picker-open-suspend] Defensive pair for the sheet-suspend above:
+            // leaving the page (pop / tab switch) while the picker was still up
+            // must not leave the throttle latched on a VM that stays cached and
+            // keeps streaming. Same class as the scroll-suspend leak that
+            // `loadSession` clears on re-entry, closed here at the source.
+            if showModelPicker {
+                vm.setStreamingUIUpdatesSuspended(false, caller: "chatDisappear", file: #fileID)
+            }
             CrashBreadcrumbs.record("page.hide",
                                     detail: "chat:" + CrashBreadcrumbs.hash8(vm.sessionId ?? vm.draftId ?? "draft"))
             AlwaysOnController.shared.chatDisappeared(key: vm.sessionId ?? vm.draftId)

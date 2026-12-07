@@ -55,6 +55,18 @@ python3 scripts/test_model_picker_performance.py --require-swift --emit-dir buil
 
 补修只将其拆成显式类型的 `(offset: Int, entry: Entry, score: Int)` 数组、逐项评分追加、原地排序与独立映射。正分筛选、降序分数、同分按原 release-ranked offset、provider-label 全命中分支、全局显示上限及完整总数不变；没有禁用搜索、抬高编译器阈值、弱化严格测试或移除余额/测速功能。压缩生产代码不在本次窄补修范围。
 
+## 打开模型列表时挂起流式 UI（`[T-picker-open-suspend]`）
+
+上一轮的 picker 侧优化只缩小了 picker 自身的重算范围，但“任务运行时打开模型列表仍然卡顿”的主因在**下层**：`.sheet` 呈现不会卸载下面的聊天页，`AIChatViewModel` 仍被观察，于是每个流式 chunk 照样在 picker 滑动的同一批帧上重算聊天 body（markdown 解析 + 布局）。
+
+处理方式复用已有的唯一闸门，不新造状态：
+
+- `AIChatView` 在 `showModelPicker` 上接 `.onChange`，调用 `vm.setStreamingUIUpdatesSuspended(shown, caller: "modelPickerSheet", file: #fileID)`——与滚动拖拽挂起/恢复完全同一条路径。
+- 恢复走 `setStreamingUIUpdatesSuspended(false)` 的既有收尾：`flushDeferredStreamingTextUpdateIfNeeded()` 先落地被推迟的正文，`clearStreamingUIUpdatesSuspended()` 清标志并触发 Coordinator 的 resume hook 重建被推迟的快照，再 `objectWillChange.send()` 让工具状态视图重取，因此挂起窗口内不会丢内容，只是错开到关闭 sheet 后一次性到位。
+- `onDisappear` 补一个防御性配对：带着 picker 离开页面（返回/切 tab）时把闸门关掉，避免把仍被缓存、仍在流式的 VM 永久卡在挂起态；这与既有 `loadSession` 的挂起泄漏清理同类，但更早一次性闭合。
+
+行为边界：挂起只影响流式正文/快照的 UI 落地，不取消请求、不改 SSE 解析、不缓冲丢弃工具事件；网络与持久化路径未变。断言覆盖 sheet 块内的接线、恢复必须走 chokepoint（flush + clear + republish，防止被改成裸置 `false` 丢内容）以及离开页面的配对清理。
+
 ## 边界
 
 本机无 Swift/Xcode 时仅提供静态及提取证据。未取得用户设备 Instruments/滚动帧时间数据，也未调用真实服务商或签到接口。基线 d87760f 的既有成功 CI/安装包不代表此修复已编译通过。

@@ -18,6 +18,8 @@ PICKER = ROOT / 'src/ios/Views/Providers/UnifiedModelPicker.swift'
 SESSION = ROOT / 'src/ios/Views/Providers/SessionModelPicker.swift'
 SCORER = ROOT / 'src/ios/Views/Providers/ModelSearchScorer.swift'
 STORE = ROOT / 'src/ios/Providers/ProviderConfigStore.swift'
+CHAT_VIEW = ROOT / 'src/ios/Views/Chat/AIChatView/AIChatView.swift'
+STREAMING_UI = ROOT / 'src/ios/Agent/Chat/AIChatViewModel+StreamingUI.swift'
 FIXTURE = ROOT / 'scripts/fixtures/ModelPickerPerformanceRegression.swift'
 
 def sha(data):
@@ -128,6 +130,27 @@ def main():
     check('static.epoch-snapshots', 'ProviderCredentialCache.shared.cheapCredentialStamp(for: $0)' in picker)
     check('static.auth-clears-before-reasons', refresh.index('credentialAvailability = [:]') < refresh.index('publishMemberReasons()') and 'sameIdentity(as: captured)' in refresh)
     check('static.foreground-ttl', '.task(id: scenePhase)' in picker and '15_000_000_000' in picker and 'ModelPickerAvailabilityFence.isFresh' in refresh and 'ProcessInfo.processInfo.systemUptime' in refresh)
+
+    # [T-picker-open-suspend] The picker used to be presented over a LIVE chat:
+    # a presented sheet does not unmount the view under it, so every streamed
+    # chunk still re-evaluated the chat body behind the picker. With a task
+    # running that put markdown/layout work on the frames the picker scrolls in.
+    chat_view = CHAT_VIEW.read_text()
+    sheet_block = chat_view.split('.sheet(isPresented: $showModelPicker) {', 1)[1].split('.sheet(isPresented: $showTokenUsage)', 1)[0]
+    check('static.picker-sheet-suspends-streaming-ui',
+          '.onChange(of: showModelPicker) { shown in' in sheet_block
+          and 'vm.setStreamingUIUpdatesSuspended(shown, caller: "modelPickerSheet"' in sheet_block)
+    # Resume must go through the chokepoint (flush deferred text, clear the flag,
+    # republish, fire the Coordinator resume hook) rather than just flipping the
+    # bool: a bare `streamingUIUpdatesSuspended = false` would drop the deferred
+    # chunks and leave the snapshot stale after the sheet closes.
+    suspend_body = STREAMING_UI.read_text().split('func setStreamingUIUpdatesSuspended(', 1)[1].split('func setSuspendedForTransition(', 1)[0]
+    check('static.picker-sheet-resumes-through-chokepoint',
+          'flushDeferredStreamingTextUpdateIfNeeded()' in suspend_body
+          and 'clearStreamingUIUpdatesSuspended()' in suspend_body
+          and 'objectWillChange.send()' in suspend_body)
+    check('static.picker-suspend-paired-on-leave',
+          'if showModelPicker {\n                vm.setStreamingUIUpdatesSuspended(false, caller: "chatDisappear"' in chat_view)
     check('static.auth-config-foreground-hooks', all(x in picker for x in ['.onChange(of: store.authRevision)', '.onChange(of: sectionInput)', '.onChange(of: scenePhase)', 'availabilityTask?.cancel()']))
     check('static.session-identity-boundary', 'ModelPickerSessionBoundary.canReuse(lhs.sessionId, rhs.sessionId)' in session and '.equatable()' in session)
     check('static.session-store-still-observed', '@ObservedObject private var store = ProviderConfigStore.shared' in session and 'store.binding(for: sid)' in session and 'store.defaultPrimaryGroupId' in session)

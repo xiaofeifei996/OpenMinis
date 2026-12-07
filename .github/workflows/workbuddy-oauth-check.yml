@@ -42,7 +42,15 @@ permissions:
 jobs:
   swift-parse:
     name: Validate WorkBuddy OAuth Swift syntax
-    runs-on: macos-26
+    # [T-ci-runner-capacity] This job only runs `swiftc -frontend -parse`
+    # (syntax) plus the Python-driven Swift fixtures; it needs no iOS SDK and
+    # no particular Xcode. It sat on `macos-26` and was cancelled SEVEN times in
+    # a row with "The job was not acquired by Runner of type hosted even after
+    # multiple attempts" while the Xcode job succeeded on every attempt, so the
+    # whole run never went green. Pin it to the older image, which has a
+    # different (far less contended) pool. The `ios-build` job stays on
+    # `macos-26` because the IPA needs its SDK.
+    runs-on: macos-15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

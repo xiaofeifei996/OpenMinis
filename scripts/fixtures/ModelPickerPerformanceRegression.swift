@@ -75,7 +75,9 @@ func project(_ query: String, _ sections: [Section] = input, limit: Int = 150) -
 }
 let all = project("")
 check("search.160-input-no-cap-when-empty", all.sections[0].entries.count == 160 && all.totalMatches == 160)
+scores = 0
 let provider = project("tencent")
+check("search.provider-label-skips-entry-scoring", scores == 0)
 check("search.provider-match-cap-and-total", provider.totalMatches == 160 && provider.sections[0].entries.count == 150)
 check("search.provider-preserves-order", provider.sections[0].entries.map(\.id) == Array(models.prefix(150)).map(\.id))
 let none = project("zzzzzz")
@@ -85,6 +87,59 @@ check("search.exact-ranks-first", ranked.sections.first?.entries.first?.id == "m
 let ties = [Section(label: "Other", entries: [Entry(id: "axb", name: "axb"), Entry(id: "ayb", name: "ayb")])]
 check("search.stable-tie", project("ab", ties).sections[0].entries.map(\.id) == ["axb", "ayb"])
 check("search.zero-limit-count", project("tencent", limit: 0).sections.isEmpty && project("tencent", limit: 0).totalMatches == 160)
+
+// Inject signed scores: the real scorer returns no negative values, so its
+// no-match examples alone cannot guard the helper's strict > 0 contract.
+// Section entries arrive release-ranked, deliberately NOT alphabetic by ID.
+let signedSections = [
+    Section(label: "Release-ranked first", entries: [
+        Entry(id: "low", name: "Low"), Entry(id: "negative", name: "Negative"),
+        Entry(id: "z-newest", name: "Newest"), Entry(id: "zero", name: "Zero"),
+        Entry(id: "a-older", name: "Older"), Entry(id: "high", name: "High")]),
+    Section(label: "Release-ranked second", entries: [Entry(id: "highest", name: "Highest")])
+]
+let signedScores: [String: Int] = [
+    "low": 1, "negative": -5, "z-newest": 40, "zero": 0,
+    "a-older": 40, "high": 99, "highest": 999
+]
+var signedEntryCalls = 0
+let signedProjection = ModelPickerSearch.project(signedSections, query: "signed", limit: 150,
+    label: { $0.label }, entries: { $0.entries },
+    replacing: { Section(label: $0.label, entries: $1) },
+    providerScore: { label, _ in label == "Release-ranked first" ? 0 : -1 },
+    entryScore: { entry, _ in
+        signedEntryCalls += 1
+        return signedScores[entry.id] ?? 0
+    })
+let signedIDs = signedProjection.sections.map { $0.entries.map(\.id) }
+let signedFlatIDs = signedIDs.flatMap { $0 }
+check("search.strict-positive-scores", signedProjection.totalMatches == 5 && signedEntryCalls == 7 && !signedFlatIDs.contains("zero") && !signedFlatIDs.contains("negative"))
+check("search.descending-and-release-ranked-ties", signedIDs == [["high", "z-newest", "a-older", "low"], ["highest"]] && signedProjection.sections.map(\.label) == signedSections.map(\.label))
+
+// Cross a section boundary, then exhaust the cap before the last section.
+// Counting and scoring must continue after the 150th displayed row.
+let capSections = [Section(label: "First", entries: Array(models.prefix(80))),
+    Section(label: "Second", entries: Array(models.prefix(100))),
+    Section(label: "Third", entries: Array(models.prefix(50)))]
+scores = 0
+let globalCap = project("model", capSections)
+let globalCapIDs = globalCap.sections.map { $0.entries.map(\.id) }
+let expectedCapIDs = [Array(models.prefix(80)).map(\.id), Array(models.prefix(70)).map(\.id)]
+check("search.global-cap-and-full-total", globalCap.totalMatches == 230 && scores == 230 && globalCap.sections.map(\.label) == ["First", "Second"] && globalCapIDs == expectedCapIDs)
+
+// Empty queries preserve all sections (even empty ones), ignore a zero limit,
+// and invoke neither scoring callback.
+let emptyQuerySections = capSections + [Section(label: "Empty", entries: [])]
+var emptyQueryProviderCalls = 0
+var emptyQueryEntryCalls = 0
+let emptyQueryProjection = ModelPickerSearch.project(emptyQuerySections, query: "", limit: 0,
+    label: { $0.label }, entries: { $0.entries },
+    replacing: { Section(label: $0.label, entries: $1) },
+    providerScore: { _, _ in emptyQueryProviderCalls += 1; return 1 },
+    entryScore: { _, _ in emptyQueryEntryCalls += 1; return 1 })
+let emptyQueryIDs = emptyQueryProjection.sections.map { $0.entries.map(\.id) }
+let expectedEmptyQueryIDs = emptyQuerySections.map { $0.entries.map(\.id) }
+check("search.empty-bypasses-scoring-and-limit", emptyQueryProjection.totalMatches == 230 && emptyQueryProviderCalls == 0 && emptyQueryEntryCalls == 0 && emptyQueryProjection.sections.map(\.label) == emptyQuerySections.map(\.label) && emptyQueryIDs == expectedEmptyQueryIDs)
 
 var cache = ModelPickerProjectionCache<ModelPickerSearch.Result<Section>>()
 var key = ModelPickerProjectionKey(generation: 1, query: "model", localeIdentifier: "en")

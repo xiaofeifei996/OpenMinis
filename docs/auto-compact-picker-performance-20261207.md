@@ -2,7 +2,7 @@
 
 日期：2026-12-07。基线：`d87760fd7f745a4b1211547850045b29d2ea0b39`。工作分支：`fix/auto-compact-picker-performance-20261207`。
 
-> 本文为本地实施中的设计与验收范围；最终实现、检查结果与未覆盖项以收尾记录为准。尚未推送、触发 CI 或产生本轮 IPA。
+> `7becd74` 已推送。首轮 CI `47761412617` 的模型搜索 helper 出现 Swift 类型推断超时，picker baseline 与完整 App 均编译失败，没有 IPA；后续补修的最终结果以对应新提交的严格 CI 和交付记录为准。本地静态检查不代表编译成功。
 
 ## 用户反馈
 
@@ -36,7 +36,7 @@
 
 ## 验收
 
-新增严格 Swift 回归入口（已接入本地工作流，尚未启动本轮 CI）：
+新增严格 Swift 回归入口（已接入工作流；首轮 picker 编译失败后需在新提交重新执行）：
 
 ```sh
 python3 scripts/test_auto_compact_count_budget.py --require-swift --emit-dir build/auto-compact-count-budget
@@ -48,6 +48,12 @@ python3 scripts/test_model_picker_performance.py --require-swift --emit-dir buil
 - 条目预算覆盖摘要覆盖边界、工具配对、单轮密集链、取消、无进展、模型切换与恢复有界性。
 - 列表覆盖相同输入不重复投影、查询/config 变化刷新、过期异步结果不回填、身份稳定及原有功能接线；不使用某台设备上的绝对毫秒数作伪性能承诺。
 - 旧百轮防护、余额刷新、签到隔离、输入框余额、simple completion 与测速静态回归不能弱化；完整 iOS 编译及实际 Swift runtime 需后续精确提交 CI。
+
+## 首轮编译失败的窄补修
+
+`7becd74` 的 `ModelPickerSearch.project` 将泛型 `enumerated().compactMap`、可选带标签 tuple、三元比较、`sorted` 与 key-path `map` 链在同一表达式中；Xcode 及逐字提取的 Swift baseline 均实际报告类型检查超时。
+
+补修只将其拆成显式类型的 `(offset: Int, entry: Entry, score: Int)` 数组、逐项评分追加、原地排序与独立映射。正分筛选、降序分数、同分按原 release-ranked offset、provider-label 全命中分支、全局显示上限及完整总数不变；没有禁用搜索、抬高编译器阈值、弱化严格测试或移除余额/测速功能。压缩生产代码不在本次窄补修范围。
 
 ## 边界
 

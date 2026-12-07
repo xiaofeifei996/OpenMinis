@@ -111,12 +111,19 @@ enum ModelPickerSearch {
             } else {
                 // Source is already release-ranked. Preserve that order on equal
                 // scores without recomputing release ranks inside a comparator.
-                matches = source.enumerated().compactMap { offset, entry in
-                    let score = entryScore(entry, query)
-                    return score > 0 ? (offset: offset, entry: entry, score: score) : nil
-                }.sorted {
-                    $0.score == $1.score ? $0.offset < $1.offset : $0.score > $1.score
-                }.map(\.entry)
+                var scored: [(offset: Int, entry: Entry, score: Int)] = []
+                scored.reserveCapacity(source.count)
+                for (offset, entry) in source.enumerated() {
+                    let score: Int = entryScore(entry, query)
+                    if score > 0 {
+                        scored.append((offset: offset, entry: entry, score: score))
+                    }
+                }
+                scored.sort { lhs, rhs in
+                    if lhs.score == rhs.score { return lhs.offset < rhs.offset }
+                    return lhs.score > rhs.score
+                }
+                matches = scored.map { candidate in candidate.entry }
             }
             total += matches.count
             if remaining > 0 && !matches.isEmpty {

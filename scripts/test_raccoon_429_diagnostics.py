@@ -8,10 +8,15 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import argparse
-PARSER = argparse.ArgumentParser()
-PARSER.add_argument('--require-swift', action='store_true')
+PARSER = argparse.ArgumentParser(description=__doc__)
+MODE = PARSER.add_mutually_exclusive_group()
+MODE.add_argument('--require-swift', action='store_true',
+                  help='fail rather than skip Swift runtime checks; requires real baseline history')
+MODE.add_argument('--static-only', action='store_true',
+                  help='explicitly skip historical patch round-trip and Swift execution')
 ARGS, UNITTEST_ARGS = PARSER.parse_known_args()
 ROOT = Path(__file__).resolve().parents[1]
 BASE = '53b769786595bb15dde08656abd8606fa9da0364'
@@ -19,7 +24,19 @@ SOURCE = ROOT / 'src/ios'
 FILES = ['src/ios/' + p for p in [
     'Providers/LLMError.swift', 'Providers/OpenAI/OpenAIProvider.swift',
     'Providers/LLMProviderFactory.swift', 'Agent/Chat/AIChatViewModel+Compaction.swift']]
-OLD = {p: subprocess.check_output(['git', 'show', BASE + ':' + p], cwd=ROOT, text=True) for p in FILES}
+# Load real git history only in checks that need it. Static-only mode must not
+# synthesize an old mapper or silently substitute HEAD for the historical base.
+def historical_sources(test):
+    result = {}
+    for path in FILES:
+        old = subprocess.run(['git', 'show', BASE + ':' + path], cwd=ROOT,
+                             text=True, capture_output=True)
+        if old.returncode:
+            test.fail(f'real historical baseline {BASE}:{path} unavailable; '
+                      'restore real history externally, or use --static-only '
+                      '(no historical/Swift claim)')
+        result[path] = old.stdout
+    return result
 NEW = {p: (ROOT / p).read_text() for p in FILES}
 ERROR = NEW['src/ios/Providers/LLMError.swift']
 OPENAI = NEW['src/ios/Providers/OpenAI/OpenAIProvider.swift']
@@ -70,8 +87,57 @@ def reference_code(body):
     return int(digits) if re.fullmatch(r'[0-9]{1,9}', digits) else None
 
 
+# Bounded executable contract, NOT a snapshot of the compaction file. The only
+# ignored differences inside this function are comments and whitespace; token
+# comparison preserves operators, branch order, cases, casts and return values.
+SEGMENT_SIGNATURE = '    static func isSegmentRetryableError(_ error: Error) -> Bool {'
+SEGMENT_END = '    // MARK: - [T-ios-compact-model-fallback] Model fallback for compaction'
+SEGMENT_CONTRACT = '''
+    static func isSegmentRetryableError(_ error: Error) -> Bool {
+        if error is CancellationError { return false }
+        if let llm = error as? LLMError {
+            switch llm {
+            case .cancelled, .networkError:
+                return false
+            case .rateLimited, .raccoonRateLimited, .accountRestricted, .invalidAPIKey:
+                return false
+            case .transientError:
+                return false
+            default:
+                return true
+            }
+        }
+        let ns = error as NSError
+        if ns.domain == NSURLErrorDomain {
+            return false
+        }
+        return true
+    }
+'''
+
+
+def segment_source(source):
+    if source.count(SEGMENT_SIGNATURE) != 1 or source.count(SEGMENT_END) != 1:
+        raise AssertionError('compaction classifier boundaries must be unique')
+    start = source.index(SEGMENT_SIGNATURE)
+    end = source.index(SEGMENT_END)
+    if end <= start:
+        raise AssertionError('compaction classifier boundary order')
+    return source[start:end]
+
+
+def swift_contract_tokens(source):
+    # This bounded function has no string literals; do not apply this small
+    # comment normalizer to arbitrary Swift files or bodies containing strings.
+    source = re.sub(r'/\*.*?\*/|//[^\n]*', '', source, flags=re.S)
+    return re.findall(r'[A-Za-z_][A-Za-z_0-9]*|[0-9]+|[^\s]', source)
+
+
 class DiagnosticsTests(unittest.TestCase):
     def test_01_hashes_apply_and_reverse(self):
+        if ARGS.static_only:
+            self.skipTest('explicit static-only: no historical patch round-trip claim')
+        OLD = historical_sources(self)
         patch_text = subprocess.check_output(['git', 'diff', BASE, '--', *FILES], cwd=ROOT, text=True)
         self.assertTrue(patch_text)
         with tempfile.TemporaryDirectory() as d:
@@ -95,6 +161,12 @@ class DiagnosticsTests(unittest.TestCase):
         self.assertEqual(OPENAI.count('throw mapHTTPError('), 5)
         self.assertIn('func mapHTTPError(statusCode: Int, body: String)', MAPPER)
         self.assertNotIn('header', MAPPER.lower())
+        # Auth failures must not collapse into rate limiting, regardless of
+        # provider. Only the 429 branch may enter the Raccoon diagnostic path.
+        self.assertIn('if statusCode == 401 || statusCode == 403 { return .invalidAPIKey(', MAPPER)
+        self.assertIn('if statusCode == 429 {\n            if isRaccoonProvider {', MAPPER)
+        self.assertIn('return .raccoonRateLimited(code: Self.raccoonRateLimitCode(from: body))', MAPPER)
+        self.assertIn('            return .rateLimited', MAPPER)
         legacy = MAPPER.split('return .rateLimited', 1)[1]
         self.assertNotIn('raccoon', legacy.split('// Transient server errors', 1)[0].lower())
         # Removing the two Raccoon-only guards restores the legacy branch shape.
@@ -127,11 +199,9 @@ class DiagnosticsTests(unittest.TestCase):
         self.assertRegex(fallback, r'\.raccoonRateLimited[^:]*:\s*(//[^\n]*\n\s*)*return true')
         self.assertEqual(ERROR.count('switch self {'), 4)
         self.assertEqual(ERROR.count('case .raccoonRateLimited(let code):'), 1)
-        self.assertIn('case .rateLimited, .raccoonRateLimited, .accountRestricted, .invalidAPIKey:', COMPACT)
-        self.assertEqual(
-            COMPACT.replace('.rateLimited, .raccoonRateLimited, .accountRestricted, .invalidAPIKey:',
-                            '.rateLimited, .invalidAPIKey:'),
-            OLD['src/ios/Agent/Chat/AIChatViewModel+Compaction.swift'])
+        self.assertEqual(swift_contract_tokens(segment_source(COMPACT)),
+                         swift_contract_tokens(SEGMENT_CONTRACT),
+                         'compaction error classification/branch contract changed')
 
     def test_05_parser_privacy_static(self):
         for fragment in ['body.utf8.count <= 16_384', 'CFGetTypeID(number) != CFBooleanGetTypeID()',
@@ -158,6 +228,8 @@ class DiagnosticsTests(unittest.TestCase):
                         self.assertNotIn('SYNTHETIC_SECRET', 'Raccoon rate limited code=' + str(result[1]))
 
     def test_08_actual_swift_if_available(self):
+        if ARGS.static_only:
+            self.skipTest('explicit static-only: no Swift compile/runtime claim')
         swift = shutil.which('swiftc')
         if not swift:
             if ARGS.require_swift:
@@ -170,9 +242,10 @@ class DiagnosticsTests(unittest.TestCase):
                 'final class Probe {\nvar isRaccoonProvider = false\n'
                 'var raccoonInstanceId: String?\n'
                 + HELPER + MAPPER + '\n}\n' + gate + '\n')
+        OLD = historical_sources(self)
         old_openai = OLD['src/ios/Providers/OpenAI/OpenAIProvider.swift']
         old_mapper = old_openai[old_openai.index('    func mapHTTPError('):old_openai.rfind('\n}')]
-        segment = COMPACT[COMPACT.index('    static func isSegmentRetryableError('):COMPACT.index('    // MARK: - [T-ios-compact-model-fallback]')]
+        segment = segment_source(COMPACT)
         code += 'final class LegacyProbe {\n' + old_mapper + '\n}\n'
         code += 'enum CompactionProbe {\n' + segment + '\n}\n'
         code += 'let cases: [(String, Int?)] = [\n' + cases + '\n]\nlet p = Probe()\n'
@@ -214,6 +287,72 @@ print("Swift fixtures passed: \\(cases.count) parser/privacy cases, \\(checks) p
             binary = Path(d) / 'probe'
             subprocess.run([swift, '-swift-version', '5', str(path), '-o', str(binary)], check=True, timeout=120)
             subprocess.run([str(binary)], check=True, timeout=60)
+
+
+    def test_09_static_negative_controls(self):
+        # Mutate in-memory inputs to the SAME production-source assertions.
+        # No production file edits, fake git commits, Swift execution or network.
+        controls = []
+        for case in ['cancelled', 'networkError', 'rateLimited', 'raccoonRateLimited',
+                     'accountRestricted', 'invalidAPIKey']:
+            before = '.' + case + ',' if '.' + case + ',' in SEGMENT_CONTRACT else ', .' + case
+            self.assertEqual(SEGMENT_CONTRACT.count(before), 1, case)
+            controls.append((f'compact-drop-{case}', 'COMPACT',
+                             SEGMENT_CONTRACT.replace(before, '', 1),
+                             'test_04_error_contract_and_switches'))
+        for name, before, after in [
+            ('cancel-retries', 'if error is CancellationError { return false }',
+             'if error is CancellationError { return true }'),
+            ('network-retries', 'case .cancelled, .networkError:\n                return false',
+             'case .cancelled, .networkError:\n                return true'),
+            ('quota-auth-retries', 'case .rateLimited, .raccoonRateLimited, .accountRestricted, .invalidAPIKey:\n                return false',
+             'case .rateLimited, .raccoonRateLimited, .accountRestricted, .invalidAPIKey:\n                return true'),
+            ('transient-retries', 'case .transientError:\n                return false',
+             'case .transientError:\n                return true'),
+            ('provider-error-no-split', 'default:\n                return true',
+             'default:\n                return false'),
+            ('url-error-retries', 'if ns.domain == NSURLErrorDomain {\n            return false',
+             'if ns.domain == NSURLErrorDomain {\n            return true'),
+            ('unknown-error-no-split', '        return true\n    }', '        return false\n    }'),
+            ('hidden-raccoon-case', '.raccoonRateLimited,', '/* .raccoonRateLimited, */'),
+        ]:
+            self.assertEqual(SEGMENT_CONTRACT.count(before), 1, name)
+            controls.append(('compact-' + name, 'COMPACT',
+                             SEGMENT_CONTRACT.replace(before, after, 1),
+                             'test_04_error_contract_and_switches'))
+        for name, key, before, after, method in [
+            ('auth-is-not-throttle', 'MAPPER', 'return .invalidAPIKey(', 'return .rateLimited(', 'test_02_http_and_sse_isolation'),
+            ('provider-gate-required', 'MAPPER', 'if isRaccoonProvider {', 'if true {', 'test_02_http_and_sse_isolation'),
+            ('429-only', 'MAPPER', 'if statusCode == 429 {', 'if statusCode == 403 {', 'test_02_http_and_sse_isolation'),
+            ('legacy-still-throttle', 'MAPPER', 'return .rateLimited', 'return .invalidAPIKey', 'test_02_http_and_sse_isolation'),
+            ('raccoon-still-typed', 'MAPPER', 'return .raccoonRateLimited(', 'return .invalidAPIKey(', 'test_02_http_and_sse_isolation'),
+            ('factory-gate-required', 'FACTORY', 'provider.isRaccoonProvider = true', 'provider.isRaccoonProvider = false', 'test_03_provider_route'),
+            ('bounded-body', 'HELPER', 'body.utf8.count <= 16_384', 'body.utf8.count <= 32_768', 'test_05_parser_privacy_static'),
+            ('reject-bool', 'HELPER', 'CFGetTypeID(number) != CFBooleanGetTypeID()', 'true', 'test_05_parser_privacy_static'),
+            ('no-private-message', 'HELPER', 'return Int(digits)', 'return json["message"] as? Int', 'test_05_parser_privacy_static'),
+            ('no-body-logging', 'HELPER', 'return Int(digits)', 'print(body); return Int(digits)', 'test_05_parser_privacy_static'),
+        ]:
+            source = globals()[key]
+            self.assertEqual(source.count(before), 2 if name == 'bounded-body' else 1, name)
+            controls.append((name, key, source.replace(before, after), method))
+        for name, key, mutant, method in controls:
+            if key == 'COMPACT':
+                mutant = COMPACT.replace(segment_source(COMPACT), mutant + '\n')
+            with self.subTest(negative=name), patch.dict(globals(), {key: mutant}):
+                with self.assertRaises(AssertionError, msg=name):
+                    getattr(DiagnosticsTests(method), method)()
+        print(f'STATIC-ONLY negative controls rejected: {len(controls)}', flush=True)
+
+    def test_10_contract_scope_positive_controls(self):
+        # Unrelated count-budget/helpers may evolve; only this classifier is
+        # frozen. Comments/formatting do not change its executable contract.
+        for candidate in [
+            'private func unrelatedBudgetHelper() -> Int { return 123 }\n' + COMPACT,
+            COMPACT.replace(segment_source(COMPACT),
+                            SEGMENT_CONTRACT.replace('switch llm {', 'switch llm { // harmless comment') + '\n'),
+        ]:
+            with self.subTest(scope='unrelated helper or formatting'), patch.dict(globals(), {'COMPACT': candidate}):
+                self.test_04_error_contract_and_switches()
 
 
 if __name__ == '__main__':

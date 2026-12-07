@@ -4,9 +4,30 @@ private let pickerLog = AppLogger(category: "ModelPicker")
 
 /// In-session model picker — thin wrapper around `UnifiedModelPicker` that adds
 /// session binding logic and the non-text-output confirmation alert.
+@MainActor
 struct SessionModelPicker: View {
     let sessionId: String?
     var ensureSessionId: (() async -> String)?
+
+    var body: some View {
+        // AIChatView's sheet captures a fixed CachedViewModel for its lifetime;
+        // ensureSessionId is a session-creation command, not streaming content.
+        // Keep the boundary outside the store observer. Store notifications still
+        // update the content directly, including binding and auth changes.
+        SessionModelPickerContent(sessionId: sessionId, ensureSessionId: ensureSessionId)
+            .equatable()
+    }
+}
+
+@MainActor
+private struct SessionModelPickerContent: View, Equatable {
+    nonisolated let sessionId: String?
+    var ensureSessionId: (() async -> String)?
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        ModelPickerSessionBoundary.canReuse(lhs.sessionId, rhs.sessionId)
+    }
+
     @ObservedObject private var store = ProviderConfigStore.shared
     @Environment(\.dismiss) private var dismiss
     @State private var pendingNonTextOutput: PendingSelection?

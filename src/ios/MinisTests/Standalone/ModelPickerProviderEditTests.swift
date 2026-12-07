@@ -68,8 +68,10 @@ check("rule excludes the System sentinel and its composite ids",
       targetFn.contains("id != SystemVoiceProvider.builtinProviderId")
       && targetFn.contains("!id.hasPrefix(SystemVoiceProvider.builtinProviderId + \"/\")"))
 check("rule requires a stored instance", targetFn.contains("storedInstanceIds.contains(id)"))
-check("the header feeds it the stored instances (not instance(for:), which also resolves System)",
-      header.contains("storedInstanceIds: store.instances.map(\\.id)"))
+check("the header feeds it cached stored identities (not instance(for:), which also resolves System)",
+      header.contains("storedInstanceIds: storedInstanceIds")
+      && picker.contains("storedInstanceIds = store.config.instances.map(\\.id)")
+      && !header.contains("store.instances.map"))
 
 print("\n▶️  2. layout and tap separation")
 let editAt = header.range(of: "editingProvider = target")?.lowerBound

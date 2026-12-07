@@ -536,7 +536,7 @@ def add_wiring_contracts(s, check):
     check("fallback.all-handling-catches-short-circuit-first", lambda: fallback_catches(s))
     check("fallback.precise-error-and-preflight-rethrown", lambda: all(x in compact(declaration(s["fallback"], "private func checkStreamCancellation(")) for x in ['iferrorisModelTurnPreflightError{throwerror}', 'ifllmError.isModelTurnLimit{throwerror}', 'trycheckStreamCancellation(underlying)']))
     check("loop.pending-recheck-budgeted-no-hot-loop", lambda: pending_budget(s))
-    check("loop.untrimmed-progress-count", lambda: run().count('provider.modelTurnCount(messages:applyRequestImageBudget(compactedAgentHistory()))') == 2)
+    check("loop.untrimmed-progress-count", lambda: run().count('provider.modelTurnCount(messages:applyRequestImageBudget(compactedAgentHistory()))') == 1 and 'letfittedHistory=compactedAgentHistory(modelTurnCounter:{provider.modelTurnCount(messages:self.applyRequestImageBudget($0))})' in run() and 'letwireTurnsAfter=provider.modelTurnCount(messages:applyRequestImageBudget(fittedHistory))' in run())
     check("loop.seal-new-bubble-and-reset-blocks", lambda: all(x in run() for x in ['sealed.isAwaitingModelResponse=false', 'letfresh=ChatMessage(role:.assistant,content:"",blocks:[])', 'runMsgId=fresh.id', 'committedBlockCount=0', 'self.committedBlockCount=0', 'self.prevCommittedBlockCount=0']))
     check("error.sse-preserves-structured-code", lambda: sse_error_code(s))
 

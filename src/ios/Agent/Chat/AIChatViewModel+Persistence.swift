@@ -2042,7 +2042,7 @@ extension AIChatViewModel {
     /// Note this is used for COMPARISON only — parts keep their original ids,
     /// and a synthesized tool result is built with the raw id so it still
     /// matches the call it answers.
-    static func pairingKey(_ id: String) -> String {
+    nonisolated static func pairingKey(_ id: String) -> String {
         guard let pipe = id.firstIndex(of: "|") else { return id }
         return String(id[id.startIndex..<pipe])
     }
@@ -2131,10 +2131,12 @@ extension AIChatViewModel {
 
     /// The compaction slice + summary, before any trim: what the trim planner
     /// plans on.
-    func compactedAgentHistory() -> [AgentMessage] {
+    func compactedAgentHistory(modelTurnCounter: (([AgentMessage]) -> Int)? = nil) -> [AgentMessage] {
         var drop = warmUpDropByMarker
+        var helpers = effectiveHistoryHelpers()
+        helpers.modelTurnCounter = modelTurnCounter
         let result = Self.effectiveHistory(agentHistory, marker: cachedLatestMarker,
-                                           warmUpDrop: &drop, helpers: effectiveHistoryHelpers())
+                                           warmUpDrop: &drop, helpers: helpers)
         if drop != warmUpDropByMarker { warmUpDropByMarker = drop }
         return result
     }
@@ -2147,7 +2149,10 @@ extension AIChatViewModel {
         EffectiveHistoryHelpers(
             walkBack: { self.walkBackUserTurnsBounded(anchorIdx: $0, maxUserTextTurns: $1, maxMessages: $2) },
             nthFromLastUserText: { self.indexOfNthFromLastUserText($0) },
-            trimWarmUp: { self.trimWarmUpToFit($0, rest: $1, summaryText: $2) }
+            trimWarmUp: { self.trimWarmUpToFit($0, rest: $1, summaryText: $2) },
+            countBudgetKey: { marker in
+                self.compactionWarmUpBudgetKey(marker)
+            }
         )
     }
 
@@ -2155,6 +2160,8 @@ extension AIChatViewModel {
         let walkBack: (_ anchorIdx: Int, _ maxUserTextTurns: Int, _ maxMessages: Int) -> WalkBackResult
         let nthFromLastUserText: (_ n: Int) -> Int?
         let trimWarmUp: (_ warmUp: [AgentMessage], _ rest: [AgentMessage], _ summaryText: String) -> (kept: [AgentMessage], decided: Bool)
+        var countBudgetKey: ((String) -> String)? = nil
+        var modelTurnCounter: (([AgentMessage]) -> Int)? = nil
     }
 
     /// [T-ctx-builder] Moved verbatim from effectiveAgentHistoryUncounted():
@@ -2171,7 +2178,7 @@ extension AIChatViewModel {
         func trimWarmUpToFit(_ warmUp: [AgentMessage], rest: [AgentMessage], summaryText: String) -> (kept: [AgentMessage], decided: Bool) {
             helpers.trimWarmUp(warmUp, rest, summaryText)
         }
-        guard let marker = marker else { return history }
+        guard let marker = marker, !marker.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return history }
 
         // ─── v2 markers (id-only model) ────────────────────────────────
         //
@@ -2318,23 +2325,45 @@ extension AIChatViewModel {
             // under the line), which changed the request prefix every turn and
             // defeated prompt caching. Fixed per marker, the prefix is stable,
             // the request grows normally, and compaction fires at the line.
+            let tokenProjectionKey = "token|" + marker.id + "|" + preAnchorPruned.map { $0.anchorId.uuidString }.joined(separator: ",")
+            let tokenBudgetKey = helpers.countBudgetKey?(tokenProjectionKey) ?? marker.id
             if pinnedRequestIdx != nil {
                 // The pinned request is not optional warm-up: it is never
                 // dropped to fit (the trim ladder brings the rest down).
-            } else if let drop = warmUpDropByMarker[marker.id] {
+            } else if let drop = warmUpDropByMarker[tokenBudgetKey] {
                 preAnchorPruned = Array(preAnchorPruned.dropFirst(min(drop, preAnchorPruned.count)))
             } else {
                 let fitted = trimWarmUpToFit(preAnchorPruned, rest: postAnchor, summaryText: summaryText)
                 // [T-ctx-warmup-trim-undecided] Cache only a real decision; an
                 // undecided pass is retried on the next request.
                 if fitted.decided {
-                    warmUpDropByMarker[marker.id] = preAnchorPruned.count - fitted.kept.count
+                    warmUpDropByMarker[tokenBudgetKey] = preAnchorPruned.count - fitted.kept.count
                 }
                 preAnchorPruned = fitted.kept
             }
 
-            var result: [AgentMessage] = []
-            result.append(contentsOf: preAnchorPruned)
+            // Count pressure is independent of tokens. Re-fit only with the
+            // active provider counter, or replay this model's frozen decision.
+            // This never touches postAnchor (the unsummarized/current suffix).
+            // Include the exact token-pruned sequence: a relative cut from a
+            // different projection must never be replayed against this one.
+            let countProjectionKey = "count|" + marker.id + "|" + preAnchorPruned.map { $0.anchorId.uuidString }.joined(separator: ",")
+            if let key = helpers.countBudgetKey?(countProjectionKey),
+               helpers.modelTurnCounter != nil || warmUpDropByMarker[key] != nil {
+                let pinned: AgentMessage? = !postAnchor.contains(where: Self.isRealUserText)
+                    ? Self.lastRealUserTextIndex(in: history, upToIncluding: anchorIdx).map { history[$0] } : nil
+                let fitted = CompactionCountBudget.fit(
+                    warmUp: preAnchorPruned, rest: postAnchor, summaryText: summaryText,
+                    pinnedRequest: pinned, minimumDrop: warmUpDropByMarker[key] ?? 0,
+                    count: helpers.modelTurnCounter ?? { _ in 0 })
+                if helpers.modelTurnCounter != nil {
+                    warmUpDropByMarker[key] = fitted.dropped
+                    if fitted.dropped > 0 {
+                        logger.info("[CompactCount] covered-warmup before=\(fitted.before) after=\(fitted.after) dropped=\(fitted.dropped) target=\(CompactionCountBudget.targetTurns)")
+                    }
+                }
+                preAnchorPruned = fitted.kept
+            }
 
             // DIAG: explain how the slice was sized — uses post-prune /
             // post-alignment counts so the log reflects what actually reaches
@@ -2356,44 +2385,15 @@ extension AIChatViewModel {
             }
             logger.verbose("[CompactDiag] eAH v2 layout: preAnchorSent=[\(preAnchorTags.joined(separator: ","))] | SUMMARY injected into first postAnchor user | postAnchorAbsIdx=[\(postAnchorTags.joined(separator: ","))]")
 
-            if let firstUserOffset = postAnchor.firstIndex(where: { $0.role == .user }) {
-                // Splice: copy prefix as-is, mutate the first user, copy rest.
-                if firstUserOffset > 0 {
-                    result.append(contentsOf: postAnchor[0..<firstUserOffset])
-                }
-                var injected = postAnchor[firstUserOffset]
-                // [T-404-summary-after-tool-results] When that first user
-                // message is a tool-result carrier (the anchor was an
-                // assistant tool call), the summary goes AFTER its tool
-                // results: at parts[0] it serialized between function_call
-                // and function_call_output on Responses (400 through relays,
-                // issue #404), before functionResponse on Gemini, and was
-                // dropped outright by Chat Completions. A plain user message
-                // keeps the summary in front - same bytes as before.
-                if let lastToolResult = injected.parts.lastIndex(where: {
-                    if case .toolResult = $0 { return true }; return false
-                }) {
-                    injected.parts.insert(.text(summaryText), at: lastToolResult + 1)
-                } else {
-                    injected.parts.insert(.text(summaryText), at: 0)
-                }
-                result.append(injected)
-                if firstUserOffset + 1 < postAnchor.count {
-                    result.append(contentsOf: postAnchor[(firstUserOffset + 1)...])
-                }
-            } else {
-                // No user message after anchor — append everything, then a
-                // standalone summary user turn at the end. The new user input
-                // about to be added by the caller will follow it as the last
-                // user, but two user turns at the tail will be merged by the
-                // existing mergeConsecutiveSameRole pass downstream. (Rare:
-                // only happens when compact ran but no new user prompt exists
-                // yet.)
-                result.append(contentsOf: postAnchor)
-                result.append(AgentMessage(role: .user, parts: [.text(summaryText)]))
+            // The walk-back cap, large-result prune and token fit run before
+            // count fitting. Validate their combined projection too: a call
+            // covered by the marker may still own an UNSUMMARIZED result.
+            // Never let outgoing repair silently erase that suffix result.
+            guard CompactionCountBudget.safeCut(history.prefix(anchorIdx + 1), remaining: preAnchorPruned + postAnchor) else {
+                logger.warning("[CompactCount] projection rejected reason=cross-anchor-tool-pair")
+                return history
             }
-
-            return result
+            return CompactionCountBudget.history(warmUp: preAnchorPruned, rest: postAnchor, summaryText: summaryText)
         }
 
         // ─── v1 (legacy) markers ───────────────────────────────────────

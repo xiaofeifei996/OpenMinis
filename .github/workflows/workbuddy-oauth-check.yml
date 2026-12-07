@@ -23,6 +23,7 @@ on:
       - feature/auto-compact-100-turns-20261206
       - fix/native-checkin-balance-live-20261207
       - fix/native-balance-live-refresh-20261207
+      - fix/auto-compact-picker-performance-20261207
   pull_request:
     branches:
       - main
@@ -119,6 +120,48 @@ jobs:
         with:
           name: native-checkin-balance-live-${{ github.sha }}
           path: build/native-checkin-balance-live/
+          if-no-files-found: error
+
+      - name: Test count-aware automatic compaction with actual Swift
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/auto-compact-count-budget
+          python3 scripts/test_auto_compact_count_budget.py --require-swift --emit-dir build/auto-compact-count-budget 2>&1 | tee build/auto-compact-count-budget/tests.log
+          for file in \
+            src/ios/Agent/Chat/ContextPolicy.swift \
+            src/ios/Agent/Chat/AIChatViewModel+AgentLoop.swift \
+            src/ios/Agent/Chat/AIChatViewModel+Compaction.swift \
+            src/ios/Agent/Chat/AIChatViewModel+Persistence.swift
+          do
+            swiftc -frontend -parse "$file"
+          done
+
+      - name: Upload count-aware compaction regression evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: auto-compact-count-budget-${{ github.sha }}
+          path: build/auto-compact-count-budget/
+          if-no-files-found: error
+
+      - name: Test model picker hot-path isolation with actual Swift
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/model-picker-performance
+          python3 scripts/test_model_picker_performance.py --require-swift --emit-dir build/model-picker-performance 2>&1 | tee build/model-picker-performance/tests.log
+          swiftc -frontend -parse src/ios/Views/Providers/UnifiedModelPicker.swift
+          swiftc -frontend -parse src/ios/Views/Providers/SessionModelPicker.swift
+
+      - name: Upload model picker performance regression evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: model-picker-performance-${{ github.sha }}
+          path: build/model-picker-performance/
           if-no-files-found: error
 
       - name: Test automatic model-turn compaction with actual Swift

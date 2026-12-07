@@ -190,6 +190,9 @@ final class ProviderConfigStore: ObservableObject {
     @Published private(set) var config: ProviderConfig {
         // [T-composer-typing-lag] Any change to the config drops the entry index.
         didSet {
+            // Synchronous in-memory epoch, including inbound sync which must not
+            // call save()/markDirty. Never compare/hash the whole config here.
+            configEpoch &+= 1
             entryIndex = nil
             // Also covers backup/applyConfig, sync removals and bulk delete-all.
             // Model-entry-only edits keep the existing hot-path cache behavior.
@@ -251,6 +254,13 @@ final class ProviderConfigStore: ObservableObject {
     /// An L1 cache key component: any config mutation invalidates cached
     /// resolveCurrentEntry results. [T-new-session-hang-credential-cache]
     private(set) var configRevision: UInt = 0
+
+    /// In-memory replacement/mutation identity for picker projections and probes.
+    /// Property observers do not run for the initial assignment in either init;
+    /// epoch zero describes that seed. Later assignments (including DB adoption,
+    /// sync and nested value mutations) advance synchronously on MainActor.
+    /// Separate from save's L1 revision so persistence/load/OAuth gates stay intact.
+    private(set) var configEpoch: UInt = 0
 
     private let fileURL: URL
 

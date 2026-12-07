@@ -2,6 +2,144 @@ import SwiftUI
 import UIKit
 import AVFoundation
 
+// [T-model-picker-performance] BEGIN pure helpers
+// Kept in this registered source file; the standalone regression extracts this
+// block verbatim (no SwiftUI, credentials, singleton stores or clock required).
+struct ModelPickerSectionInput<Preference: Hashable>: Hashable {
+    var revision: UInt
+    var voiceRevision: Int
+    var preferences: [Preference]?
+    var existing: Set<String>?
+    var filterRevision: UUID?
+    var localeIdentifier: String
+}
+
+struct ModelPickerSectionCache<Preference: Hashable, Value> {
+    private var revision: UInt?
+    private var byKey: [ModelPickerSectionInput<Preference>: Value] = [:]
+
+    func read(key: ModelPickerSectionInput<Preference>) -> Value? {
+        guard revision == key.revision else { return nil }
+        return byKey[key]
+    }
+
+    mutating func write(key: ModelPickerSectionInput<Preference>, value: Value) {
+        if revision != key.revision || byKey.count >= 12 { byKey.removeAll() }
+        revision = key.revision
+        byKey[key] = value
+    }
+}
+
+struct ModelPickerProjectionKey: Equatable {
+    var generation: UInt
+    var query: String
+    var localeIdentifier: String
+}
+
+struct ModelPickerAvailabilityScope: Equatable, Sendable {
+    var generation: UInt
+    var revision: UInt
+    var authRevision: UInt
+    var credentialStamps: [String: UInt64]
+
+    func sameIdentity(as other: Self) -> Bool {
+        revision == other.revision && authRevision == other.authRevision
+            && credentialStamps == other.credentialStamps
+    }
+}
+
+enum ModelPickerAvailabilityFence {
+    static let ttl: TimeInterval = 15
+
+    static func isFresh(publishedAt: TimeInterval?, now: TimeInterval) -> Bool {
+        guard let publishedAt else { return false }
+        return now >= publishedAt && now - publishedAt < ttl
+    }
+
+    static func canPublish(captured: ModelPickerAvailabilityScope,
+                           current: ModelPickerAvailabilityScope,
+                           cancelled: Bool, active: Bool) -> Bool {
+        !cancelled && active && captured == current
+    }
+}
+
+enum ModelPickerSessionBoundary {
+    static func canReuse(_ lhs: String?, _ rhs: String?) -> Bool {
+        // A non-nil ID makes ensureSessionId unreachable. While nil, never
+        // reuse an opaque callback: nil -> nil can carry a different creator.
+        lhs != nil && lhs == rhs
+    }
+}
+
+struct ModelPickerProjectionCache<Value> {
+    private(set) var key: ModelPickerProjectionKey?
+    private(set) var value: Value?
+
+    @discardableResult
+    mutating func update(key: ModelPickerProjectionKey, build: () -> Value) -> Bool {
+        guard self.key != key else { return false }
+        value = build()
+        self.key = key
+        return true
+    }
+}
+
+enum ModelPickerSearch {
+    struct Result<Section> {
+        var sections: [Section]
+        var totalMatches: Int
+    }
+
+    static func project<Section, Entry>(
+        _ sections: [Section], query: String, limit: Int,
+        label: (Section) -> String, entries: (Section) -> [Entry],
+        replacing: (Section, [Entry]) -> Section,
+        providerScore: (String, String) -> Int,
+        entryScore: (Entry, String) -> Int
+    ) -> Result<Section> {
+        guard !query.isEmpty else {
+            return Result(sections: sections, totalMatches: sections.reduce(0) { $0 + entries($1).count })
+        }
+        var result: [Section] = []
+        var total = 0
+        var remaining = max(0, limit)
+        for section in sections {
+            let source = entries(section)
+            let matches: [Entry]
+            if providerScore(label(section), query) > 0 {
+                matches = source
+            } else {
+                // Source is already release-ranked. Preserve that order on equal
+                // scores without recomputing release ranks inside a comparator.
+                matches = source.enumerated().compactMap { offset, entry in
+                    let score = entryScore(entry, query)
+                    return score > 0 ? (offset: offset, entry: entry, score: score) : nil
+                }.sorted {
+                    $0.score == $1.score ? $0.offset < $1.offset : $0.score > $1.score
+                }.map(\.entry)
+            }
+            total += matches.count
+            if remaining > 0 && !matches.isEmpty {
+                let shown = Array(matches.prefix(remaining))
+                result.append(replacing(section, shown))
+                remaining -= shown.count
+            }
+        }
+        return Result(sections: result, totalMatches: total)
+    }
+}
+
+// Resolve expensive provider probes once per provider, not once per group member.
+// The caller runs this on a utility task and fences publication against changes.
+enum ModelPickerCredentialProjection {
+    static func resolve<ID: Hashable>(_ ids: [ID], probe: (ID) -> Bool) -> [ID: Bool] {
+        var result: [ID: Bool] = [:]
+        for id in ids where result[id] == nil { result[id] = probe(id) }
+        return result
+    }
+}
+// [T-model-picker-performance] END pure helpers
+
 private let pickerLog = AppLogger(category: "UnifiedPicker")
 
 // MARK: - Virtual System Voice Entries
@@ -85,6 +223,12 @@ extension ModelEntry {
 // MARK: - ModelPickerConfig
 
 struct ModelPickerConfig {
+    /// Nil filters ignore this UUID entirely, including stream-like parent
+    /// reconstruction. Custom filter callers may pass a stable explicit revision
+    /// only while captures/semantics are unchanged; fresh closures default to
+    /// isolated caches rather than guessing equivalence. There are currently no
+    /// custom-filter callers. Assigning a new filter to a copied config revokes it.
+    var candidateFilterRevision = UUID()
     var title: LocalizedStringKey = "Select Model"
     var mode: Mode = .single
 
@@ -92,7 +236,9 @@ struct ModelPickerConfig {
 
     var groupScope: GroupScope = .all
 
-    var candidateFilter: ((ModelEntry) -> Bool)?
+    var candidateFilter: ((ModelEntry) -> Bool)? {
+        didSet { candidateFilterRevision = UUID() }
+    }
     var isDisabled: ((ModelEntry) -> Bool)?
     var existingIds: (@MainActor () -> Set<String>)?
     var headerNote: String?
@@ -117,7 +263,7 @@ struct ModelPickerConfig {
     var onAddMulti: (@MainActor (Set<String>) -> Void)?
 
     enum Mode { case single, multi }
-    enum GroupScope {
+    enum GroupScope: Equatable {
         case all
         case single(String?)
         case none
@@ -250,6 +396,7 @@ struct ModelPickerConfig {
 
 // MARK: - UnifiedModelPicker
 
+@MainActor
 struct UnifiedModelPicker: View {
     let config: ModelPickerConfig
     @ObservedObject private var store = ProviderConfigStore.shared
@@ -333,47 +480,48 @@ struct UnifiedModelPicker: View {
         return ProviderEditTarget(id: id)
     }
 
-    // [T-picker-cache-first] The rows this render draws, and where they came
-    // from. `nil` means "nothing computed yet" — only then does the list show a
-    // spinner. A warm cache renders on the FIRST frame, so the sheet is never
-    // waiting on the model list.
+    // [T-picker-cache-first] Pool inputs are value snapshots, not render-time work.
     @State private var sections: [InstanceSection]?
-    /// The `configRevision` the current `sections` were built from, so a refresh
-    /// that produces identical input can skip re-publishing (and re-rendering).
-    @State private var sectionsRevision: UInt?
+    @State private var sectionsInput: SectionInput?
     @State private var refreshTask: Task<Void, Never>?
+    @State private var sectionsGeneration: UInt = 0
+    @State private var searchProjection = ModelPickerProjectionCache<ModelPickerSearch.Result<InstanceSection>>()
+    @State private var storedInstanceIds: [String] = []
+    @State private var speedTestableInstanceIds: Set<String> = []
+    @State private var memberReasons: [String: String] = [:]
+    @State private var availableMemberCounts: [String: Int] = [:]
+    @State private var visibleGroups: [ModelGroup] = []
+    @State private var credentialAvailability: [String: Bool] = [:]
+    @State private var availabilityTask: Task<Void, Never>?
+    @State private var availabilityGeneration: UInt = 0
+    @State private var publishedAvailabilityScope: ModelPickerAvailabilityScope?
+    @State private var availabilityPublishedAt: TimeInterval?
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.locale) private var locale
 
     typealias InstanceSection = (instance: ProviderInstance, entries: [ModelEntry])
+    private typealias SectionInput = ModelPickerSectionInput<ModelModality>
 
-    /// Process-wide, keyed by the picker's identity (its config) + the store
-    /// revision. Reopening the same picker while nothing changed is a cache hit,
-    /// which is the common case: the user taps the model button repeatedly.
-    @MainActor
-    private enum SectionCache {
-        static var revision: UInt?
-        static var byKey: [String: [InstanceSection]] = [:]
-
-        static func read(key: String, revision current: UInt) -> [InstanceSection]? {
-            guard revision == current else { return nil }
-            return byKey[key]
-        }
-
-        static func write(key: String, revision current: UInt, value: [InstanceSection]) {
-            // A revision bump invalidates every key at once — entries computed
-            // from older config must never be served.
-            if revision != current { byKey.removeAll(); revision = current }
-            byKey[key] = value
-        }
+    private var sectionInput: SectionInput {
+        SectionInput(revision: store.configEpoch, voiceRevision: systemVoiceRoster.revision,
+                     preferences: config.effectivePreferModality, existing: config.existingIds?(),
+                     filterRevision: config.candidateFilter == nil ? nil : config.candidateFilterRevision,
+                     localeIdentifier: locale.identifier + "|" + AppBundle.current.bundlePath)
     }
 
-    /// Distinguishes the pickers that share this view (session picker, group
-    /// builder, agent-loop add, voice pickers): each filters the pool
-    /// differently, so they cannot share a cache slot.
-    private var cacheKey: String {
-        let prefs = (config.effectivePreferModality ?? []).map { String(describing: $0) }.sorted().joined(separator: ",")
-        let existing = config.existingIds?().sorted().joined(separator: ",") ?? ""
-        let hasFilter = config.candidateFilter != nil ? "f" : "-"
-        return "\(config.title)|\(config.mode)|\(prefs)|\(hasFilter)|\(existing.hashValue)|\(systemVoiceRoster.revision)"
+    @MainActor
+    private enum SectionCache {
+        // All picker identities read the same MainActor singleton store. Its
+        // replacement epoch is shared too: warm opens reuse, sync never does.
+        static var storage = ModelPickerSectionCache<ModelModality, [InstanceSection]>()
+
+        static func read(key: SectionInput) -> [InstanceSection]? {
+            storage.read(key: key)
+        }
+
+        static func write(key: SectionInput, value: [InstanceSection]) {
+            storage.write(key: key, value: value)
+        }
     }
 
     private var isMulti: Bool { config.mode == .multi }
@@ -384,11 +532,14 @@ struct UnifiedModelPicker: View {
         prefs.contains { modality.isSuperset(of: $0) }
     }
 
-    private var candidateEntries: [ModelEntry] {
-        let prefs = config.effectivePreferModality
-        var pool = store.modelEntries.filter { entry in
+    private func candidateEntries(snapshot: ProviderConfig, input: SectionInput) -> [ModelEntry] {
+        let prefs = input.preferences
+        let enabledIds = Set(snapshot.instances.lazy.filter(\.isEnabled).map(\.id))
+        // No store.modelEntries getter: it performs a whole-table alphabetic
+        // sort which would immediately be discarded by release-ranking below.
+        var pool = snapshot.modelEntries.filter { entry in
             guard !entry.isHidden else { return false }
-            guard store.instance(for: entry.providerInstanceId)?.isEnabled == true else { return false }
+            guard enabledIds.contains(entry.providerInstanceId) else { return false }
             guard let prefs, !prefs.isEmpty else { return true }
             return matchesPreference(entry.model.capabilities.supportedModalities, prefs: prefs)
         }
@@ -409,23 +560,17 @@ struct UnifiedModelPicker: View {
             }
         }
         if let f = config.candidateFilter { pool = pool.filter(f) }
-        if let existing = config.existingIds?() { pool = pool.filter { !existing.contains($0.id) } }
+        if let existing = input.existing { pool = pool.filter { !existing.contains($0.id) } }
         return pool
     }
 
-    private var systemEntries: [ModelEntry] {
-        candidateEntries.filter { VoiceProviderResolver.isSystemEntry($0.providerInstanceId) }
-    }
-
-    private var regularEntries: [ModelEntry] {
-        candidateEntries.filter { !VoiceProviderResolver.isSystemEntry($0.providerInstanceId) }
-    }
-
-    /// [T-picker-cache-first] The expensive build (whole-table sort + per-entry
-    /// instance lookup + per-section sort). Called ONLY from `loadSections`,
-    /// never from `body` — it used to be a computed property that `body` hit
-    /// several times per render, re-sorting all ~1100 entries each time.
-    private func buildSections() -> [InstanceSection] {
+    /// [T-picker-cache-first] Build once per pool-input change. The config's raw
+    /// entries are filtered once, then release-ranked per provider; no discarded
+    /// alphabetic whole-table sort or per-entry provider scan precedes that work.
+    private func buildSections(snapshot: ProviderConfig, input: SectionInput) -> [InstanceSection] {
+        let candidates = candidateEntries(snapshot: snapshot, input: input)
+        let systemEntries = candidates.filter { VoiceProviderResolver.isSystemEntry($0.providerInstanceId) }
+        let regularEntries = candidates.filter { !VoiceProviderResolver.isSystemEntry($0.providerInstanceId) }
         var result: [(ProviderInstance, [ModelEntry])] = []
         // Built-in System engine FIRST — as its own provider section (Phase C), the
         // same collapsible header treatment as any cloud provider, driven by the
@@ -456,7 +601,7 @@ struct UnifiedModelPicker: View {
         // be dragged past a Responses-API one. Type-major iteration here is
         // what makes the picker reproduce what the user actually arranged.
         for type in ProviderType.allCases {
-            for instance in store.instances
+            for instance in snapshot.instances
             where instance.isEnabled && instance.providerType == type {
                 guard !seen.contains(instance.id) else { continue }
                 seen.insert(instance.id)
@@ -467,19 +612,8 @@ struct UnifiedModelPicker: View {
                     // sections follow the user's arrangement, models inside a
                     // section follow release date.
                     //
-                    // `candidateEntries` comes from `store.modelEntries`, whose
-                    // getter applies `sortedEntries` — instance cluster, then
-                    // `baseModel.id` ALPHABETICALLY. It does NOT apply
-                    // `releaseRankOrder`, so this picker was showing models
-                    // alphabetically and silently losing the release ranking
-                    // that `visibleEntries(for:)` gives the provider-detail
-                    // list. That matters most in the COLLAPSED state, where the
-                    // section renders `entries.prefix(1)`: the one model on
-                    // screen was the alphabetically-first, which is exactly the
-                    // "first entry is a stale/dead model" hazard
-                    // T-model-release-ranking exists to prevent (OpenMinis#83 —
-                    // the unusable model's 400 renders as an empty reply and
-                    // reads as "the app is broken").
+                    // The raw snapshot deliberately skips alphabetic sorting;
+                    // apply the decorated release-rank sort once per section.
                     result.append((instance, ProviderConfigStore.sortedByReleaseRank(entries)))
                 }
             }
@@ -512,78 +646,39 @@ struct UnifiedModelPicker: View {
         ModelSearchScorer.score(text, query: query)
     }
 
-    /// [T-picker-cache-first] Search filtering runs over the CACHED sections, not
-    /// over the raw store: it is a cheap substring pass on an already-built list,
-    /// and keeping it out of the cache means typing never rebuilds the pool.
-    private var filteredEntriesByInstance: [InstanceSection] {
-        let base = sections ?? []
-        // [T-picker-search-debounce] Filter on the DEBOUNCED query, not on
-        // `searchText` — that is what keeps a keystroke from triggering this
-        // whole pass during view evaluation.
+    /// [T-model-picker-performance] Event-driven projection. No score/filter/sort
+    /// runs in body, collapse/selection handlers, quota ticks or latency leaves.
+    private func updateSearchProjection() {
+        visibleGroups = buildVisibleGroups()
         let query = debouncedSearch.lowercased()
-        guard !query.isEmpty else { return base }
-        return base.compactMap { item in
-            // [T-picker-search-provider-name] A provider-name hit shows the
-            // instance's WHOLE model list, mirroring visibleGroups where a
-            // group-name hit shows the whole group. Self-hosted instances are
-            // the case that made this gap visible: their label is the only
-            // memorable name ("host.example.com"), while the model ids underneath
-            // are opaque gguf paths that share no substring with it — so
-            // searching the provider name found nothing at all.
-            if matchScore(item.instance.label, query: query) > 0 { return item }
-            // [T-picker-search-relevance] Score once per entry, then sort by it
-            // (GH#272). Ties fall back to `releaseRankOrder`, which is the order
-            // the list already uses when nothing is being searched — so equal
-            // relevance keeps the familiar newest/most-capable-first ordering.
-            let scored: [(entry: ModelEntry, score: Int)] = item.entries.compactMap { entry in
-                let s = ModelSearchScorer.bestScore(
-                    of: [entry.model.displayName, entry.model.id], query: query)
-                return s > 0 ? (entry, s) : nil
-            }
-            guard !scored.isEmpty else { return nil }
-            let ranked = scored.sorted { a, b in
-                if a.score != b.score { return a.score > b.score }
-                return ProviderConfigStore.releaseRankOrder(a.entry, b.entry)
-            }.map(\.entry)
-            return (item.instance, ranked)
+        let base = sections ?? []
+        searchProjection.update(key: ModelPickerProjectionKey(generation: sectionsGeneration, query: query,
+                                                               localeIdentifier: sectionInput.localeIdentifier)) {
+            ModelPickerSearch.project(base, query: query, limit: Self.maxSearchResults,
+                label: { $0.instance.label }, entries: { $0.entries },
+                replacing: { ($0.instance, $1) },
+                providerScore: { ModelSearchScorer.score($0, query: $1) },
+                entryScore: { entry, query in
+                    ModelSearchScorer.bestScore(of: [entry.model.displayName, entry.model.id], query: query)
+                })
         }
+        speedTestableInstanceIds = Set(cappedEntriesByInstance.compactMap { section in
+            section.entries.contains { $0.model.capabilities.supportedModalities.contains(.textOutput) }
+                ? section.instance.id : nil
+        })
     }
 
-    /// [T-picker-search-cap] `filteredEntriesByInstance`, truncated to
-    /// `maxSearchResults` rows in total (GH#271).
-    ///
-    /// Applied ACROSS sections rather than per section: a single aggregator
-    /// instance holding 7,000 models is the reported case, and a per-section cap
-    /// would not bound it at all. Sections are consumed in their existing order,
-    /// and because entries inside each one are already relevance-sorted, what
-    /// survives truncation is the most relevant part rather than an arbitrary
-    /// slice.
     private var cappedEntriesByInstance: [InstanceSection] {
-        let all = filteredEntriesByInstance
-        guard !debouncedSearch.isEmpty else { return all }
-        var remaining = Self.maxSearchResults
-        var out: [InstanceSection] = []
-        for section in all {
-            if remaining <= 0 { break }
-            if section.entries.count <= remaining {
-                out.append(section)
-                remaining -= section.entries.count
-            } else {
-                out.append((section.instance, Array(section.entries.prefix(remaining))))
-                remaining = 0
-            }
-        }
-        return out
+        searchProjection.value?.sections ?? []
     }
 
-    /// Total matches before the cap — drives the "showing N of M" footer.
     private var totalSearchMatches: Int {
-        filteredEntriesByInstance.reduce(0) { $0 + $1.entries.count }
+        searchProjection.value?.totalMatches ?? 0
     }
 
     // MARK: - Groups
 
-    private var visibleGroups: [ModelGroup] {
+    private func buildVisibleGroups() -> [ModelGroup] {
         switch config.groupScope {
         case .all:
             let groups = store.modelGroups
@@ -732,6 +827,8 @@ struct UnifiedModelPicker: View {
                 debouncedSearch = trimmed
             }
         }
+        .onChange(of: debouncedSearch) { _ in updateSearchProjection() }
+        .onChange(of: config.groupScope) { _ in visibleGroups = buildVisibleGroups() }
         .onDisappear { searchDebounceTask?.cancel() }
         .navigationTitle(config.title)
         .navigationBarTitleDisplayMode(.inline)
@@ -740,6 +837,7 @@ struct UnifiedModelPicker: View {
             // [T-picker-cache-first] Cache read is synchronous, so a warm open
             // already has its rows on this first frame; the rebuild is deferred.
             loadSections()
+            refreshMemberAvailability()
             seedCollapse()
             SystemVoiceCatalog.startObservingVoiceChanges()
             // Leaves read the live in-memory snapshot, including when this
@@ -747,12 +845,30 @@ struct UnifiedModelPicker: View {
             let sid = config.currentSessionId?()
             Task { await ChatOptimizer.shared.ensureLatencyDataOnce(sessionId: sid) }
         }
-        .onDisappear { refreshTask?.cancel() }
+        .onDisappear {
+            refreshTask?.cancel()
+            availabilityTask?.cancel()
+        }
         .onChange(of: sections == nil) { _ in seedCollapse() }
-        .onChange(of: store.configRevision) { _ in loadSections() }
-        .onChange(of: systemVoiceRoster.revision) { _ in
-            sectionsRevision = nil
+        .onChange(of: sectionInput) { _ in
             loadSections()
+            refreshMemberAvailability()
+        }
+        .onChange(of: store.authRevision) { _ in refreshMemberAvailability() }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            // Backstop for credential changes that missed a notification. This
+            // task is scoped to the visible, foreground picker, not each row.
+            while !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds: 15_000_000_000) }
+                catch { return }
+                guard !Task.isCancelled, scenePhase == .active else { return }
+                refreshMemberAvailability()
+            }
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase == .active { refreshMemberAvailability() }
+            else { availabilityTask?.cancel() }
         }
         .toolbar { toolbarContent }
         .sheet(isPresented: $showCreateGroupSheet) {
@@ -774,7 +890,7 @@ struct UnifiedModelPicker: View {
             // [T-picker-provider-edit] The provider's own detail page, on top of
             // the picker (same pattern as the Model Groups "Edit" sheet), so the
             // user returns to the picker with their place kept. Edits land in the
-            // store and the picker rebuilds from `configRevision`.
+            // store and the picker rebuilds from `configEpoch`.
             NavigationStack {
                 ProviderInstanceDetailView(instanceId: target.id)
                     .toolbar {
@@ -1036,7 +1152,7 @@ struct UnifiedModelPicker: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
         } else {
-            let available = availableMemberEntryIds(group).count
+            let available = availableMemberCounts[group.id] ?? group.memberEntryIds.count
             let total = group.memberEntryIds.count
             if available == total {
                 Text(AppLocalized("\(total) models"))
@@ -1068,11 +1184,12 @@ struct UnifiedModelPicker: View {
         .clipShape(Capsule())
     }
 
-    private func availableMemberEntryIds(_ group: ModelGroup) -> [String] {
-        group.memberEntryIds.filter { memberUnavailableReason($0) == nil }
+    /// Body/row calls are dictionary-only: never a credential cache miss.
+    private func memberUnavailableReason(_ entryId: String) -> String? {
+        memberReasons[entryId]
     }
 
-    private func memberUnavailableReason(_ entryId: String) -> String? {
+    private func computeMemberUnavailableReason(_ entryId: String) -> String? {
         // Resolve the entry — real store entry, or a virtual built-in (System)
         // entry. A model that needs no credential (offline built-in) is always
         // available, so it short-circuits BEFORE the instance/credential checks.
@@ -1093,7 +1210,10 @@ struct UnifiedModelPicker: View {
             return AppLocalized("Provider not found")
         }
         if !instance.isEnabled { return AppLocalized("Provider disabled") }
-        if !instance.hasAnyCredential { return AppLocalized("Not signed in") }
+        guard let available = credentialAvailability[instance.id] else {
+            return AppLocalized("Checking credentials...")
+        }
+        if !available { return AppLocalized("Not signed in") }
         return nil
     }
 
@@ -1454,8 +1574,8 @@ struct UnifiedModelPicker: View {
                 }
                 Spacer(minLength: 8)
                 if let target = Self.providerEditTarget(forSectionInstanceId: item.instance.id,
-                                                        storedInstanceIds: store.instances.map(\.id)) {
-                    if item.entries.contains(where: { $0.model.capabilities.supportedModalities.contains(.textOutput) }) {
+                                                        storedInstanceIds: storedInstanceIds) {
+                    if speedTestableInstanceIds.contains(item.instance.id) {
                         InstanceSpeedTestButton(instanceId: item.instance.id, label: item.instance.label,
                                                 export: exportSpeedTestDiagnostics) {
                             Task {
@@ -1940,48 +2060,115 @@ struct UnifiedModelPicker: View {
 
     // MARK: - Cache-first loading [T-picker-cache-first]
 
-    /// Serve the cache synchronously (so the sheet's FIRST frame already has
-    /// rows), then recompute off the main actor and publish only if the result
-    /// actually differs. With no cache, `sections` stays nil and the list shows
-    /// its loading row until the first compute lands.
+    /// A cold rebuild yields once to presentation, but still runs on MainActor:
+    /// candidateFilter/system voice APIs are not safe to move to another actor.
+    /// This work runs only when value inputs change, never while drawing rows.
     private func loadSections() {
-        let revision = store.configRevision
-        let key = cacheKey
-
-        // Warm path — no spinner, no work on the presentation frame.
-        if let cached = SectionCache.read(key: key, revision: revision) {
-            if sections == nil { sections = cached; sectionsRevision = revision }
-        }
-        // Already current for this revision: nothing to recompute.
-        if sectionsRevision == revision, sections != nil { return }
-
+        let input = sectionInput
+        guard sectionsInput != input || sections == nil else { return }
         refreshTask?.cancel()
+        if let cached = SectionCache.read(key: input) {
+            publishSections(cached, input: input)
+            return
+        }
+        let snapshot = store.config
         refreshTask = Task { @MainActor in
-            // Yield first so the sheet's presentation animation gets its frames
-            // before the rebuild runs. This is what keeps "open" feeling instant
-            // even on the cold path.
             await Task.yield()
-            guard !Task.isCancelled else { return }
-            let rebuilt = buildSections()
-            guard !Task.isCancelled else { return }
-            SectionCache.write(key: key, revision: revision, value: rebuilt)
-            // Skip a no-op publish so a refresh that changes nothing does not
-            // re-render the list under the user.
-            if sectionsRevision != revision || !sameSections(sections, rebuilt) {
-                sections = rebuilt
-                sectionsRevision = revision
-            }
+            guard !Task.isCancelled, sectionInput == input else { return }
+            let rebuilt = buildSections(snapshot: snapshot, input: input)
+            guard !Task.isCancelled, sectionInput == input else { return }
+            SectionCache.write(key: input, value: rebuilt)
+            publishSections(rebuilt, input: input)
         }
     }
 
-    private func sameSections(_ a: [InstanceSection]?, _ b: [InstanceSection]) -> Bool {
-        guard let a, a.count == b.count else { return false }
-        for (x, y) in zip(a, b) {
-            if x.instance.id != y.instance.id { return false }
-            if x.entries.count != y.entries.count { return false }
-            if !zip(x.entries, y.entries).allSatisfy({ $0.id == $1.id }) { return false }
+    private func publishSections(_ value: [InstanceSection], input: SectionInput) {
+        // Publish even when IDs match: provider labels, capability overrides,
+        // hidden/absence flags and model metadata may have changed in place.
+        sections = value
+        sectionsInput = input
+        storedInstanceIds = store.config.instances.map(\.id)
+        sectionsGeneration &+= 1
+        updateSearchProjection()
+    }
+
+    private func publishMemberReasons() {
+        var reasons: [String: String] = [:]
+        var counts: [String: Int] = [:]
+        for group in store.config.modelGroups {
+            var available = 0
+            for id in group.memberEntryIds {
+                let reason = reasons[id] ?? computeMemberUnavailableReason(id)
+                if let reason { reasons[id] = reason } else { available += 1 }
+            }
+            counts[group.id] = available
         }
-        return true
+        // A provider/auth change does not need to redraw unrelated rows if the
+        // projected availability is unchanged.
+        if reasons != memberReasons { memberReasons = reasons }
+        if counts != availableMemberCounts { availableMemberCounts = counts }
+    }
+
+    // ProviderInstance is an immutable value snapshot here (strings/enums/bools/
+    // Date only). The shared store, SwiftUI state and closures never cross the
+    // actor boundary. Local unchecked conformance avoids changing shared models
+    // and supports the app's Swift 5 concurrency mode.
+    private struct CredentialProbeSnapshot: @unchecked Sendable {
+        let instances: [ProviderInstance]
+    }
+
+    private func availabilityScope(for ids: [String]) -> ModelPickerAvailabilityScope {
+        ModelPickerAvailabilityScope(generation: availabilityGeneration,
+            revision: store.configEpoch, authRevision: store.authRevision,
+            credentialStamps: Dictionary(uniqueKeysWithValues: ids.map {
+                ($0, ProviderCredentialCache.shared.cheapCredentialStamp(for: $0))
+            }))
+    }
+
+    private func refreshMemberAvailability() {
+        availabilityTask?.cancel()
+        availabilityGeneration &+= 1
+        // Resolve legacy member aliases using the store's existing entryIndex.
+        let memberIds = Set(store.config.modelGroups.flatMap(\.memberEntryIds))
+        let providerIds = Set(memberIds.compactMap { id -> String? in
+            guard let entry = store.entry(for: id), entry.displayTraits.requiresCredential else { return nil }
+            return entry.providerInstanceId
+        })
+        let instances = store.config.instances.filter { providerIds.contains($0.id) && $0.isEnabled }
+        let ids = Array(Set(instances.map(\.id)))
+        let captured = availabilityScope(for: ids)
+        let fresh = ModelPickerAvailabilityFence.isFresh(publishedAt: availabilityPublishedAt,
+                                                        now: ProcessInfo.processInfo.systemUptime)
+        if publishedAvailabilityScope?.sameIdentity(as: captured) != true || !fresh {
+            // Auth/account/epoch changes must not briefly resurrect old success.
+            credentialAvailability = [:]
+            availabilityPublishedAt = nil
+        }
+        publishMemberReasons()
+        guard scenePhase == .active, !instances.isEmpty else { return }
+        let snapshot = CredentialProbeSnapshot(instances: instances)
+        availabilityTask = Task { @MainActor in
+            let worker = Task.detached(priority: .utility) { [snapshot] in
+                let byID = Dictionary(snapshot.instances.map { ($0.id, $0) },
+                                      uniquingKeysWith: { first, _ in first })
+                return ModelPickerCredentialProjection.resolve(snapshot.instances.map(\.id)) { id in
+                    guard !Task.isCancelled, let instance = byID[id] else { return false }
+                    // Do not use hasAnyCredential's shared L2: an old probe may
+                    // otherwise repopulate L2 after an account invalidation.
+                    return instance.computeHasAnyCredential()
+                }
+            }
+            let resolved = await withTaskCancellationHandler(operation: {
+                await worker.value
+            }, onCancel: { worker.cancel() })
+            guard ModelPickerAvailabilityFence.canPublish(captured: captured,
+                current: availabilityScope(for: ids), cancelled: Task.isCancelled,
+                active: scenePhase == .active) else { return }
+            credentialAvailability = resolved
+            publishedAvailabilityScope = captured
+            availabilityPublishedAt = ProcessInfo.processInfo.systemUptime
+            publishMemberReasons()
+        }
     }
 
     private func seedCollapse() {

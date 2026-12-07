@@ -439,7 +439,7 @@ do {
           && compaction.contains("let state = learned.map { seeded.carryingOver($0) } ?? seeded"))
     check("warm-up trim uses warmUpDrop", compaction.contains("let drop = ContextSizeMeter.warmUpDrop("))
     check("warm-up decided once per marker (only when actually decided)",
-          persist.contains("if fitted.decided {\n                    warmUpDropByMarker[marker.id] = preAnchorPruned.count - fitted.kept.count"))
+          persist.contains("if fitted.decided {\n                    warmUpDropByMarker[tokenBudgetKey] = preAnchorPruned.count - fitted.kept.count"))
     check("an accepted request re-arms the valve",
           vm.contains("lastInLoopCompactionMadeNoProgress = false\n                // [T-ctx-valve-rearm]"))
     check("a rejection spends it",

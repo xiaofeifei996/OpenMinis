@@ -238,6 +238,26 @@ extension AIChatViewModel {
     /// then, and the caller must NOT cache that as this marker's answer:
     /// caching it pinned "drop nothing" for the marker's whole life, so a
     /// summary + warm-up over the line stayed over it until another compaction.
+    /// Cheap identity epoch only: no credentials/Keychain access and no identity
+    /// or prompt-cache-key mutation. Revoke a count decision on account changes.
+    func compactionBudgetScope() -> String {
+        let entry = resolveCurrentEntry()
+        let stamp = entry.map { ProviderCredentialCache.shared.cheapCredentialStamp(for: $0.providerInstanceId) } ?? 0
+        return CompactionCountBudget.cacheKey(session: sessionId, entry: entry?.id,
+                                              model: entry?.model.id, marker: String(stamp))
+    }
+
+    /// Token decisions also depend on model/window/calibration. Keep these
+    /// namespaces separate from the paid-summary identity guard above.
+    func compactionWarmUpBudgetKey(_ marker: String) -> String {
+        let entry = resolveCurrentEntry()
+        let resolved = entry.map { resolvedContextWindow(for: $0.model) }
+        let ratio = contextCalibrationRatio(for: entry?.model.id)
+        let budget = "\(resolved?.window ?? 0)|\(resolved?.isUserCap ?? false)|\(ratio)|\(contextFixedTokens)|\(contextEchoesReasoning)"
+        return CompactionCountBudget.cacheKey(session: compactionBudgetScope(), entry: budget,
+                                              model: nil, marker: marker)
+    }
+
     func trimWarmUpToFit(_ warmUp: [AgentMessage], rest: [AgentMessage], summaryText: String) -> (kept: [AgentMessage], decided: Bool) {
         guard !warmUp.isEmpty else { return (warmUp, true) }
         guard let entry = resolveCurrentEntry() else { return (warmUp, false) }
@@ -1043,6 +1063,7 @@ extension AIChatViewModel {
             return
         }
         guard let sessionId else { return }
+        let compactBudgetScope = compactionBudgetScope()
         // [T-ios-compact-model-fallback] Per-RUN state: a model that was out of
         // quota an hour ago may be fine now, so the burn list must not persist
         // across compactions. `isCompacting` above makes runs non-overlapping,
@@ -1080,6 +1101,8 @@ extension AIChatViewModel {
         // the marker, but we still need to locate the boundary in agentHistory to
         // size the compacted range.
         let allRaw = await ChatStore.shared.loadMessages(sessionId: sessionId)
+        guard !Task.isCancelled, self.sessionId == sessionId,
+              compactionBudgetScope() == compactBudgetScope else { return }
         var firstKeptMessageId: String? = nil
         if let bso = boundaryUIMsg.sourceSortOrder,
            let rawMsg = allRaw.first(where: { $0.sortOrder == bso }) {
@@ -1249,6 +1272,12 @@ extension AIChatViewModel {
         }
 
         let toCompact = Array(agentHistory[effectiveStartIdx..<endExclusive])
+        guard let compactedPrefixSnapshot = CompactionCountBudget.snapshot(Array(agentHistory.prefix(endExclusive))) else {
+            logger.warning("[CompactCount] summary skipped reason=unverifiable-content")
+            statusMsg.content = "Compaction stopped because the history could not be safely verified."
+            statusMsg.isCompactLoading = false
+            return
+        }
         let historyCount = toCompact.count
 
         // Merge-strategy previousSummary: the old summary (from the cached marker) is passed
@@ -1289,6 +1318,21 @@ extension AIChatViewModel {
             statusMsg.content = didSegment
                 ? "Compaction failed after retrying in segments: \(error.localizedDescription)"
                 : "Compaction failed: \(error.localizedDescription)"
+            statusMsg.isCompactLoading = false
+            return
+        }
+
+        guard !Task.isCancelled, self.sessionId == sessionId,
+              compactionBudgetScope() == compactBudgetScope,
+              CompactionCountBudget.snapshot(Array(agentHistory.prefix(endExclusive))) == compactedPrefixSnapshot else {
+            logger.info("[CompactCount] summary discarded reason=scope-or-history-changed")
+            statusMsg.content = "Compaction stopped because the conversation or model changed."
+            statusMsg.isCompactLoading = false
+            return
+        }
+        guard !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            logger.warning("[CompactCount] summary rejected reason=empty-summary")
+            statusMsg.content = "Compaction failed: summary was empty."
             statusMsg.isCompactLoading = false
             return
         }
@@ -1375,6 +1419,17 @@ extension AIChatViewModel {
         )
         logger.info("[Compact] Persisting v2 marker: id=\(marker.id.prefix(8)) lcmId=\(lastCompactedMessageId.prefix(8)) lcmHistoryIdx=\(lcmHistoryIdx ?? -1)/agentHistory.count=\(self.agentHistory.count) historyCount=\(historyCount) includesBoundary=\(includesBoundary)")
         await ChatStore.shared.insertCompactMarker(marker)
+        guard !Task.isCancelled, self.sessionId == sessionId,
+              compactionBudgetScope() == compactBudgetScope,
+              CompactionCountBudget.snapshot(Array(agentHistory.prefix(endExclusive))) == compactedPrefixSnapshot else {
+            // The store actor hop can interleave with edit/delete/cancel. A
+            // rejected marker must not survive reload while RAM rejects it.
+            let rolledBack = await ChatStore.shared.deleteCompactMarker(id: marker.id)
+            logger.info("[CompactCount] marker rollback success=\(rolledBack) reason=scope-or-history-changed")
+            statusMsg.content = "Compaction stopped because the conversation or model changed."
+            statusMsg.isCompactLoading = false
+            return
+        }
 
         // Phase B: update cache so effectiveAgentHistory() starts using the new summary immediately.
         self.cachedLatestMarker = marker
@@ -2071,4 +2126,143 @@ actor CompactStreamProgress {
     /// apart from a user-initiated Stop (both arrive as CancellationError).
     func recordBreach(_ b: Breach) { recorded = b }
     func breachReason() -> Breach? { recorded }
+}
+
+/// Count-budget decisions operate only on summary-covered warm-up, never on
+/// serialized wire items or the unsummarized suffix. The counter is the live
+/// provider's sanitize/converter entry point, after request image budgeting.
+enum CompactionCountBudget {
+    static let targetTurns = 80 // headroom; the trigger remains exactly 95
+
+    struct Fit {
+        let kept: [AgentMessage]
+        let dropped: Int
+        let before: Int
+        let after: Int
+    }
+
+    /// Full in-memory content fingerprint for the paid-summary await. Never
+    /// logged or persisted. Same anchorId with edited text/tool input/image or
+    /// reasoning is a different prefix; unsupported JSON fails closed.
+    static func snapshot(_ messages: [AgentMessage]) -> Data? {
+        func value(_ v: Any?) -> Any { v ?? NSNull() }
+        let rows: [[String: Any]] = messages.map { message in
+            let parts: [[String: Any]] = message.parts.map { part in
+                switch part {
+                case .text(let text): return ["type": "text", "text": text]
+                case .toolUse(let id, let name, let input, let offloaded):
+                    return ["type": "use", "id": id, "name": name, "input": input, "offloaded": offloaded]
+                case .toolResult(let id, let name, let content, let error, let data, let mime, let url, let path, let readback):
+                    return ["type": "result", "id": id, "name": name, "content": content, "error": error,
+                            "data": value(data?.base64EncodedString()), "mime": value(mime),
+                            "url": value(url), "path": value(path), "readback": readback]
+                case .imageData(let data, let mime, let path):
+                    return ["type": "image", "data": data.base64EncodedString(), "mime": mime, "path": value(path)]
+                }
+            }
+            let echo: Any = message.reasoningEcho.map { echo -> Any in
+                ["provider": echo.providerKind, "model": echo.modelId, "upstream": value(echo.upstreamIdentity),
+                 "items": echo.items.map { item -> [String: Any] in
+                     switch item {
+                     case .openaiReasoning(let id, let encrypted, let summary):
+                         return ["id": id, "encrypted": value(encrypted), "summary": summary]
+                     }
+                 }]
+            } ?? NSNull()
+            return ["role": message.role.rawValue, "parts": parts, "anchor": message.anchorId.uuidString,
+                    "db": value(message.dbMessageId), "interrupted": message.isInterrupted,
+                    "reasoning": value(message.reasoningContent), "echo": echo]
+        }
+        return try? JSONSerialization.data(withJSONObject: rows, options: [.sortedKeys])
+    }
+
+    static func cacheKey(session: String?, entry: String?, model: String?, marker: String) -> String {
+        // Length-delimited: identities can contain arbitrary separators.
+        ["count-v1", session ?? "", entry ?? "", model ?? "", marker]
+            .map { "\($0.utf8.count):\($0)" }.joined()
+    }
+
+    static func startsUserTurn(_ message: AgentMessage) -> Bool {
+        message.role == .user && !message.parts.contains {
+            if case .toolResult = $0 { return true }; return false
+        }
+    }
+
+    /// Shared by projection and effectiveHistory; summary placement must be
+    /// identical to the real request, including summary-after-tool-results.
+    static func history(warmUp: [AgentMessage], rest: [AgentMessage], summaryText: String) -> [AgentMessage] {
+        var result = warmUp
+        if let firstUserOffset = rest.firstIndex(where: { $0.role == .user }) {
+            result.append(contentsOf: rest[..<firstUserOffset])
+            var injected = rest[firstUserOffset]
+            if let lastToolResult = injected.parts.lastIndex(where: {
+                if case .toolResult = $0 { return true }; return false
+            }) {
+                injected.parts.insert(.text(summaryText), at: lastToolResult + 1)
+            } else {
+                injected.parts.insert(.text(summaryText), at: 0)
+            }
+            result.append(injected)
+            result.append(contentsOf: rest.dropFirst(firstUserOffset + 1))
+        } else {
+            result.append(contentsOf: rest)
+            result.append(AgentMessage(role: .user, parts: [.text(summaryText)]))
+        }
+        return result
+    }
+
+    /// Never cut a call from its result across the summary anchor. Invalid
+    /// input is left for existing repair/fail-closed handling, not concealed.
+    static func safeCut(_ dropped: ArraySlice<AgentMessage>, remaining: [AgentMessage]) -> Bool {
+        let removedCalls = Set(dropped.flatMap { message in
+            message.parts.compactMap { part -> String? in
+                if case .toolUse(let id, _, _, _) = part { return AIChatViewModel.pairingKey(id) }; return nil
+            }
+        })
+        let remainingCalls = Set(remaining.flatMap { message in
+            message.parts.compactMap { part -> String? in
+                if case .toolUse(let id, _, _, _) = part { return AIChatViewModel.pairingKey(id) }; return nil
+            }
+        })
+        return !remaining.contains { message in
+            message.parts.contains { part in
+                if case .toolResult(let id, _, _, _, _, _, _, _, _) = part {
+                    let key = AIChatViewModel.pairingKey(id)
+                    return removedCalls.contains(key) && !remainingCalls.contains(key)
+                }
+                return false
+            }
+        }
+    }
+
+    /// Bounded by the warm-up message count (itself capped by effectiveHistory).
+    /// The pinned real request is not a tool carrier and contributes no model
+    /// entries. It survives even when the entire covered tool chain is removed.
+    static func fit(warmUp: [AgentMessage], rest: [AgentMessage], summaryText: String,
+                    pinnedRequest: AgentMessage?, minimumDrop: Int = 0,
+                    count: ([AgentMessage]) -> Int) -> Fit {
+        let before = count(history(warmUp: warmUp, rest: rest, summaryText: summaryText))
+        var best = Fit(kept: warmUp, dropped: 0, before: before, after: before)
+        let cuts = [0] + warmUp.indices.dropFirst().filter { startsUserTurn(warmUp[$0]) } + [warmUp.count]
+        for cut in cuts where cut >= minimumDrop {
+            var kept = Array(warmUp.dropFirst(cut))
+            if let pinnedRequest, !kept.contains(where: { $0.anchorId == pinnedRequest.anchorId }) {
+                kept.insert(pinnedRequest, at: 0)
+            }
+            guard safeCut(warmUp.prefix(cut), remaining: kept + rest) else { continue }
+            let after = count(history(warmUp: kept, rest: rest, summaryText: summaryText))
+            let candidate = Fit(kept: kept, dropped: cut, before: before, after: after)
+            if after <= best.after || cut == minimumDrop { best = candidate }
+            if after <= targetTurns || (cut == minimumDrop && before < AutoCompactTurnPolicy.triggerTurns) {
+                return candidate
+            }
+        }
+        return best
+    }
+
+    static func failureReason(before: Int, after: Int, markerBefore: String?, markerAfter: String?) -> String {
+        if markerAfter == nil || markerBefore == markerAfter { return "summary-unavailable" }
+        if after >= before { return "no-progress" }
+        return "still-over-budget"
+    }
 }

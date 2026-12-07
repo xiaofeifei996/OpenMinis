@@ -1,6 +1,345 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Automatic compaction could not create a usable summary. Unsummarized history was preserved; no over-limit chat request was sent.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic compaction could not create a usable summary. Unsummarized history was preserved; no over-limit chat request was sent."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动压缩未能生成可用摘要。 未总结的历史已保留；未发送超限的聊天请求。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自動壓縮未能產生可用摘要。 未總結的歷史已保留；未傳送超限的聊天請求。"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die automatische Komprimierung konnte keine nutzbare Zusammenfassung erstellen. Nicht zusammengefasster Verlauf wurde beibehalten; es wurde keine Chat-Anfrage über dem Limit gesendet."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La compactación automática no pudo crear un resumen utilizable. Se conservó el historial sin resumir; no se envió ninguna solicitud de chat que excediera el límite."
+          }
+        },
+        "fil": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hindi nakagawa ng magagamit na buod ang awtomatikong pagpapaikli. Napanatili ang history na hindi pa nabubuod; walang ipinadalang chat request na lampas sa limitasyon."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La compression automatique n’a pas pu créer de résumé utilisable. L’historique non résumé a été conservé ; aucune requête de chat dépassant la limite n’a été envoyée."
+          }
+        },
+        "hr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatsko sažimanje nije moglo stvoriti upotrebljiv sažetak. Nesažeta povijest je sačuvana; nije poslan zahtjev za chat koji premašuje ograničenje."
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Peringkasan otomatis tidak dapat membuat ringkasan yang dapat digunakan. Riwayat yang belum diringkas dipertahankan; tidak ada permintaan chat melebihi batas yang dikirim."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自動圧縮で利用可能な要約を作成できませんでした。 未要約の履歴は保持され、上限を超えるチャットリクエストは送信されていません。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "자동 압축으로 사용 가능한 요약을 만들지 못했습니다. 요약되지 않은 기록은 유지되었으며 제한을 초과한 채팅 요청은 전송되지 않았습니다."
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pemadatan automatik tidak dapat menghasilkan ringkasan yang boleh digunakan. Sejarah yang belum diringkaskan dikekalkan; tiada permintaan sembang melebihi had dihantar."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatyczna kompresja nie utworzyła użytecznego podsumowania. Niesumowana historia została zachowana; nie wysłano żądania czatu przekraczającego limit."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A compactação automática não conseguiu criar um resumo utilizável. O histórico não resumido foi preservado; nenhuma solicitação de chat acima do limite foi enviada."
+          }
+        },
+        "ro": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comprimarea automată nu a putut crea un rezumat utilizabil. Istoricul nerezumat a fost păstrat; nu a fost trimisă nicio cerere de chat peste limită."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Автоматическое сжатие не создало пригодное резюме. Несуммированная история сохранена; запрос чата сверх лимита не отправлялся."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "การย่อบริบทอัตโนมัติไม่สามารถสร้างสรุปที่ใช้ได้ เก็บประวัติที่ยังไม่ได้สรุปไว้แล้ว และไม่ได้ส่งคำขอแชทที่เกินขีดจำกัด"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Otomatik sıkıştırma kullanılabilir bir özet oluşturamadı. Özetlenmemiş geçmiş korundu; sınırı aşan bir sohbet isteği gönderilmedi."
+          }
+        }
+      }
+    },
+    "Automatic compaction made no safe progress. Unsummarized history was preserved; no over-limit chat request was sent.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic compaction made no safe progress. Unsummarized history was preserved; no over-limit chat request was sent."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动压缩未取得安全的进展。 未总结的历史已保留；未发送超限的聊天请求。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自動壓縮未取得安全的進展。 未總結的歷史已保留；未傳送超限的聊天請求。"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die automatische Komprimierung erzielte keinen sicheren Fortschritt. Nicht zusammengefasster Verlauf wurde beibehalten; es wurde keine Chat-Anfrage über dem Limit gesendet."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La compactación automática no logró un avance seguro. Se conservó el historial sin resumir; no se envió ninguna solicitud de chat que excediera el límite."
+          }
+        },
+        "fil": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Walang ligtas na pag-usad ang awtomatikong pagpapaikli. Napanatili ang history na hindi pa nabubuod; walang ipinadalang chat request na lampas sa limitasyon."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La compression automatique n’a réalisé aucun progrès sûr. L’historique non résumé a été conservé ; aucune requête de chat dépassant la limite n’a été envoyée."
+          }
+        },
+        "hr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatsko sažimanje nije ostvarilo siguran napredak. Nesažeta povijest je sačuvana; nije poslan zahtjev za chat koji premašuje ograničenje."
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Peringkasan otomatis tidak menghasilkan kemajuan yang aman. Riwayat yang belum diringkas dipertahankan; tidak ada permintaan chat melebihi batas yang dikirim."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自動圧縮で安全に履歴を削減できませんでした。 未要約の履歴は保持され、上限を超えるチャットリクエストは送信されていません。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "자동 압축으로 안전하게 기록을 줄이지 못했습니다. 요약되지 않은 기록은 유지되었으며 제한을 초과한 채팅 요청은 전송되지 않았습니다."
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pemadatan automatik tidak menghasilkan kemajuan yang selamat. Sejarah yang belum diringkaskan dikekalkan; tiada permintaan sembang melebihi had dihantar."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatyczna kompresja nie przyniosła bezpiecznego postępu. Niesumowana historia została zachowana; nie wysłano żądania czatu przekraczającego limit."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A compactação automática não obteve um avanço seguro. O histórico não resumido foi preservado; nenhuma solicitação de chat acima do limite foi enviada."
+          }
+        },
+        "ro": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comprimarea automată nu a realizat un progres sigur. Istoricul nerezumat a fost păstrat; nu a fost trimisă nicio cerere de chat peste limită."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Автоматическое сжатие не обеспечило безопасного сокращения истории. Несуммированная история сохранена; запрос чата сверх лимита не отправлялся."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "การย่อบริบทอัตโนมัติไม่สามารถลดประวัติอย่างปลอดภัยได้ เก็บประวัติที่ยังไม่ได้สรุปไว้แล้ว และไม่ได้ส่งคำขอแชทที่เกินขีดจำกัด"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Otomatik sıkıştırma güvenli bir ilerleme sağlayamadı. Özetlenmemiş geçmiş korundu; sınırı aşan bir sohbet isteği gönderilmedi."
+          }
+        }
+      }
+    },
+    "Automatic compaction still exceeds the model history budget. Unsummarized history was preserved; no over-limit chat request was sent.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic compaction still exceeds the model history budget. Unsummarized history was preserved; no over-limit chat request was sent."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动压缩后仍超出模型历史条目预算。 未总结的历史已保留；未发送超限的聊天请求。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自動壓縮後仍超出模型歷史項目預算。 未總結的歷史已保留；未傳送超限的聊天請求。"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Modellverlauf überschreitet auch nach der automatischen Komprimierung das Eintragsbudget. Nicht zusammengefasster Verlauf wurde beibehalten; es wurde keine Chat-Anfrage über dem Limit gesendet."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tras la compactación automática, el historial del modelo sigue superando el límite de entradas. Se conservó el historial sin resumir; no se envió ninguna solicitud de chat que excediera el límite."
+          }
+        },
+        "fil": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lumalagpas pa rin sa limitasyon ng mga tala ang history ng modelo matapos ang awtomatikong pagpapaikli. Napanatili ang history na hindi pa nabubuod; walang ipinadalang chat request na lampas sa limitasyon."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Après la compression automatique, l’historique du modèle dépasse encore le budget d’entrées. L’historique non résumé a été conservé ; aucune requête de chat dépassant la limite n’a été envoyée."
+          }
+        },
+        "hr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Povijest modela i nakon automatskog sažimanja premašuje dopušteni broj zapisa. Nesažeta povijest je sačuvana; nije poslan zahtjev za chat koji premašuje ograničenje."
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Setelah peringkasan otomatis, riwayat model masih melebihi anggaran entri. Riwayat yang belum diringkas dipertahankan; tidak ada permintaan chat melebihi batas yang dikirim."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自動圧縮後もモデル履歴の項目数が上限を超えています。 未要約の履歴は保持され、上限を超えるチャットリクエストは送信されていません。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "자동 압축 후에도 모델 기록이 항목 예산을 초과합니다. 요약되지 않은 기록은 유지되었으며 제한을 초과한 채팅 요청은 전송되지 않았습니다."
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selepas pemadatan automatik, sejarah model masih melebihi bajet entri. Sejarah yang belum diringkaskan dikekalkan; tiada permintaan sembang melebihi had dihantar."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Po automatycznej kompresji historia modelu nadal przekracza limit wpisów. Niesumowana historia została zachowana; nie wysłano żądania czatu przekraczającego limit."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Após a compactação automática, o histórico do modelo ainda excede o limite de entradas. O histórico não resumido foi preservado; nenhuma solicitação de chat acima do limite foi enviada."
+          }
+        },
+        "ro": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "După comprimarea automată, istoricul modelului depășește în continuare bugetul de intrări. Istoricul nerezumat a fost păstrat; nu a fost trimisă nicio cerere de chat peste limită."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "После автоматического сжатия история модели всё ещё превышает лимит записей. Несуммированная история сохранена; запрос чата сверх лимита не отправлялся."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "หลังย่อบริบทอัตโนมัติ ประวัติของโมเดลยังเกินจำนวนรายการที่กำหนด เก็บประวัติที่ยังไม่ได้สรุปไว้แล้ว และไม่ได้ส่งคำขอแชทที่เกินขีดจำกัด"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Otomatik sıkıştırmadan sonra model geçmişi hâlâ kayıt bütçesini aşıyor. Özetlenmemiş geçmiş korundu; sınırı aşan bir sohbet isteği gönderilmedi."
+          }
+        }
+      }
+    },
     "Auto-Compact Before 100 Turns": {
       "extractionState": "manual",
       "localizations": {

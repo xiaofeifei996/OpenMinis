@@ -710,7 +710,19 @@ extension AIChatViewModel {
             // Tools from the previous iteration have finished and their
             // results are committed. Count the provider's real serialized
             // model entries, independently of tokens and the task turn cap.
-            let wireTurnsBefore = provider.modelTurnCount(messages: applyRequestImageBudget(compactedAgentHistory()))
+            var wireTurnsBefore = provider.modelTurnCount(messages: applyRequestImageBudget(compactedAgentHistory()))
+            if autoCompactBefore100TurnsEnabled && (pendingTurnCompaction || wireTurnsBefore >= AutoCompactTurnPolicy.triggerTurns) {
+                // First spend no summary call: an existing valid summary may
+                // already cover the expensive warm-up. Count exactly what this
+                // provider would sanitize/serialize, independently of tokens.
+                let recovered = compactedAgentHistory(modelTurnCounter: {
+                    provider.modelTurnCount(messages: self.applyRequestImageBudget($0))
+                })
+                let recoveredCount = provider.modelTurnCount(messages: applyRequestImageBudget(recovered))
+                logger.info("[CompactCount] warmup-recovery before=\(wireTurnsBefore) after=\(recoveredCount) reason=covered-warmup")
+                wireTurnsBefore = recoveredCount
+                if recoveredCount < AutoCompactTurnPolicy.triggerTurns { pendingTurnCompaction = false }
+            }
             let requiresTurnCompaction = pendingTurnCompaction
                 || AutoCompactTurnPolicy.shouldCompact(assistantTurns: wireTurnsBefore,
                                                        enabled: autoCompactBefore100TurnsEnabled)
@@ -767,18 +779,34 @@ extension AIChatViewModel {
                     let sizeBefore = measureOutboundContextTokens()
                     logger.info("[Context] In-loop near capacity — auto-compacting (\(compactionsThisLoop)/\(Self.maxInLoopCompactions)) turnCount=\(turnCount) measured=\(sizeBefore)")
                     let markerBefore = cachedLatestMarker?.id
+                    let countBudgetScopeBefore = compactionBudgetScope()
                     await compactBefore(anchorId, allowDuringProcessing: true)
                     try Task.checkCancellation()
+                    guard compactionBudgetScope() == countBudgetScopeBefore else { throw CancellationError() }
                     if requiresTurnCompaction {
                         // Inspect the summary slice BEFORE token collapse can
                         // hide unchanged model history. Warm-up can itself hold
                         // 95+ flattened Responses items; that is NOT success.
-                        let wireTurnsAfter = provider.modelTurnCount(messages: applyRequestImageBudget(compactedAgentHistory()))
+                        let fittedHistory = compactedAgentHistory(modelTurnCounter: {
+                            provider.modelTurnCount(messages: self.applyRequestImageBudget($0))
+                        })
+                        let wireTurnsAfter = provider.modelTurnCount(messages: applyRequestImageBudget(fittedHistory))
+                        logger.info("[CompactCount] summary-result before=\(wireTurnsBefore) after=\(wireTurnsAfter) reason=\(AutoCompactTurnPolicy.madeProgress(before: wireTurnsBefore, after: wireTurnsAfter, markerBefore: markerBefore, markerAfter: cachedLatestMarker?.id) ? "recovered" : CompactionCountBudget.failureReason(before: wireTurnsBefore, after: wireTurnsAfter, markerBefore: markerBefore, markerAfter: cachedLatestMarker?.id))")
                         guard AutoCompactTurnPolicy.madeProgress(
                             before: wireTurnsBefore, after: wireTurnsAfter,
                             markerBefore: markerBefore, markerAfter: cachedLatestMarker?.id
                         ) else {
-                            let notice = "Automatic compaction could not reduce model history below 95 entries. Compact the conversation further or start a new session before resuming."
+                            let reason = CompactionCountBudget.failureReason(before: wireTurnsBefore, after: wireTurnsAfter,
+                                                                             markerBefore: markerBefore, markerAfter: cachedLatestMarker?.id)
+                            let notice: String
+                            switch reason {
+                            case "summary-unavailable":
+                                notice = AppLocalized("Automatic compaction could not create a usable summary. Unsummarized history was preserved; no over-limit chat request was sent.", comment: "Auto-compaction summary unavailable; bounded local stop")
+                            case "no-progress":
+                                notice = AppLocalized("Automatic compaction made no safe progress. Unsummarized history was preserved; no over-limit chat request was sent.", comment: "Auto-compaction no progress; bounded local stop")
+                            default:
+                                notice = AppLocalized("Automatic compaction still exceeds the model history budget. Unsummarized history was preserved; no over-limit chat request was sent.", comment: "Auto-compaction over budget; bounded local stop")
+                            }
                             appendSystemInfo(notice, icon: "exclamationmark.triangle")
                             if let reply = currentTurnAssistantMessage() { reply.error = notice }
                             await persistErrorInfo(notice)

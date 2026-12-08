@@ -138,6 +138,9 @@ extension ChatStore {
         // so the indicator survives session reload / app restart. NULL = no error.
         // Not synced via iCloud (errors are device-local; absent from the CKRecord).
         addColumnIfMissing(table: "messages", column: "error_info", definition: "TEXT")
+        // Positive turn-completion fact; never backfill from the absence of an
+        // error. Nullable with no DEFAULT so legacy / remote rows stay unknown.
+        addColumnIfMissing(table: "messages", column: "successful_turn_end", definition: "INTEGER")
         // [T-ios-listsessions-part-flags] Device-local bitmask of which
         // ContentPart types a row's parts_json contains — bit0=hasText,
         // bit1=hasToolUse. Lets listSessions() replace 4 un-indexable

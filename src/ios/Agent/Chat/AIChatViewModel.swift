@@ -1328,6 +1328,17 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         get { AutoCompactTurnPolicy.isEnabled() }
         set { AutoCompactTurnPolicy.setEnabled(newValue) }
     }
+    /// User-prompt cadence is global and defaults OFF, independently of both
+    /// token pressure and the 95 serialized-model-item safety switch.
+    var customCompactRoundLimit: Int {
+        get { CustomCompactRoundPolicy.value() }
+        set { CustomCompactRoundPolicy.setValue(newValue) }
+    }
+    /// VM-local failed-attempt suppression survives sends/resumes; success is
+    /// read from canonical history's explicit isSuccessfulTurnEnd fact, never
+    /// UI errors. The loop samples this preference only at real user boundaries.
+    var customCompactRoundAttemptGate = CustomCompactRoundPolicy.AttemptGate()
+
     /// When true, shows a prompt telling user to start a new session or clear chat.
     @Published var showContextExhaustedPrompt = false
     /// Message text held back while the compact-before-send prompt is shown.

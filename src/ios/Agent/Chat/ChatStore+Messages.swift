@@ -55,8 +55,8 @@ extension ChatStore {
         logger.info("[Store] appendMessages enter count=\(messages.count) dbOpen=\(dbOK) sid=\(firstSid)")
 
         let sql = """
-            INSERT INTO messages (id, session_id, role, parts_json, created_at, token_usage, sort_order, reasoning_content, stream_interrupt_count, updated_at, error_info, part_flags, model_id, model_display_name, provider_type, provider_instance_id, reasoning_echo)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO messages (id, session_id, role, parts_json, created_at, token_usage, sort_order, reasoning_content, stream_interrupt_count, updated_at, error_info, part_flags, model_id, model_display_name, provider_type, provider_instance_id, reasoning_echo, successful_turn_end)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """
 
         exec("BEGIN TRANSACTION")
@@ -108,6 +108,11 @@ extension ChatStore {
                 bindOptionalText(stmt, index: 16, value: message.providerInstanceId)
                 // [T-responses-echo-persist]
                 bindOptionalText(stmt, index: 17, value: message.reasoningEchoJSON)
+                if let successfulTurnEnd = message.isSuccessfulTurnEnd {
+                    sqlite3_bind_int(stmt, 18, successfulTurnEnd ? 1 : 0)
+                } else {
+                    sqlite3_bind_null(stmt, 18)
+                }
                 let stepRC = sqlite3_step(stmt)
                 if stepRC != SQLITE_DONE {
                     let errMsg = String(cString: sqlite3_errmsg(db))
@@ -179,7 +184,7 @@ extension ChatStore {
     func loadMessages(sessionId: String) -> [RawMessage] {
         let totalStart = CFAbsoluteTimeGetCurrent()
         let sql = """
-            SELECT id, session_id, role, parts_json, created_at, token_usage, reasoning_content, stream_interrupt_count, sort_order, error_info, model_id, model_display_name, provider_type, provider_instance_id, reasoning_echo
+            SELECT id, session_id, role, parts_json, created_at, token_usage, reasoning_content, stream_interrupt_count, sort_order, error_info, model_id, model_display_name, provider_type, provider_instance_id, reasoning_echo, successful_turn_end
             FROM messages WHERE session_id = ? ORDER BY sort_order ASC, created_at ASC, id ASC
         """
         var stmt: OpaquePointer?
@@ -240,6 +245,13 @@ extension ChatStore {
                 msg.reasoningEchoJSON = sqlite3_column_text(stmt, 14).map { String(cString: $0) }
                 msg.providerType = sqlite3_column_text(stmt, 12).map { String(cString: $0) }
                 msg.providerInstanceId = sqlite3_column_text(stmt, 13).map { String(cString: $0) }
+                // Only exact stored INTEGER 0 / 1 are completion facts. In
+                // particular, sqlite3_column_int(NULL) == 0 is NOT known false.
+                switch (sqlite3_column_type(stmt, 15), sqlite3_column_int64(stmt, 15)) {
+                case (SQLITE_INTEGER, 1): msg.isSuccessfulTurnEnd = true
+                case (SQLITE_INTEGER, 0): msg.isSuccessfulTurnEnd = false
+                default: msg.isSuccessfulTurnEnd = nil
+                }
                 messages.append(msg)
             }
         } else {

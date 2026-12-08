@@ -1592,6 +1592,7 @@ extension AIChatViewModel {
             reasoningContent: reasoningContent ?? msg.reasoningContent,
             streamInterruptCount: streamInterruptCount
         )
+        raw.isSuccessfulTurnEnd = msg.isSuccessfulTurnEnd
         // [T-responses-echo-persist] Carry the native reasoning head to disk.
         // Taken off the AgentMessage itself, so every persist site gets it
         // without a new parameter. `persistableJSON` drops `encrypted_content`

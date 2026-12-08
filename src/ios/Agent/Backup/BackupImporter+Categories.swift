@@ -194,7 +194,10 @@ extension BackupImporter {
                 // straight from the package; nil for older packages.
                 modelId: msg.modelId, modelDisplayName: msg.modelDisplayName,
                 providerType: msg.providerType,
-                providerInstanceId: msg.providerInstanceId)
+                providerInstanceId: msg.providerInstanceId,
+                // Positive completion fact travels with the package; an older
+                // package decodes it as nil (unknown), never inferred.
+                isSuccessfulTurnEnd: msg.isSuccessfulTurnEnd)
             switch outcome {
             case .inserted: report.imported += 1
             case .updated: report.updated += 1

@@ -24,6 +24,14 @@ import WebKit
 extension AIChatView {
     // MARK: - Toolbar Trailing Menu
 
+    var displayedCustomCompactRoundLimit: Int {
+        // Register the shared @AppStorage dependency, but let the core's live
+        // getter reject incorrectly typed defaults (e.g. Bool/String) and
+        // fractional numbers instead of displaying an Int coerced by AppStorage.
+        _ = customCompactRoundLimit
+        return vm.customCompactRoundLimit
+    }
+
     @ViewBuilder
     var trailingMenu: some View {
         trailingMenuButton
@@ -52,6 +60,7 @@ extension AIChatView {
             iCloudSyncEnabled: iCloudSyncEnabled,
             memoryEnabled: vm.memoryEnabled,
             autoCompactBefore100TurnsEnabled: autoCompactBefore100TurnsEnabled,
+            customCompactRoundLimit: displayedCustomCompactRoundLimit,
             speakEnabled: cached.vm.speakEnabled,
             showEnhancedCacheToggle: cached.vm.showEnhancedCacheToggle,
             enhancedCacheEnabled: cached.vm.enhancedCacheEnabled,
@@ -64,6 +73,7 @@ extension AIChatView {
             // [T-chat-menu-compact-entry] Same effect as the /compact slash
             // command (AIChatViewModel+SlashCommands case "compact").
             onCompact: { vm.compactAll() },
+            onCustomCompactRounds: { showCustomCompactRounds = true },
             // Preference only: do not compact/send/clear when toggling it.
             onToggleAutoCompactBefore100Turns: { vm.autoCompactBefore100TurnsEnabled.toggle() },
             onClearChat: { showClearChatConfirm = true },
@@ -240,5 +250,140 @@ extension AIChatView {
                 }
             }
         }
+    }
+}
+
+// MARK: - Shared round-limit display + edit-only sheet
+
+enum CustomCompactRoundsDisplay {
+    static func summary(for limit: Int) -> String {
+        let value = CustomCompactRoundPolicy.validatedValue(limit)
+        guard value > 0 else { return AppLocalized("Off") }
+        return String(format: AppLocalized("%lld-round limit"), Int64(value))
+    }
+
+    static func menuTitle(for limit: Int) -> String {
+        String(format: AppLocalized("Auto-Compact Rounds… · %@"), summary(for: limit))
+    }
+}
+
+/// Keeps the already-large chat body to one non-generic modifier expression.
+/// Read the VM on presentation, not when the menu's display snapshot was built.
+struct CustomCompactRoundsSheetModifier: ViewModifier {
+    @Binding var isPresented: Bool
+    let currentLimit: () -> Int
+    let onSave: (Int) -> Void
+
+    func body(content: Content) -> some View {
+        content.sheet(isPresented: $isPresented) {
+            CustomCompactRoundsSheet(initialLimit: currentLimit(), onSave: onSave)
+        }
+    }
+}
+
+private struct CustomCompactRoundsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    // nil selects the custom field; zero is the explicit Off option.
+    @State private var selection: Int?
+    @State private var customText: String
+    @FocusState private var customFieldFocused: Bool
+    let onSave: (Int) -> Void
+
+    init(initialLimit: Int, onSave: @escaping (Int) -> Void) {
+        let value = CustomCompactRoundPolicy.validatedValue(initialLimit)
+        let isPreset = [0, 20, 30, 50].contains(value)
+        _selection = State(initialValue: isPreset ? value : nil)
+        _customText = State(initialValue: value > 0 ? String(value) : "")
+        self.onSave = onSave
+    }
+
+    /// Strict decimal input: no sign, fraction, exponent, whitespace or overflow.
+    /// Never normalize an invalid custom draft to Off (or a hidden preset).
+    private var customValue: Int? {
+        guard !customText.isEmpty,
+              customText.utf8.allSatisfy({ $0 >= 48 && $0 <= 57 }),
+              let value = Int(customText),
+              CustomCompactRoundPolicy.range.contains(value) else { return nil }
+        return value
+    }
+
+    private var valueToSave: Int? { selection ?? customValue }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    option(AppLocalized("Off"), value: 0)
+                    ForEach([20, 30, 50], id: \.self) { limit in
+                        option(CustomCompactRoundsDisplay.summary(for: limit), value: limit)
+                    }
+                    option(AppLocalized("Custom…"), value: nil)
+                } header: {
+                    Text(AppLocalized("Auto-Compact Rounds"))
+                } footer: {
+                    Text(AppLocalized("Applies to all chats. Changes take effect at the next send boundary; saving does not compact or clear messages."))
+                }
+
+                Section {
+                    TextField(AppLocalized("User rounds (1–1000)"), text: $customText)
+                        .keyboardType(.numberPad)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .focused($customFieldFocused)
+                        .disabled(selection != nil)
+                        .accessibilityLabel(AppLocalized("User rounds (1–1000)"))
+                    if selection == nil && customValue == nil {
+                        Text(AppLocalized("Enter a whole number from 1 to 1000."))
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+                } header: {
+                    Text(AppLocalized("Custom Round Limit"))
+                }
+
+                Section {
+                    Text(AppLocalized("A round is a real user prompt with a completed assistant reply, not a tool entry. Tool calls, callbacks and retries do not add rounds."))
+                    Text(AppLocalized("Existing token-based and before-100-turn safety protections remain independent. Turning this off disables only the custom round limit."))
+                    Text(AppLocalized("If this mechanism fails to compact, it will not automatically keep retrying with the same chat, summary boundary and limit. Manual compaction, a limit change, or a new summary boundary allows another attempt."))
+                    Text(AppLocalized("Only replies with a recorded successful completion count. Older or imported replies without that record are not counted."))
+                }
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            }
+            .navigationTitle(AppLocalized("Auto-Compact Rounds"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(AppLocalized("Cancel"), role: .cancel) { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(AppLocalized("Save")) {
+                        guard let value = valueToSave else { return }
+                        onSave(value)
+                        dismiss()
+                    }
+                    .disabled(valueToSave == nil)
+                }
+            }
+        }
+    }
+
+    private func option(_ title: String, value: Int?) -> some View {
+        Button {
+            selection = value
+            customFieldFocused = value == nil
+        } label: {
+            HStack {
+                Text(title)
+                Spacer()
+                if selection == value {
+                    Image(systemName: "checkmark")
+                        .foregroundStyle(Color.accentColor)
+                }
+            }
+            .foregroundStyle(.primary)
+            .contentShape(Rectangle())
+        }
+        .accessibilityAddTraits(selection == value ? .isSelected : [])
     }
 }

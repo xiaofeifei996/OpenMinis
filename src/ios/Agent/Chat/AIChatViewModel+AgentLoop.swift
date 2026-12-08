@@ -459,6 +459,15 @@ extension AIChatViewModel {
         // outbound request no smaller; cleared when a response arrives (new
         // content may make the next compaction worthwhile again).
         var lastInLoopCompactionMadeNoProgress = false
+        // Cadence is checked only at a real send/resume or queued-user dispatch
+        // boundary. Tools and internal nudges never re-arm it (nor apply a
+        // preference edit mid-turn). Refresh canonical history at that boundary
+        // so a just-persisted U1 reply is counted before queued U2 is dispatched.
+        var customRoundCheckPending = customCompactHasRealDispatchPrompt()
+        var customRoundSnapshot: [CustomCompactRoundPolicy.Round] = []
+        var customRoundMarkerID = cachedLatestMarker?.id
+        var customRoundBoundary = customCompactCoveredIndex()
+        var customCompletedRounds = 0
         // [T-ctx-valve-retry-keeps-spent] The valve is deliberately NOT reset
         // here. A provider rejection spends it (noteContextOverflow) but is
         // recorded after the loop has ended, so resetting at the next loop's
@@ -726,9 +735,31 @@ extension AIChatViewModel {
             let requiresTurnCompaction = pendingTurnCompaction
                 || AutoCompactTurnPolicy.shouldCompact(assistantTurns: wireTurnsBefore,
                                                        enabled: autoCompactBefore100TurnsEnabled)
-            let inLoopCompactAvailable = (requiresTurnCompaction || contextPolicyAllowsAutoCompact())
+            // Consume the boundary once, before any await/compaction continue.
+            // Read the preference only here: a mid-tool settings edit takes
+            // effect at the next real user dispatch, never the next tool request.
+            let checkCustomRounds = customRoundCheckPending
+            customRoundCheckPending = false
+            let customRoundLimit = checkCustomRounds ? customCompactRoundLimit : 0
+            if checkCustomRounds {
+                customRoundSnapshot = completedCustomCompactRounds()
+            }
+            // Marker transitions re-count the SAME boundary snapshot; tools and
+            // streaming chunks never scan newly-completed history themselves.
+            if checkCustomRounds || customRoundMarkerID != cachedLatestMarker?.id {
+                customRoundMarkerID = cachedLatestMarker?.id
+                customRoundBoundary = customCompactCoveredIndex()
+                customCompletedRounds = CustomCompactRoundPolicy.count(
+                    customRoundSnapshot, afterCoveredIndex: customRoundBoundary.index)
+            }
+            let customRoundAttempt = customCompactAttemptKey(limit: customRoundLimit)
+            let requiresCustomRoundCompaction = checkCustomRounds
                 && compactionsThisLoop < Self.maxInLoopCompactions
-                && (requiresTurnCompaction || !lastInLoopCompactionMadeNoProgress)
+                && customCompactRoundAttemptGate.permits(customRoundAttempt, completedRounds: customCompletedRounds)
+            let requiresRoundCompaction = requiresTurnCompaction || requiresCustomRoundCompaction
+            let inLoopCompactAvailable = (requiresRoundCompaction || contextPolicyAllowsAutoCompact())
+                && compactionsThisLoop < Self.maxInLoopCompactions
+                && (requiresRoundCompaction || !lastInLoopCompactionMadeNoProgress)
             replanTrim(site: "in-loop", allowCollapse: !inLoopCompactAvailable)
             var inLoopVerdict = checkContextBeforeSend(site: "in-loop")
             // [T-ctx-trim-escalate] The ladder without collapse has little left
@@ -745,29 +776,41 @@ extension AIChatViewModel {
                 logger.warning("[ctx-trim] trimmed request still over the hard watermark - stopping (context full)")
                 inLoopVerdict = .exhausted
             }
-            if requiresTurnCompaction {
-                // Token collapse must not stand in for a summary on this path.
+            if requiresRoundCompaction {
+                // Neither token collapse nor serialized-item counting can
+                // substitute for a successful user-round summary boundary.
                 inLoopVerdict = .needsCompact
             }
             switch inLoopVerdict {
             case .ok:
                 break
             case .needsCompact:
-                let compactAnchorId = messages.last(where: {
-                    $0.role != .compactDivider && $0.role != .systemInfo && !$0.isCompactedHistory
-                })?.id
+                if requiresCustomRoundCompaction {
+                    // Spend before any await/early exit: failure, cancellation,
+                    // or an unresolvable anchor cannot retry on every send.
+                    customCompactRoundAttemptGate.begin(customRoundAttempt)
+                }
+                let customRoundAnchor = requiresCustomRoundCompaction
+                    ? customCompactAnchor(rounds: customRoundSnapshot,
+                                          afterCoveredIndex: customRoundBoundary.index,
+                                          excludingAssistantID: runMsgId) : nil
+                let compactAnchorId: UUID? = requiresCustomRoundCompaction
+                    ? customRoundAnchor?.uiID
+                    : messages.last(where: {
+                        $0.role != .compactDivider && $0.role != .systemInfo && !$0.isCompactedHistory
+                    })?.id
                 // [T-ctx-measure-outbound] A compaction that did not shrink the
                 // outbound request is not retried: the loop used to spend its
                 // whole budget re-compacting when the SIZE it judged by was the
                 // thing that was wrong. Only real progress earns another pass.
                 if compactionsThisLoop < Self.maxInLoopCompactions,
-                   requiresTurnCompaction || !lastInLoopCompactionMadeNoProgress,
+                   requiresRoundCompaction || !lastInLoopCompactionMadeNoProgress,
                    let anchorId = compactAnchorId {
                     // [T-ctx-trim-collapse-first] Collapse first when a summary
                     // could not pay for its model call (one long user turn is
                     // itself the slice a compaction keeps); compact only if
                     // that is not enough.
-                    if !requiresTurnCompaction && summaryWouldFreeLittle(measured: measureOutboundContextTokens()) {
+                    if !requiresRoundCompaction && summaryWouldFreeLittle(measured: measureOutboundContextTokens()) {
                         trimReplanPending = true
                         replanTrim(site: "collapse-first", allowCollapse: true)
                         if checkContextBeforeSend(site: "collapse-first") == .ok {
@@ -780,9 +823,38 @@ extension AIChatViewModel {
                     logger.info("[Context] In-loop near capacity — auto-compacting (\(compactionsThisLoop)/\(Self.maxInLoopCompactions)) turnCount=\(turnCount) measured=\(sizeBefore)")
                     let markerBefore = cachedLatestMarker?.id
                     let countBudgetScopeBefore = compactionBudgetScope()
-                    await compactBefore(anchorId, allowDuringProcessing: true)
+                    await compactBefore(anchorId, allowDuringProcessing: true,
+                                        historyAnchorMessageID: customRoundAnchor?.dbID)
                     try Task.checkCancellation()
                     guard compactionBudgetScope() == countBudgetScopeBefore else { throw CancellationError() }
+                    if requiresCustomRoundCompaction {
+                        let completedBefore = customCompletedRounds
+                        customRoundMarkerID = cachedLatestMarker?.id
+                        customRoundBoundary = customCompactCoveredIndex()
+                        customCompletedRounds = CustomCompactRoundPolicy.count(
+                            customRoundSnapshot, afterCoveredIndex: customRoundBoundary.index)
+                        let progress = CustomCompactRoundPolicy.madeProgress(
+                            before: completedBefore, after: customCompletedRounds,
+                            markerBefore: markerBefore, markerAfter: cachedLatestMarker?.id,
+                            boundaryResolved: customRoundBoundary.resolved)
+                        logger.info("[CompactRounds] completed=\(completedBefore)→\(customCompletedRounds) limit=\(customRoundLimit) progress=\(progress)")
+                        if !progress {
+                            // Even a fresh but unusable/no-progress marker must
+                            // not buy an automatic retry on every future send.
+                            customCompactRoundAttemptGate.begin(customCompactAttemptKey(limit: customRoundLimit))
+                        }
+                        // The exact anchor is BEFORE this run's prompt. Keep
+                        // its assistant identity/committed blocks; only repair
+                        // the array index after divider/status-row mutations.
+                        guard let currentIndex = messages.firstIndex(where: { $0.id == runMsgId }) else {
+                            throw CancellationError()
+                        }
+                        msgIdx = currentIndex
+                        if !progress, !requiresTurnCompaction,
+                           checkContextBeforeSend(site: "custom-round-failed") == .ok {
+                            break  // cadence failure is best-effort, NOT token exhaustion
+                        }
+                    }
                     if requiresTurnCompaction {
                         // Inspect the summary slice BEFORE token collapse can
                         // hide unchanged model history. Warm-up can itself hold
@@ -825,6 +897,18 @@ extension AIChatViewModel {
                     let sizeAfter = measureOutboundContextTokens()
                     lastInLoopCompactionMadeNoProgress = sizeAfter >= sizeBefore
                     logger.info("[Context] In-loop compact result: measured \(sizeBefore) → \(sizeAfter)\(lastInLoopCompactionMadeNoProgress ? " (no progress — will not retry)" : "")")
+
+                    if requiresCustomRoundCompaction {
+                        // Unlike the token/tool compaction path, this exact
+                        // completed-reply anchor did not compact the live run's
+                        // bubble. Do not seal/drop it or reset committed blocks.
+                        guard let currentIndex = messages.firstIndex(where: { $0.id == runMsgId }) else {
+                            throw CancellationError()
+                        }
+                        msgIdx = currentIndex
+                        turnCount -= 1
+                        continue
+                    }
 
                     // [T-ios-inloop-compact-divider-order] GH#235. Seal the
                     // bubble this run has been writing into and continue in a
@@ -876,6 +960,11 @@ extension AIChatViewModel {
 
                     turnCount -= 1   // cancel this iteration's defer increment
                     continue
+                }
+                if requiresCustomRoundCompaction, !requiresTurnCompaction,
+                   checkContextBeforeSend(site: "custom-round-anchor-unavailable") == .ok {
+                    logger.warning("[CompactRounds] completed-reply anchor unavailable; cadence attempt suppressed until explicit re-arm")
+                    break
                 }
                 if requiresTurnCompaction {
                     let notice = "Automatic model-turn compaction is unavailable or its budget is exhausted. Compact the conversation before resuming. No over-limit request was sent."
@@ -1749,6 +1838,9 @@ extension AIChatViewModel {
             committedBlockCount = allBlocks.count
             self.committedBlockCount = committedBlockCount
             var assistantMessage = AgentMessage(role: .assistant, parts: assistantParts)
+            // Default-deny: only the proven no-tool endTurn below may promote
+            // this fact. Clearing a UI error later must never imply success.
+            assistantMessage.isSuccessfulTurnEnd = false
             assistantMessage.isInterrupted = streamResult.isStreamInterrupted
             assistantMessage.reasoningContent = streamResult.reasoningContent
             assistantMessage.reasoningEcho = streamResult.reasoningEcho
@@ -1895,6 +1987,26 @@ extension AIChatViewModel {
                 // it names the backup model when one took over. Passing it here
                 // (rather than letting the persist layer look up the session) is
                 // what keeps attribution correct across a silent switch.
+                // Success is a persisted positive fact, not absence of a UI
+                // error. Decide only after stop/error classification, immediately
+                // before persistence, and copy the identical value into RAM.
+                assistantMessage.isSuccessfulTurnEnd = CustomCompactRoundPolicy.isSuccessfulTurnEnd(
+                    isEndTurn: stopReason == .endTurn,
+                    isStreamInterrupted: streamResult.isStreamInterrupted,
+                    hasError: messages[msgIdx].error != nil,
+                    userDidCancel: self.userDidCancel,
+                    taskIsCancelled: Task.isCancelled,
+                    hasToolCalls: !toolEntries.isEmpty,
+                    hasVisibleNonBridgeText: assistantMessage.parts.contains {
+                        if case .text(let text) = $0 {
+                            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                            return !trimmed.isEmpty && !RawMessage.isInternalBridgeText(trimmed)
+                        }
+                        return false
+                    })
+                if assistantAgentIdx < agentHistory.count {
+                    agentHistory[assistantAgentIdx].isSuccessfulTurnEnd = assistantMessage.isSuccessfulTurnEnd
+                }
                 if let persistedId = await persistAgentMessage(assistantMessage, tokenUsage: turnUsage, thoughtSignatures: sigMap, streamInterruptCount: interruptCount, modelEntryId: activeEntryId),
                    assistantAgentIdx < agentHistory.count {
                     agentHistory[assistantAgentIdx].dbMessageId = persistedId
@@ -1925,6 +2037,10 @@ extension AIChatViewModel {
                     at: .turnEnd
                 )
                 if endInjection != .none {
+                    // .prompts also includes callbacks: only real user content
+                    // re-arms cadence. Scheduled fires and nudges do not.
+                    customRoundCheckPending = endInjection == .prompts
+                        && customCompactHasRealDispatchPrompt()
                     // [T-scheduled-preempt] The user's own message decides what
                     // happens to the interrupted task — no resume nudge after it.
                     if endInjection == .prompts { scheduledResumeNudgeOwed = false }
@@ -2359,6 +2475,8 @@ extension AIChatViewModel {
                     at: .toolGap
                 )
                 if gapInjection != .none {
+                    customRoundCheckPending = gapInjection == .prompts
+                        && customCompactHasRealDispatchPrompt()
                     scheduledResumeNudgeOwed = gapInjection == .scheduledFire
                     // [T-ios-inloop-compact-freeze] Retarget the stable anchor
                     // alongside msgIdx (fresh assistant message for the new turn).

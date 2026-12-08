@@ -236,7 +236,7 @@ def extract(s):
 
 def key_factory(source, type_name, name):
     fields = re.findall(r"\blet\s+(\w+)\s*:\s*([\w?]+)", mask(source))
-    values = {"Bool": "false", "SpeedTier": ".standard", "NavTitleKey": "NavTitleKey()"}
+    values = {"Bool": "false", "Int": "0", "SpeedTier": ".standard", "NavTitleKey": "NavTitleKey()"}
     args = [key + ": " + ("enabled" if key == "autoCompactBefore100TurnsEnabled" else values[kind])
             for key, kind in fields]
     return "func " + name + "(_ enabled: Bool) -> " + type_name + " { " + type_name + "(" + ", ".join(args) + ") }\n"
@@ -281,7 +281,7 @@ def contracts(s, only=None):
     check("preference.old-key-off-preserved", lambda: 'UserDefaults.standard.bool(forKey:"autoCompactOnThreshold")' in compact(s["vm"]) and 'UserDefaults.standard.set(autoCompactEnabled,forKey:"autoCompactOnThreshold")' in compact(s["vm"]))
     check("vm.live-accessor", lambda: 'get{' in c("vm", "var autoCompactBefore100TurnsEnabled:") and 'set{' in c("vm", "var autoCompactBefore100TurnsEnabled:") and 'AutoCompactTurnPolicy' in c("vm", "var autoCompactBefore100TurnsEnabled:") and '@PublishedvarautoCompactBefore100TurnsEnabled' not in compact(s["vm"]))
     check("policy.trigger-independent-of-token-policy", lambda: 'enabled&&' in compact(declaration(policy(), "static func shouldCompact(")) and '>=triggerTurns' in compact(declaration(policy(), "static func shouldCompact(")))
-    check("policy.progress-requires-new-marker-and-under-threshold", lambda: all(x in compact(declaration(policy(), "static func madeProgress(")) for x in ['markerAfter', 'markerBefore', 'after<before', 'after<triggerTurns']))
+    check("policy.progress-requires-new-marker-and-under-threshold", lambda: all(x in compact(declaration(policy(), "static func madeProgress(before: Int, after: Int, markerBefore: String?, markerAfter: String?)")) for x in ['markerAfter', 'markerBefore', 'after<before', 'after<triggerTurns']))
     check("cache.no-epoch-metadata", lambda: 'compactionEpoch' not in mask(s["message"]) and 'compactionEpoch' not in mask(s["openai"]))
     check("cache.original-key-function-unchanged", lambda: hashlib.sha256(d("openai", "private static func derivePromptCacheKey(").encode()).hexdigest() == ORIGINAL_CACHE_HASH)
     check("cache.no-user-summary-parser-or-random", lambda: not any(x in c("openai", "private static func derivePromptCacheKey(") for x in ['UUID(', 'contains("summary', 'range(', 'regularExpression']))
@@ -572,19 +572,24 @@ def pending_budget(s):
     code = compact(source)
     expected = 'letrequiresTurnCompaction=pendingTurnCompaction||AutoCompactTurnPolicy.shouldCompact(assistantTurns:wireTurnsBefore,enabled:autoCompactBefore100TurnsEnabled)'
     final = 'ifAutoCompactTurnPolicy.shouldCompact(assistantTurns:finalModelTurns,enabled:autoCompactBefore100TurnsEnabled){pendingTurnCompaction=trueturnCount-=1continueloopLabel}'
-    budget = 'ifcompactionsThisLoop<Self.maxInLoopCompactions,requiresTurnCompaction||!lastInLoopCompactionMadeNoProgress,letanchorId=compactAnchorId{'
-    if not all(x in code for x in [expected, final, budget, 'compactionsThisLoop+=1']):
+    # The shared budget block now also admits the independent custom-round
+    # cadence. The 95-wire turn trigger must still be charged against the SAME
+    # ceiling (no second budget, no free retry).
+    merged = 'letrequiresRoundCompaction=requiresTurnCompaction||requiresCustomRoundCompaction'
+    budget = 'ifcompactionsThisLoop<Self.maxInLoopCompactions,requiresRoundCompaction||!lastInLoopCompactionMadeNoProgress,letanchorId=compactAnchorId{'
+    if not all(x in code for x in [expected, final, merged, budget, 'compactionsThisLoop+=1']):
         return False
     opening = mask(source).index('{', mask(source).index('if compactionsThisLoop <'))
     end = end_delimiter(mask(source), opening)
     branch = compact(source[opening:end])
     after = compact(source[end:])
     # End the budgeted block first; nested `if` in the stop notice cannot hide
-    # a continue. Exhaustion must stop before token-only settle/send behavior.
+    # a continue. A custom-round anchor guard may precede the turn stop, but
+    # the 95-wire exhaustion stop must still fire before any send decision.
     stop = after.split('letsettle=settleWithoutCompacting()', 1)[0]
     return (branch.index('compactionsThisLoop+=1') < branch.index('awaitcompactBefore(')
             and progress_stops(s) and 'pendingTurnCompaction=false' in branch
-            and stop.startswith('ifrequiresTurnCompaction{') and 'breakloopLabel' in stop
+            and bool(re.search(r'ifrequiresTurnCompaction\{', stop)) and 'breakloopLabel' in stop
             and 'continue' not in mask(stop) and code.index(final) < code.index('streamWithGroupFallback('))
 
 
@@ -616,8 +621,13 @@ def turn_branch_drives_compaction(s):
 def economics_guard(s):
     source = declaration(s["loop"], "func runAgentLoopCore(")
     code = mask(source)
-    hit = re.search(r'if\s+!requiresTurnCompaction\s*&&\s*summaryWouldFreeLittle\(measured:\s*measureOutboundContextTokens\(\)\)\s*\{', code)
-    if not hit:
+    # Collapse-first may only pre-empt a compaction when NOTHING is requiring
+    # one. `requiresRoundCompaction` is the merged OR of the 95-wire turn
+    # trigger and the custom-round cadence, so neither can be skipped by the
+    # summary-economics shortcut.
+    merged = 'letrequiresRoundCompaction=requiresTurnCompaction||requiresCustomRoundCompaction' in compact(source)
+    hit = re.search(r'if\s+!requiresRoundCompaction\s*&&\s*summaryWouldFreeLittle\(measured:\s*measureOutboundContextTokens\(\)\)\s*\{', code)
+    if not hit or not merged:
         return False
     opening = code.index('{', hit.start())
     branch = compact(source[opening:end_delimiter(code, opening)])
@@ -657,9 +667,9 @@ def add_wiring_mutants(s, add):
     add("main-loop-trigger-removed", "loop", old, "false", "loop.real-trigger-before-dispatch")
     defaults = declaration(s["policy"], "static func isEnabled(")
     add("default-off", "policy", defaults, replace_body(defaults, 'defaults.bool(forKey: settingsKey)'), "preference.default-on-nonmutating", True)
-    progress = declaration(s["policy"], "static func madeProgress(")
+    progress = declaration(s["policy"], "static func madeProgress(before: Int, after: Int, markerBefore: String?, markerAfter: String?)")
     add("progress-always-accepted", "policy", progress, replace_body(progress, 'true'), "policy.progress-requires-new-marker-and-under-threshold", True)
-    add("summary-economics-bypasses-turn-trigger", "loop", 'if !requiresTurnCompaction && summaryWouldFreeLittle(', 'if summaryWouldFreeLittle(', "loop.summary-economics-cannot-skip-turn-trigger")
+    add("summary-economics-bypasses-turn-trigger", "loop", 'if !requiresRoundCompaction && summaryWouldFreeLittle(', 'if summaryWouldFreeLittle(', "loop.summary-economics-cannot-skip-turn-trigger")
     add("pending-turn-bypasses-budget", "loop", 'compactionsThisLoop += 1', 'compactionsThisLoop += 0', "loop.pending-recheck-budgeted-no-hot-loop")
     gate = declaration(s["fallback"], "private func openAgentStream(")
     damaged = gate.replace('throw ModelTurnPreflightError(count: modelTurns)', 'return try await provider.streamAgentMessage(messages: messages, systemPrompt: systemPrompt, tools: tools, maxTokens: maxTokens, thinkingLevel: thinkingLevel)')

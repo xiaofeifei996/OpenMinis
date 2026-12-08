@@ -221,6 +221,42 @@ jobs:
           path: build/auto-compact-turns/
           if-no-files-found: error
 
+      - name: Test custom N-round compaction with actual Swift
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/custom-compact-rounds
+          python3 scripts/test_custom_compact_rounds.py --require-swift --evidence-dir build/custom-compact-rounds 2>&1 | tee build/custom-compact-rounds/tests.log
+          for file in \
+            src/ios/Agent/Chat/ContextPolicy.swift \
+            src/ios/Agent/Chat/AIChatViewModel.swift \
+            src/ios/Agent/Chat/AIChatViewModel+AgentLoop.swift \
+            src/ios/Agent/Chat/AIChatViewModel+Compaction.swift \
+            src/ios/Agent/Chat/AIChatViewModel+Persistence.swift \
+            src/ios/Agent/Chat/ChatStoreModels.swift \
+            src/ios/Agent/Chat/RawMessage+Conversion.swift \
+            src/ios/Agent/Chat/ChatStore+Schema.swift \
+            src/ios/Agent/Chat/ChatStore+Messages.swift \
+            src/ios/Agent/Chat/ChatStore+BackupRestore.swift \
+            src/ios/Agent/Backup/BackupImporter+Categories.swift \
+            src/ios/Providers/AgentProvider.swift \
+            src/ios/Views/Chat/AIChatView/AIChatView.swift \
+            src/ios/Views/Chat/AIChatView/AIChatView+TrailingMenu.swift \
+            src/ios/Views/Chat/AIChatView/AIChatView+NavigationTitle.swift \
+            src/ios/Views/Chat/AIChatView/Toolbar/ChatToolbarHost.swift
+          do
+            swiftc -frontend -parse "$file"
+          done
+
+      - name: Upload custom N-round compaction evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: custom-compact-rounds-${{ github.sha }}
+          path: build/custom-compact-rounds/
+          if-no-files-found: error
+
       - name: Test native TRAE check-in and config revocation with actual Swift
         timeout-minutes: 5
         shell: bash

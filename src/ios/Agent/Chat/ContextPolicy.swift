@@ -1227,3 +1227,131 @@ enum AutoCompactTurnPolicy {
         LLMError.isModelTurnLimitMessage(message)
     }
 }
+
+/// User-prompt cadence, deliberately unrelated to serialized provider items.
+/// This enum has no chat/provider dependencies so standalone checks can extract it.
+enum CustomCompactRoundPolicy {
+    static let settingsKey = "customCompactRoundLimit"
+    static let range: ClosedRange<Int> = 1...1000
+    static let revisionKey = "customCompactRoundLimitRevision"
+
+    static func validatedValue(_ value: Int) -> Int {
+        range.contains(value) ? value : 0
+    }
+
+    static func value(defaults: UserDefaults = .standard) -> Int {
+        // Reject strings, booleans and fractional numbers rather than silently
+        // enabling an upgraded install through UserDefaults' coercing getters.
+        guard let number = defaults.object(forKey: settingsKey) as? NSNumber,
+              String(cString: number.objCType) != "c",
+              number.doubleValue.isFinite,
+              number.doubleValue >= 1, number.doubleValue <= 1000,
+              number.doubleValue.rounded(.towardZero) == number.doubleValue else { return 0 }
+        return validatedValue(number.intValue)
+    }
+
+    static func setValue(_ value: Int, defaults: UserDefaults = .standard) {
+        let valid = validatedValue(value)
+        if self.value(defaults: defaults) != valid {
+            // A -> B -> A must re-arm cached VMs even if none sent while at B.
+            defaults.set(UUID().uuidString, forKey: revisionKey)
+        }
+        defaults.set(valid, forKey: settingsKey)
+    }
+
+    struct AttemptKey: Equatable {
+        let session: String?
+        let marker: String?
+        let limit: Int
+        let revision: String?
+    }
+
+    /// A single slot is enough: no history-sized retry set, and a failed
+    /// marker/limit remains suppressed across ordinary sends on this VM.
+    struct AttemptGate {
+        private(set) var spent: AttemptKey?
+
+        mutating func begin(_ key: AttemptKey) { spent = key }
+        mutating func reset() { spent = nil }
+
+        func permits(_ key: AttemptKey, completedRounds: Int) -> Bool {
+            CustomCompactRoundPolicy.range.contains(key.limit)
+                && completedRounds >= key.limit && spent != key
+        }
+    }
+
+    /// Persist a positive fact only at the actual no-tool terminal branch.
+    /// Inputs are intentionally provider/UI independent for standalone tests.
+    static func isSuccessfulTurnEnd(isEndTurn: Bool,
+                                    isStreamInterrupted: Bool,
+                                    hasError: Bool,
+                                    userDidCancel: Bool,
+                                    taskIsCancelled: Bool,
+                                    hasToolCalls: Bool,
+                                    hasVisibleNonBridgeText: Bool) -> Bool {
+        isEndTurn && !isStreamInterrupted && !hasError && !userDidCancel
+            && !taskIsCancelled && !hasToolCalls && hasVisibleNonBridgeText
+    }
+
+    enum Event {
+        case prompt(id: String)
+        /// A scheduled fire / callback is a distinct dispatch, not a user round.
+        /// Close the prior prompt so its answer cannot be supplied by this job.
+        case nonUserPrompt
+        case completedReply
+        case other
+    }
+
+    struct Round: Equatable {
+        let promptID: String
+        let promptIndex: Int
+        let replyIndex: Int
+    }
+
+    /// Events describe original history only, NEVER a summary/warm-up view.
+    /// Several assistant/tool/retry entries for one prompt still yield at most
+    /// one round. A prompt without a completed reply does not count.
+    static func completedRounds(in events: [Event]) -> [Round] {
+        var rounds: [Round] = []
+        var prompt: (id: String, index: Int)?
+        var reply: Int?
+        var seen: Set<String> = []
+        func finish() {
+            if let prompt, let reply, seen.insert(prompt.id).inserted {
+                rounds.append(Round(promptID: prompt.id, promptIndex: prompt.index, replyIndex: reply))
+            }
+        }
+        for (index, event) in events.enumerated() {
+            switch event {
+            case .prompt(let id):
+                finish()
+                prompt = (id, index)
+                reply = nil
+            case .nonUserPrompt:
+                finish()
+                prompt = nil
+                reply = nil
+            case .completedReply:
+                // Once answered, later internal follow-ups/retries cannot move
+                // an already-covered user round to the active side of a marker.
+                if prompt != nil && reply == nil { reply = index }
+            case .other:
+                break
+            }
+        }
+        finish()
+        return rounds
+    }
+
+    /// Inclusive covered boundary: v2 anchor; v1 first-kept index minus one.
+    /// Charge a straddling round only when its reply is after the boundary.
+    /// Warm-up replay on the covered side is therefore never charged twice.
+    static func count(_ rounds: [Round], afterCoveredIndex boundary: Int) -> Int {
+        rounds.reduce(0) { $0 + ($1.replyIndex > boundary ? 1 : 0) }
+    }
+
+    static func madeProgress(before: Int, after: Int, markerBefore: String?, markerAfter: String?,
+                             boundaryResolved: Bool) -> Bool {
+        boundaryResolved && markerAfter != nil && markerBefore != markerAfter && after < before
+    }
+}

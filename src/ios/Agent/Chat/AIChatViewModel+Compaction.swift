@@ -767,6 +767,138 @@ extension AIChatViewModel {
         }
     }
 
+    /// Classify only ORIGINAL history. Summary injection and kept warm-up are
+    /// outbound views, so neither can manufacture a cadence round.
+    static func isCustomCompactUserPrompt(_ message: AgentMessage) -> Bool {
+        guard message.role == .user else { return false }
+        var visibleText = false
+        var syntheticText = false
+        var image = false
+        var toolResult = false
+        for part in message.parts {
+            switch part {
+            case .text(let text):
+                let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { continue }
+                if syntheticUserTextPrefixes.contains(where: { text.hasPrefix($0) })
+                    || text.hasPrefix("<context-summary>") || text.hasPrefix("[Browser takeover]")
+                    || RawMessage.isInternalUserNudgeText(text) {
+                    syntheticText = true
+                } else {
+                    visibleText = true
+                }
+            case .imageData: image = true
+            case .toolResult: toolResult = true
+            case .toolUse: break
+            }
+        }
+        // A tool result with appended explanatory text remains a tool result.
+        return !toolResult && (visibleText || (image && !syntheticText))
+    }
+
+    /// Callback/scheduled envelopes are standalone dispatches, unlike hidden
+    /// reminders and nudges which continue the same user round. A mixed queue
+    /// batch with real user content remains one real prompt.
+    static func isCustomCompactNonUserPrompt(_ message: AgentMessage) -> Bool {
+        guard message.role == .user, !isCustomCompactUserPrompt(message) else { return false }
+        return message.parts.contains {
+            if case .text(let text) = $0 {
+                return text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("<agent_callback")
+            }
+            return false
+        }
+    }
+
+    /// Called only at entry or after a successful queue injection, not per tool
+    /// request/chunk. Skip tool results and internal nudges when resuming.
+    func customCompactHasRealDispatchPrompt() -> Bool {
+        for message in agentHistory.reversed() {
+            if Self.isCustomCompactUserPrompt(message) { return true }
+            if Self.isCustomCompactNonUserPrompt(message) { return false }
+        }
+        return false
+    }
+
+    /// Canonical history only: UI errors/completedAt are presentation state and
+    /// may be cleared on send. Legacy nil and explicit false are never inferred
+    /// successful. The currently unanswered prompt has no positive reply fact.
+    func completedCustomCompactRounds() -> [CustomCompactRoundPolicy.Round] {
+        let events: [CustomCompactRoundPolicy.Event] = agentHistory.map { message in
+            if Self.isCustomCompactUserPrompt(message) {
+                return .prompt(id: message.anchorId.uuidString)
+            }
+            if Self.isCustomCompactNonUserPrompt(message) { return .nonUserPrompt }
+            // Defense in depth: even a recorded success fact must still be a
+            // non-interrupted, tool-free reply with visible non-bridge text.
+            // A tampered/imported row cannot manufacture a completed round.
+            guard message.role == .assistant,
+                  message.isSuccessfulTurnEnd == true,
+                  !message.isInterrupted,
+                  !message.parts.contains(where: { if case .toolUse = $0 { return true }; return false }),
+                  message.parts.contains(where: {
+                      if case .text(let text) = $0 {
+                          return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                              && !RawMessage.isInternalBridgeText(text)
+                      }
+                      return false
+                  }) else { return .other }
+            return .completedReply
+        }
+        return CustomCompactRoundPolicy.completedRounds(in: events)
+    }
+
+    /// Mirrors effectiveHistory's real covered boundary. An unresolved v2
+    /// marker degrades to full history; it must NOT silently reset cadence.
+    /// Legacy first-kept markers charge their active kept tail, not the summary.
+    func customCompactCoveredIndex() -> (index: Int, resolved: Bool) {
+        guard let marker = cachedLatestMarker,
+              !marker.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return (-1, cachedLatestMarker == nil)
+        }
+        if marker.version < 2,
+           let firstKept = marker.firstKeptMessageId ?? marker.boundaryMessageId,
+           let index = agentHistory.firstIndex(where: { $0.dbMessageId == firstKept }) {
+            return (index - 1, true)
+        }
+        if (marker.version >= 2 || (marker.firstKeptMessageId == nil && marker.boundaryMessageId == nil)),
+           let anchor = marker.lastCompactedMessageId,
+           let index = agentHistory.lastIndex(where: { $0.dbMessageId == anchor }) {
+            return (index, true)
+        }
+        // Legacy orphan fallback exposes a recent kept tail. Conservatively
+        // charge full history if its actual covered boundary cannot be proven.
+        return (-1, false)
+    }
+
+    /// Resolve both sides of a cadence anchor. The history ID is mandatory:
+    /// compactBefore's legacy UI fallback otherwise anchors the NEW prompt.
+    func customCompactAnchor(rounds: [CustomCompactRoundPolicy.Round],
+                             afterCoveredIndex boundary: Int,
+                             excludingAssistantID: UUID) -> (uiID: UUID, dbID: String)? {
+        guard let round = rounds.last(where: { $0.replyIndex > boundary }),
+              agentHistory.indices.contains(round.replyIndex),
+              let dbID = agentHistory[round.replyIndex].dbMessageId,
+              let promptUIIndex = messages.firstIndex(where: {
+                  $0.role == .user && $0.historyAnchorId == agentHistory[round.promptIndex].anchorId
+              }) else { return nil }
+        var replyUIID: UUID?
+        for row in messages.dropFirst(promptUIIndex + 1) {
+            if row.role == .user, !row.isQueued, row.agentCallback == nil,
+               let anchor = row.historyAnchorId,
+               anchor != agentHistory[round.promptIndex].anchorId { break }
+            if row.role == .assistant, row.id != excludingAssistantID, row.error == nil {
+                replyUIID = row.id
+            }
+        }
+        guard let replyUIID else { return nil }
+        return (replyUIID, dbID)
+    }
+
+    func customCompactAttemptKey(limit: Int) -> CustomCompactRoundPolicy.AttemptKey {
+        .init(session: sessionId, marker: cachedLatestMarker?.id, limit: limit,
+              revision: UserDefaults.standard.string(forKey: CustomCompactRoundPolicy.revisionKey))
+    }
+
     /// The last real user-text message at or before `endIdx`, or nil.
     static func lastRealUserTextIndex(in history: [AgentMessage], upToIncluding endIdx: Int) -> Int? {
         guard endIdx >= 0, endIdx < history.count else { return nil }
@@ -1016,6 +1148,7 @@ extension AIChatViewModel {
         // Refresh cached marker to the next-most-recent one (or nil).
         let next = await ChatStore.shared.latestCompactMarker(sessionId: sessionId)
         self.cachedLatestMarker = next
+        customCompactRoundAttemptGate.reset()
 
         // Rebuild UI message list from DB to reflect the new (or absent)
         // marker. loadSession() re-runs Phase 2.5 restore against the
@@ -1052,7 +1185,8 @@ extension AIChatViewModel {
     ///   effectiveAgentHistory() on its next API call — so no special resume
     ///   handoff is needed.
     func compactBefore(_ chatMessageId: UUID, includesBoundary: Bool = false,
-                        allowDuringProcessing: Bool = false) async {
+                        allowDuringProcessing: Bool = false,
+                        historyAnchorMessageID: String? = nil) async {
         guard allowDuringProcessing || !isProcessing else {
             logger.info("[Compact] Cannot compact while processing")
             appendSystemInfo("Cannot compact while processing.", icon: "arrow.down.right.and.arrow.up.left")
@@ -1063,6 +1197,7 @@ extension AIChatViewModel {
             return
         }
         guard let sessionId else { return }
+        if !allowDuringProcessing { customCompactRoundAttemptGate.reset() }
         let compactBudgetScope = compactionBudgetScope()
         // [T-ios-compact-model-fallback] Per-RUN state: a model that was out of
         // quota an hour ago may be fine now, so the burn list must not persist
@@ -1104,7 +1239,15 @@ extension AIChatViewModel {
         guard !Task.isCancelled, self.sessionId == sessionId,
               compactionBudgetScope() == compactBudgetScope else { return }
         var firstKeptMessageId: String? = nil
-        if let bso = boundaryUIMsg.sourceSortOrder,
+        if let exactID = historyAnchorMessageID {
+            // Cadence must cover the last COMPLETED reply, never the prompt
+            // waiting for this dispatch. Reject, rather than fall back to the
+            // last persisted entry, when either side cannot prove this ID.
+            guard agentHistory.contains(where: { $0.dbMessageId == exactID }),
+                  allRaw.contains(where: { $0.id == exactID }) else { return }
+            firstKeptMessageId = exactID
+        }
+        if firstKeptMessageId == nil, let bso = boundaryUIMsg.sourceSortOrder,
            let rawMsg = allRaw.first(where: { $0.sortOrder == bso }) {
             firstKeptMessageId = rawMsg.id
         }

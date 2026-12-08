@@ -591,6 +591,7 @@ extension RawMessage {
         }
 
         var msg = AgentMessage(role: agentRole, parts: agentParts)
+        msg.isSuccessfulTurnEnd = isSuccessfulTurnEnd
         msg.reasoningContent = reasoningContent
         // [T-responses-echo-persist] Restore the native reasoning head. Before
         // this, `reasoningEcho` was in-memory only, so every turn rehydrated

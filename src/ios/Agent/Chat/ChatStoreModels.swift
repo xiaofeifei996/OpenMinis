@@ -410,6 +410,10 @@ struct RawMessage: Identifiable, Codable, Hashable {
     /// turn. Mirrors ChatMessage.error; persisted to the messages.error_info
     /// column so the error indicator survives reload. nil = no error.
     var errorInfo: String? = nil
+    /// Positive completion fact, not inferred from errorInfo or retry counts.
+    /// nil = unknown (including missing Codable keys), false = not completed,
+    /// true = successful turn end. Persisted as nullable successful_turn_end.
+    var isSuccessfulTurnEnd: Bool? = nil
 
     /// [T-token-attribution-snapshot] The model that ACTUALLY produced this
     /// message, snapshotted when it was written.

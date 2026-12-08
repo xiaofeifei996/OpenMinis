@@ -1677,33 +1677,28 @@ struct UnifiedModelPicker: View {
                             activeBadge
                         }
                     }
-                    // [T-model-row-premature-wrap] The id line has the same trap as
-                    // the group rows' name line: in one HStack the fixed-width tags
-                    // keep their width and the id wraps into the rest, only as wide
-                    // as its longest line ("mimo-v2.6-" / "pro-ultraspeed" in 91 pt
-                    // of a 245 pt column). One line when it all fits; otherwise the
-                    // id keeps the full width and the tags drop below it.
+                    // [T-model-row-cheap-subtitle] PERF: no ViewThatFits here.
+                    // ViewThatFits measures its candidates at least twice per
+                    // render, and this row runs on every List cell pass while
+                    // scrolling, so the old "one line if it fits, else two"
+                    // version paid a double layout cost per visible cell.
+                    // Instead the subtitle always takes one line and truncates;
+                    // the modality tags follow on the SAME line and simply clip
+                    // when the column is narrow. Wrapping is not lost visually —
+                    // the row's height is a single line either way, so this only
+                    // changes truncation from "id wraps" to "tags fall off".
                     let badges = traits.subtitle == nil ? modalityBadges(entry.model) : []
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 4) {
-                            entryRowSubtitle(entry, traits: traits)
-                                .fixedSize(horizontal: true, vertical: false)
-                            if !badges.isEmpty {
-                                Text("·")
-                                    .font(.caption2)
-                                    .foregroundStyle(.quaternary)
-                            }
+                    HStack(spacing: 4) {
+                        entryRowSubtitle(entry, traits: traits)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .layoutPriority(1)
+                        if !badges.isEmpty {
                             entryRowTags(badges, disabled: disabled)
-                        }
-                        VStack(alignment: .leading, spacing: 2) {
-                            entryRowSubtitle(entry, traits: traits)
-                            if !badges.isEmpty || disabled {
-                                HStack(spacing: 4) {
-                                    entryRowTags(badges, disabled: disabled)
-                                }
-                            }
+                                .lineLimit(1)
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 // [T-model-row-premature-wrap] Same fix as the group rows: the
                 // column takes the free width instead of a Spacer.

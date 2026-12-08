@@ -192,6 +192,18 @@ def main():
     check('static.provider-edit-contract', all(x in picker for x in ['storedInstanceIds = store.config.instances.map(\\.id)', 'storedInstanceIds: storedInstanceIds', '.sheet(item: $editingProvider)', 'ProviderInstanceDetailView(instanceId: target.id)', '!id.hasPrefix(SystemVoiceProvider.builtinProviderId + "/")']))
     check('static.collapse-and-voice-retained', all(x in picker for x in ['private func seedCollapse()', 'guard !isVoiceScenario', 'collapsedInstanceIds', 'systemTTSVoiceEntries()', 'systemVoiceRoster.revision']))
     check('static.search-debounce-cap-retained', all(x in picker for x in ['.milliseconds(120)', 'maxSearchResults = 150', '.searchable(', 'ModelSearchScorer.bestScore']))
+    # [T-model-row-cheap-subtitle] The model row must not pay a double
+    # measurement pass per List cell while scrolling: ViewThatFits measures its
+    # candidates at least twice per render. The row keeps a single-line subtitle
+    # with truncation instead. The group-member row is a different, much smaller
+    # list and keeps its own ViewThatFits.
+    row = picker.split('private func entryRow(', 1)[1].split('private func entryRowSubtitle(', 1)[0]
+    check('static.model-row-no-viewthatfits', 'ViewThatFits(in:' not in row)
+    check('static.model-row-single-line-subtitle',
+          '.lineLimit(1)' in row and '.truncationMode(.tail)' in row
+          and 'entryRowSubtitle(entry, traits: traits)' in row)
+    check('static.model-row-keeps-modality-tags', 'modalityBadges(entry.model)' in row
+          and 'entryRowTags(badges, disabled: disabled)' in row)
     check('static.balance-latency-leaves-retained', all(x in picker for x in ['QuotaSectionHeaderBadge', 'ModelQuotaMemberPill', 'ModelQuotaHintView', 'QuotaDetailSheet', 'ModelLatencyEntryState', 'InstanceSpeedTestButton', 'groupMemberRows', 'showGroupsManager', 'quickTestButton']))
     # Reviewed original sources only; never execute real quota/credential I/O.
     check('static.balance-watch-lifecycle-retained', all(x in quota for x in ['.quotaWatch(instanceId: instanceId, reason: "pickerAppeared")', '.quotaWatch(instanceId: instanceId, reason: "groupMemberAppeared")', 'content.task(id: instanceId)', 'quota.beginWatching(instanceId:', 'quota.endWatching(instanceId:']))

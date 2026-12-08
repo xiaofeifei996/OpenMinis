@@ -62,6 +62,24 @@ jobs:
           xcodebuild -version
           swift --version
 
+      - name: Test tool trace compatibility with actual Swift
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/tool-trace-compatibility
+          python3 scripts/test_tool_execution_trace_compatibility.py --require-swift --emit-dir build/tool-trace-compatibility 2>&1 | tee build/tool-trace-compatibility/tests.log
+          swiftc -frontend -parse src/ios/Agent/Chat/AIChatViewModel+AgentLoop.swift
+          swiftc -frontend -parse src/ios/Agent/ISH/ISHExecutionCoordinator.swift
+
+      - name: Upload tool trace compatibility evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tool-trace-compatibility-${{ github.sha }}
+          path: build/tool-trace-compatibility/
+          if-no-files-found: error
+
       - name: Test independent native balance refresh with actual Swift
         timeout-minutes: 10
         shell: bash

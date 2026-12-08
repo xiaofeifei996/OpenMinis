@@ -2177,8 +2177,22 @@ extension AIChatViewModel {
                                 snapshotEntry: nil, snapshotItem: nil, cancelled: true
                             ))
                         }
-                        let outcome = await ToolExecutionTrace.$toolID.withValue(toolTraceID) {
-                            await self.executeSingleToolUse(
+                        let outcome: ToolExecOutcome
+                        if #available(iOS 18.0, *) {
+                            outcome = await ToolExecutionTrace.$toolID.withValue(toolTraceID) {
+                                await self.executeSingleToolUse(
+                                    tu: tu, msgIdx: msgIdx, tools: toolsSnapshot, batchBudget: imageBudgetActor
+                                )
+                            }
+                        } else {
+                            // iOS 16/17: avoid the back-deployed async TaskLocal
+                            // scope. In the 2a5e560 Release binary its Push was
+                            // followed by a temporary task-buffer deallocation;
+                            // the iOS 16.4.1 crash stopped there, before the tool
+                            // handler. Keep execution in this structured child;
+                            // only implicit diagnostic toolID correlation is
+                            // omitted on this compatibility path.
+                            outcome = await self.executeSingleToolUse(
                                 tu: tu, msgIdx: msgIdx, tools: toolsSnapshot, batchBudget: imageBudgetActor
                             )
                         }

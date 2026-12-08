@@ -610,12 +610,46 @@ jobs:
           </plist>
           PLIST
           plutil -lint "$ENTITLEMENTS"
+          # The Release-only "Strip Third-Party VAD Framework Symbols" phase rewrites
+          # embedded framework binaries (e.g. RealTimeCutVADCXXLibrary 27737456 -> 17946352
+          # bytes) after they were signed, and this build runs with
+          # CODE_SIGNING_ALLOWED=NO, so that phase logs "code signing disabled - skipped
+          # re-sign" and nothing repairs the frameworks. On build 0aacfd3 that left 2450
+          # of 6715 signature pages stale while codesign --verify --deep still passed.
+          # Re-sign embedded frameworks (deepest first, no entitlements) before the
+          # extensions and the application.
+          while IFS= read -r -d '' FRAMEWORK; do
+            codesign --force --sign - "$FRAMEWORK"
+          done < <(find "$APP_PATH" -depth -type d -name '*.framework' -print0)
           # Sign embedded extensions first, then the containing application.
           while IFS= read -r -d '' EXTENSION; do
             codesign --force --sign - --entitlements "$ENTITLEMENTS" "$EXTENSION"
           done < <(find "$APP_PATH" -type d -name '*.appex' -print0)
           codesign --force --sign - --entitlements "$ENTITLEMENTS" "$APP_PATH"
           codesign --verify --deep "$APP_PATH"
+          # deep verify is not sufficient here (it passed on 0aacfd3), so verify every
+          # embedded CodeDirectory page hash explicitly, and prove the gate can fail.
+          python3 scripts/verify_embedded_code_signatures.py "$APP_PATH"
+          NEG_ROOT="$RUNNER_TEMP/neg-signature-app"
+          rm -rf "$NEG_ROOT"
+          ditto "$APP_PATH" "$NEG_ROOT"
+          python3 - "$NEG_ROOT" <<'PY'
+          import plistlib
+          import sys
+          from pathlib import Path
+          root = Path(sys.argv[1])
+          executable = plistlib.load(open(root / 'Info.plist', 'rb'))['CFBundleExecutable']
+          target = root / executable
+          data = bytearray(target.read_bytes())
+          data[len(data) // 3] ^= 0xFF
+          target.write_bytes(bytes(data))
+          print('negative control: corrupted a signed code page of', executable)
+          PY
+          if python3 scripts/verify_embedded_code_signatures.py "$NEG_ROOT"; then
+            echo "ERROR: signature gate accepted a corrupted binary" >&2
+            exit 1
+          fi
+          echo "Negative control rejected the corrupted copy as expected"
           codesign -d --entitlements :- "$APP_PATH" > "$GITHUB_WORKSPACE/build/app-entitlements.plist" 2>/dev/null
           /usr/libexec/PlistBuddy -c "Print :com.apple.security.application-groups:0" "$GITHUB_WORKSPACE/build/app-entitlements.plist" | grep -Fxq "group.com.openminis.app"
           rm -rf "$IPA_ROOT" "$IPA_PATH"

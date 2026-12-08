@@ -192,18 +192,49 @@ def main():
     check('static.provider-edit-contract', all(x in picker for x in ['storedInstanceIds = store.config.instances.map(\\.id)', 'storedInstanceIds: storedInstanceIds', '.sheet(item: $editingProvider)', 'ProviderInstanceDetailView(instanceId: target.id)', '!id.hasPrefix(SystemVoiceProvider.builtinProviderId + "/")']))
     check('static.collapse-and-voice-retained', all(x in picker for x in ['private func seedCollapse()', 'guard !isVoiceScenario', 'collapsedInstanceIds', 'systemTTSVoiceEntries()', 'systemVoiceRoster.revision']))
     check('static.search-debounce-cap-retained', all(x in picker for x in ['.milliseconds(120)', 'maxSearchResults = 150', '.searchable(', 'ModelSearchScorer.bestScore']))
-    # [T-model-row-cheap-subtitle] The model row must not pay a double
-    # measurement pass per List cell while scrolling: ViewThatFits measures its
-    # candidates at least twice per render. The row keeps a single-line subtitle
-    # with truncation instead. The group-member row is a different, much smaller
-    # list and keeps its own ViewThatFits.
-    row = picker.split('private func entryRow(', 1)[1].split('private func entryRowSubtitle(', 1)[0]
-    check('static.model-row-no-viewthatfits', 'ViewThatFits(in:' not in row)
-    check('static.model-row-single-line-subtitle',
-          '.lineLimit(1)' in row and '.truncationMode(.tail)' in row
-          and 'entryRowSubtitle(entry, traits: traits)' in row)
-    check('static.model-row-keeps-modality-tags', 'modalityBadges(entry.model)' in row
-          and 'entryRowTags(badges, disabled: disabled)' in row)
+    # Source-layout guards, not SwiftUI runtime or scrolling measurements.
+    # Only the main model row loses adaptive candidates; group rows are separate.
+    row = extract(PICKER, '    private func entryRow(',
+        '    /// Quota hint + the subtitle', 'integration-main-model-row', False)
+    tags = extract(PICKER, '    private func entryRowTags(',
+        '    // MARK: - Empty State', 'integration-main-model-tags', False)
+    def row_layout_contract(row_source, tag_source):
+        # Match the modifiers on the subtitle itself, not another Text in the row.
+        code = re.sub(r'//[^\n]*', '', row_source)
+        tag_code = re.sub(r'//[^\n]*', '', tag_source)
+        return {
+            'no-viewthatfits': not re.search(r'\bViewThatFits\s*(?:\(|\{)', code),
+            'single-line-subtitle': bool(re.search(
+                r'entryRowSubtitle\(entry,\s*traits:\s*traits\)\s*'
+                r'\.lineLimit\(1\)\s*\.truncationMode\(\.tail\)', code)),
+            'keeps-modality-tags': 'modalityBadges(entry.model)' in code and bool(re.search(
+                r'if\s+!badges\.isEmpty\s*\|\|\s*disabled\s*\{\s*'
+                r'entryRowTags\(badges,\s*disabled:\s*disabled\)\s*'
+                r'\.lineLimit\(1\)\s*\}', code)),
+            'disabled-tag-retained': bool(re.search(
+                r'if\s+disabled\s*\{\s*Text\("unavailable"', tag_code)),
+        }
+    contract = row_layout_contract(row, tags)
+    for name, passed in contract.items():
+        check('static.model-row-' + name, passed)
+    # Negative controls alter real source slices in memory only. These are
+    # source-contract checks, NOT compiled/runtime Swift mutant kills.
+    row_controls = [
+        ('adaptive-layout', 'no-viewthatfits',
+         'ViewThatFits(in: .horizontal) { EmptyView() }\n' + row, tags),
+        ('multiline-subtitle', 'single-line-subtitle',
+         re.sub(r'(entryRowSubtitle\(entry, traits: traits\)\s*)\.lineLimit\(1\)', r'\1', row, count=1), tags),
+        ('hidden-tags', 'keeps-modality-tags',
+         row.replace('if !badges.isEmpty || disabled {', 'if false && (!badges.isEmpty || disabled) {', 1), tags),
+        ('empty-badge-disabled', 'keeps-modality-tags',
+         row.replace('if !badges.isEmpty || disabled {', 'if !badges.isEmpty {', 1), tags),
+        ('missing-disabled-text', 'disabled-tag-retained', row,
+         tags.replace('if disabled {', 'if false {', 1)),
+    ]
+    check('static.model-row-source-negative-controls',
+          all((mut_row != row or mut_tags != tags)
+              and not row_layout_contract(mut_row, mut_tags)[key]
+              for _, key, mut_row, mut_tags in row_controls))
     check('static.balance-latency-leaves-retained', all(x in picker for x in ['QuotaSectionHeaderBadge', 'ModelQuotaMemberPill', 'ModelQuotaHintView', 'QuotaDetailSheet', 'ModelLatencyEntryState', 'InstanceSpeedTestButton', 'groupMemberRows', 'showGroupsManager', 'quickTestButton']))
     # Reviewed original sources only; never execute real quota/credential I/O.
     check('static.balance-watch-lifecycle-retained', all(x in quota for x in ['.quotaWatch(instanceId: instanceId, reason: "pickerAppeared")', '.quotaWatch(instanceId: instanceId, reason: "groupMemberAppeared")', 'content.task(id: instanceId)', 'quota.beginWatching(instanceId:', 'quota.endWatching(instanceId:']))

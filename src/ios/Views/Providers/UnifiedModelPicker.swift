@@ -1677,23 +1677,19 @@ struct UnifiedModelPicker: View {
                             activeBadge
                         }
                     }
-                    // [T-model-row-cheap-subtitle] PERF: no ViewThatFits here.
-                    // ViewThatFits measures its candidates at least twice per
-                    // render, and this row runs on every List cell pass while
-                    // scrolling, so the old "one line if it fits, else two"
-                    // version paid a double layout cost per visible cell.
-                    // Instead the subtitle always takes one line and truncates;
-                    // the modality tags follow on the SAME line and simply clip
-                    // when the column is narrow. Wrapping is not lost visually —
-                    // the row's height is a single line either way, so this only
-                    // changes truncation from "id wraps" to "tags fall off".
+                    // [T-model-row-cheap-subtitle] Use a fixed single-line
+                    // subtitle instead of adaptive horizontal/vertical candidates.
+                    // Long ids truncate; tags share the remaining width rather
+                    // than moving to a second line. Keep the unavailable label
+                    // even when there are no modality badges. This simplifies
+                    // layout; scrolling gains still require device profiling.
                     let badges = traits.subtitle == nil ? modalityBadges(entry.model) : []
                     HStack(spacing: 4) {
                         entryRowSubtitle(entry, traits: traits)
                             .lineLimit(1)
                             .truncationMode(.tail)
                             .layoutPriority(1)
-                        if !badges.isEmpty {
+                        if !badges.isEmpty || disabled {
                             entryRowTags(badges, disabled: disabled)
                                 .lineLimit(1)
                         }

@@ -566,7 +566,7 @@ jobs:
           xcodebuild \
             -project src/ios/Minis.xcodeproj \
             -scheme Minis \
-            -configuration Debug \
+            -configuration Release \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build/DerivedData \
             CODE_SIGNING_ALLOWED=NO \
@@ -577,7 +577,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          APP_PATH="build/DerivedData/Build/Products/Debug-iphoneos/Minis.app"
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/Minis.app"
           IPA_ROOT="build/ipa-root"
           IPA_PATH="build/OpenMinis-WorkBuddy.ipa"
 
@@ -585,6 +585,9 @@ jobs:
           test -f "$APP_PATH/Info.plist"
           /usr/libexec/PlistBuddy -c "Add :SpeedTestBuildCommit string $GITHUB_SHA" "$APP_PATH/Info.plist"
           /usr/libexec/PlistBuddy -c "Add :BuildCommit string $GITHUB_SHA" "$APP_PATH/Info.plist"
+          # Same functional source as the Debug comparison; configuration differs.
+          /usr/libexec/PlistBuddy -c "Add :BuildConfiguration string Release" "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c "Add :ComparisonBaseCommit string 183becced0b9bff67174c06d8e607e12a1f71bb2" "$APP_PATH/Info.plist"
           /usr/libexec/PlistBuddy -c "Add :DiagnosticBaseCommit string 53b769786595bb15dde08656abd8606fa9da0364" "$APP_PATH/Info.plist"
           /usr/bin/lipo "$APP_PATH/Minis" -verify_arch arm64
           mkdir -p "$GITHUB_WORKSPACE/build"

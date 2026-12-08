@@ -510,11 +510,13 @@ jobs:
   ios-build:
     if: (github.event_name == 'workflow_dispatch' && inputs.run_full_ios_build) || github.event_name == 'push' || github.event_name == 'pull_request'
     name: Full iOS app build (Xcode)
-    # [T-ci-runner-capacity] macos-26 was cancelled 8 times by hosted macOS arm64
-    # capacity while macos-15 in the same workflow acquired a runner on the same
-    # push. The build does not implement against the newer SDK, so take whichever
-    # label the pool will actually hand out.
-    runs-on: macos-15
+    # [T-ci-runner-toolchain] Keep the packaging job on macos-26. Its Xcode 26
+    # toolchain builds this tree (4f95ab3 did). The macos-15 runner only has
+    # Xcode 16.4 / Swift 6.1, which exceeds its type-check budget on the large
+    # mixed UInt64+Double dictionary literal in DebugJSONRPC.swift and fails the
+    # build (run 47925726920 attempt 5, exit 65). macos-26 capacity cancellations
+    # are an infrastructure problem, not a reason to build with an older compiler.
+    runs-on: macos-26
     timeout-minutes: 120
     steps:
       - name: Checkout repository and submodules

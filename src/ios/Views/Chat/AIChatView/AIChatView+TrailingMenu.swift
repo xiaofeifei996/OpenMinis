@@ -74,8 +74,6 @@ extension AIChatView {
             // command (AIChatViewModel+SlashCommands case "compact").
             onCompact: { vm.compactAll() },
             onCustomCompactRounds: { showCustomCompactRounds = true },
-            // Preference only: do not compact/send/clear when toggling it.
-            onToggleAutoCompactBefore100Turns: { vm.autoCompactBefore100TurnsEnabled.toggle() },
             onClearChat: { showClearChatConfirm = true },
             onForceSync: { runForceSync() },
             onForcePull: { showForcePullConfirm = true },
@@ -261,16 +259,6 @@ enum CustomCompactRoundsDisplay {
         guard value > 0 else { return AppLocalized("Off") }
         return String(format: AppLocalized("%lld-round limit"), Int64(value))
     }
-
-    static func menuTitle(for limit: Int) -> String {
-        let value = CustomCompactRoundPolicy.validatedValue(limit)
-        let menuValue = value > 0
-            ? String(format: AppLocalized("%lld rounds"), Int64(value))
-            : AppLocalized("Off")
-        // The containing menu is "Auto-Compact"; Off applies only to this
-        // custom cadence, not to the independent before-100-turn safety guard.
-        return String(format: AppLocalized("By Rounds · %@"), menuValue)
-    }
 }
 
 /// Keeps the already-large chat body to one non-generic modifier expression.
@@ -278,29 +266,47 @@ enum CustomCompactRoundsDisplay {
 struct CustomCompactRoundsSheetModifier: ViewModifier {
     @Binding var isPresented: Bool
     let currentLimit: () -> Int
+    let currentBefore100Turns: () -> Bool
     let onSave: (Int) -> Void
+    let onToggleBefore100Turns: (Bool) -> Void
 
     func body(content: Content) -> some View {
         content.sheet(isPresented: $isPresented) {
-            CustomCompactRoundsSheet(initialLimit: currentLimit(), onSave: onSave)
+            CustomCompactRoundsSheet(
+                initialLimit: currentLimit(),
+                initialBefore100Turns: currentBefore100Turns(),
+                onSave: onSave,
+                onToggleBefore100Turns: onToggleBefore100Turns
+            )
         }
     }
 }
 
+/// [T-chat-menu-auto-compact-sheet] One page for both automatic-compaction
+/// controls, so the menu holds a single "Auto-Compact" row. The round limit
+/// stays draft-and-Save; the 100-turn guard applies immediately (it is a
+/// preference only and never compacts, sends or clears by itself).
 private struct CustomCompactRoundsSheet: View {
     @Environment(\.dismiss) private var dismiss
     // nil selects the custom field; zero is the explicit Off option.
     @State private var selection: Int?
     @State private var customText: String
+    @State private var before100Turns: Bool
     @FocusState private var customFieldFocused: Bool
     let onSave: (Int) -> Void
+    let onToggleBefore100Turns: (Bool) -> Void
 
-    init(initialLimit: Int, onSave: @escaping (Int) -> Void) {
+    init(initialLimit: Int,
+         initialBefore100Turns: Bool,
+         onSave: @escaping (Int) -> Void,
+         onToggleBefore100Turns: @escaping (Bool) -> Void) {
         let value = CustomCompactRoundPolicy.validatedValue(initialLimit)
         let isPreset = [0, 20, 30, 50].contains(value)
         _selection = State(initialValue: isPreset ? value : nil)
         _customText = State(initialValue: value > 0 ? String(value) : "")
+        _before100Turns = State(initialValue: initialBefore100Turns)
         self.onSave = onSave
+        self.onToggleBefore100Turns = onToggleBefore100Turns
     }
 
     /// Strict decimal input: no sign, fraction, exponent, whitespace or overflow.
@@ -347,6 +353,24 @@ private struct CustomCompactRoundsSheet: View {
                     Text(AppLocalized("Custom Round Limit"))
                 }
 
+                // [T-chat-menu-auto-compact-sheet] The independent safety
+                // guard shares this page, so the menu needs only one row.
+                // It is a preference only: no compact/send/clear on toggle.
+                Section {
+                    Toggle(isOn: Binding(
+                        get: { before100Turns },
+                        set: { newValue in
+                            before100Turns = newValue
+                            onToggleBefore100Turns(newValue)
+                        }
+                    )) {
+                        Text(AppLocalized("Auto-Compact Before 100 Turns"))
+                    }
+                    .accessibilityIdentifier("auto-compact-before-100-turns")
+                } footer: {
+                    Text(AppLocalized("A separate safety net, unaffected by the round limit above. This switch takes effect immediately; it never compacts, sends or clears on its own."))
+                }
+
                 Section {
                     Text(AppLocalized("A round is a real user prompt with a completed assistant reply, not a tool entry. Tool calls, callbacks and retries do not add rounds."))
                     Text(AppLocalized("Existing token-based and before-100-turn safety protections remain independent. Turning this off disables only the custom round limit."))
@@ -356,7 +380,7 @@ private struct CustomCompactRoundsSheet: View {
                 .font(.footnote)
                 .foregroundStyle(.secondary)
             }
-            .navigationTitle(AppLocalized("Auto-Compact Rounds"))
+            .navigationTitle(AppLocalized("Auto-Compact"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

@@ -828,7 +828,9 @@ struct AIChatView: View {
         .modifier(CustomCompactRoundsSheetModifier(
             isPresented: $showCustomCompactRounds,
             currentLimit: { vm.customCompactRoundLimit },
-            onSave: { vm.customCompactRoundLimit = $0 }
+            currentBefore100Turns: { vm.autoCompactBefore100TurnsEnabled },
+            onSave: { vm.customCompactRoundLimit = $0 },
+            onToggleBefore100Turns: { vm.autoCompactBefore100TurnsEnabled = $0 }
         ))
         .sheet(item: $titlePillEditSession) { session in
             SessionEditSheet(session: session) { newTitle, newCategory in

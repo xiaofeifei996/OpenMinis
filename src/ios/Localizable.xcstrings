@@ -65,14 +65,6 @@
         "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "自動壓縮輪數… · %@" } }
       }
     },
-    "%lld rounds" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "%lld rounds" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "%lld 轮" } },
-        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "%lld 輪" } }
-      }
-    },
     "Auto-Compact · %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -89,20 +81,20 @@
         "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "自動壓縮" } }
       }
     },
-    "By Rounds · %@" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "By Rounds · %@" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "按轮数 · %@" } },
-        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "按輪數 · %@" } }
-      }
-    },
     "Auto-Compact Rounds" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : { "stringUnit" : { "state" : "translated", "value" : "Auto-Compact Rounds" } },
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "自动压缩轮数" } },
         "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "自動壓縮輪數" } }
+      }
+    },
+    "A separate safety net, unaffected by the round limit above. This switch takes effect immediately; it never compacts, sends or clears on its own." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "A separate safety net, unaffected by the round limit above. This switch takes effect immediately; it never compacts, sends or clears on its own." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "独立于上方轮数限制的保护机制。开关立即生效，但不会自行压缩、发送或清空。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "獨立於上方輪數限制的保護機制。開關立即生效，但不會自行壓縮、傳送或清空。" } }
       }
     },
     "User rounds (1–1000)" : {

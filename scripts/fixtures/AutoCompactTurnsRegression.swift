@@ -87,7 +87,7 @@ final class VMFixture {
     func compactAll() { compactCalls += 1 }
     /*@@ACCESSOR@@*/
 }
-func menuAction(vm: VMFixture) -> () -> Void { return /*@@TOGGLE@@*/ }
+func menuAction(vm: VMFixture) -> (Bool) -> Void { return /*@@TOGGLE@@*/ }
 struct NavTitleKey: Equatable {}
 enum SpeedTier: Equatable { case standard, fast, ultrafast }
 /*@@TOOLBAR_KEY@@*/
@@ -137,10 +137,10 @@ func run() {
     b.autoCompactBefore100TurnsEnabled = true
     expect(a.autoCompactBefore100TurnsEnabled, "live cross-VM enable")
     let action = menuAction(vm: a)
-    action()
-    expect(!b.autoCompactBefore100TurnsEnabled, "menu toggles latest state")
-    action()
-    expect(b.autoCompactBefore100TurnsEnabled, "menu can toggle repeatedly")
+    action(false)
+    expect(!b.autoCompactBefore100TurnsEnabled, "settings page writes the latest state")
+    action(true)
+    expect(b.autoCompactBefore100TurnsEnabled, "settings page can re-enable")
     expect(a.compactCalls == 0, "toggle never compacts immediately")
     expect(AutoCompactTurnPolicy.isEnabled(defaults: UserDefaults(suiteName: suite)!), "reopened suite observes ON")
     expect(AutoCompactTurnPolicy.isEnabled(defaults: other), "other suite remains default ON")

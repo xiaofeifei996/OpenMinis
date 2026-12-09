@@ -230,7 +230,9 @@ def extract(s):
         "CACHE_HASH": declaration(s["openai"], "private static func cacheKey("),
         "TOOLBAR_KEY": declaration(s["toolbar"], "struct ChatToolbarKey:"),
         "NATIVE_KEY": declaration(native, "struct Key:"),
-        "TOGGLE": declaration(s["menu"], "onToggleAutoCompactBefore100Turns:").split(":", 1)[1].strip(),
+        # [T-chat-menu-auto-compact-sheet] The switch moved into the settings
+        # page; its commit closure is the piece that must stay preference-only.
+        "TOGGLE": declaration(s["view"], "onToggleBefore100Turns:").split(":", 1)[1].strip(),
     }
 
 
@@ -295,11 +297,30 @@ def contracts(s, only=None):
     check("menu.native-key-propagates", lambda: 'autoCompactBefore100TurnsEnabled:autoCompactBefore100TurnsEnabled' in compact(declaration(native(), "var key:")))
     check("menu.navigation-key-propagates", lambda: 'autoCompactBefore100TurnsEnabled:autoCompactBefore100TurnsEnabled' in c("navigation", "var chatToolbarKey:"))
     check("menu.observed-value-propagates", lambda: 'autoCompactBefore100TurnsEnabled:autoCompactBefore100TurnsEnabled' in c("menu", "var trailingMenuButton:"))
-    check("menu.toggle-preference-only", lambda: c("menu", "onToggleAutoCompactBefore100Turns:") == 'onToggleAutoCompactBefore100Turns:{vm.autoCompactBefore100TurnsEnabled.toggle()}')
-    check("menu.native-live-closure", lambda: bool(re.search(r'\{_incoordinator\.parent\.onToggleAutoCompactBefore100Turns\(\)\}$', compact(action(native(), TITLE)[0]))))
-    check("menu.native-checkmark", lambda: 'state:key.autoCompactBefore100TurnsEnabled?.on:.off' in compact(action(native(), TITLE)[0]))
+    check("menu.toggle-preference-only",
+          lambda: c("view", "onToggleBefore100Turns:") == 'onToggleBefore100Turns:{vm.autoCompactBefore100TurnsEnabled=$0}')
+    check("menu.sheet-mirrors-then-commits",
+          lambda: 'set:{newValueinbefore100Turns=newValueonToggleBefore100Turns(newValue)}'
+              in compact(declaration(s["menu"], 'private struct CustomCompactRoundsSheet:')))
+    # [T-chat-menu-auto-compact-sheet] The chat menu no longer hosts the
+    # toggle: one "Auto-Compact" row opens a settings page that owns it.
+    check("menu.toggle-not-in-chat-menu",
+          lambda: not re.search(r'UIMenu\(title:\s*AppLocalized\("Auto-Compact"\)',
+                                mask(native(), strings=False))
+          and TITLE not in mask(native()))
+    check("menu.sheet-takes-live-values", lambda: 'currentBefore100Turns:{vm.autoCompactBefore100TurnsEnabled}' in compact(s["view"])
+        and 'onToggleBefore100Turns:{vm.autoCompactBefore100TurnsEnabled=$0}' in compact(s["view"]))
+    check("menu.sheet-toggle-applies-immediately", lambda: 'onToggleBefore100Turns(newValue)' in compact(declaration(s["menu"], 'private struct CustomCompactRoundsSheet:'))
+        and 'saveToggle' not in compact(declaration(s["menu"], 'private struct CustomCompactRoundsSheet:')))
     check("menu.fallback-equality", lambda: 'lhs.autoCompactBefore100TurnsEnabled==rhs.autoCompactBefore100TurnsEnabled' in compact(declaration(fallback(), "static func ==")))
-    check("menu.fallback-binding", lambda: 'get:{autoCompactBefore100TurnsEnabled},set:{_inonToggleAutoCompactBefore100Turns()}' in compact(fallback()))
+    # The SwiftUI fallback menu has no toggle either; the shared settings page
+    # reads the value live and applies the switch on tap.
+    check("menu.fallback-binding",
+          lambda: 'Button{onCustomCompactRounds()}' in compact(fallback())
+          and 'Toggle(isOn:Binding(get:{autoCompactBefore100TurnsEnabled}'
+              not in compact(fallback())
+          and 'get:{before100Turns},set:{newValueinbefore100Turns=newValueonToggleBefore100Turns(newValue)}'
+              in compact(declaration(s["menu"], 'private struct CustomCompactRoundsSheet:')))
     check("menu.native-refreshes-parent-before-key", lambda: bool(re.search(r'context\.coordinator\.parent=self.*guardcontext\.coordinator\.lastKey!=key', compact(declaration(native(), "func updateUIView(")))))
     def locales():
         entries = json.loads(s["strings"])["strings"][TITLE]["localizations"]
@@ -496,8 +517,8 @@ def mutants(s):
         new, count = re.subn(r"\blet\s+autoCompactBefore100TurnsEnabled\s*:\s*Bool\b", "", old)
         if count != 1: raise ValueError("key mutation must remove one field")
         add(name, "toolbar", old, new, expected, True)
-    callback = declaration(s["menu"], "onToggleAutoCompactBefore100Turns:")
-    add("toggle-compacts-immediately", "menu", callback, callback[:-1] + "; vm.compactAll() }", "menu.toggle-preference-only", True)
+    callback = declaration(s["view"], "onToggleBefore100Turns:")
+    add("toggle-compacts-immediately", "view", callback, callback[:-1] + "; vm.compactAll() }", "menu.toggle-preference-only", True)
     old = p["CACHE_DERIVE"]
     add("random-cache-key", "openai", old, replace_body(old, "UUID().uuidString"), "cache.original-key-function-unchanged", True)
     error = declaration(p["ERROR"], "static func isModelTurnLimitMessage(")

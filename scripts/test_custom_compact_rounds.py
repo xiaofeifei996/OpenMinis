@@ -126,56 +126,47 @@ struct AIChatViewModel {
     return source
 
 def unified_menu_checks(s):
-    """Check nesting and live wiring in both UI paths; no rendering claim."""
+    """Check the single-row entry and the shared settings page; no rendering claim."""
     toolbar = s['toolbar']
     fallback = old.declaration(toolbar, 'private struct ChatTrailingMenu:')
     native = old.declaration(toolbar, 'struct ChatTrailingMenuButton:')
-    code = old.mask(fallback)
-    swift_menus = []
-    for hit in re.finditer(r'\bMenu\s*\{', code):
-        body_open = code.index('{', hit.start())
-        body_end = old.end_delimiter(code, body_open)
-        label = re.match(r'\s*label\s*:\s*\{', code[body_end:])
-        if label:
-            label_open = body_end + label.end() - 1
-            label_end = old.end_delimiter(code, label_open)
-            if 'AppLocalized("Auto-Compact")' in old.compact(fallback[label_open:label_end]):
-                swift_menus.append(fallback[hit.start():label_end])
-    native_code = old.mask(native)
-    native_clean = old.mask(native, strings=False)
-    native_menus = []
-    for hit in re.finditer(r'\bUIMenu\s*\(\s*title:\s*AppLocalized\("Auto-Compact"\)', native_clean):
-        end = old.end_delimiter(native_code, native_code.index('(', hit.start()))
-        native_menus.append(native[hit.start():end])
-    sw = old.compact(swift_menus[0]) if len(swift_menus) == 1 else ''
-    ui = old.compact(native_menus[0]) if len(native_menus) == 1 else ''
+    sheet = old.declaration(s['menu'], 'private struct CustomCompactRoundsSheet:')
+    nav = s['view']
     f, n = old.compact(fallback), old.compact(native)
+    sheet_c, nav_c = old.compact(sheet), old.compact(nav)
     rounds = 'CustomCompactRoundsDisplay.menuTitle('
     safety = 'AppLocalized("Auto-CompactBefore100Turns")'
-    sw_ok = bool(sw and 'AppLocalized("Auto-Compact")' in sw and rounds in sw and safety in sw
-                 and 'Button{onCustomCompactRounds()}' in sw
-                 and 'set:{_inonToggleAutoCompactBefore100Turns()}' in sw
-                 and f.count(rounds) == 1 and f.count(safety) == 1)
-    ui_ok = bool(ui and 'AppLocalized("Auto-Compact")' in ui and rounds in ui and safety in ui
-                 and ui.count('UIAction(') == 2
-                 and 'coordinator.parent.onCustomCompactRounds()' in ui
-                 and 'coordinator.parent.onToggleAutoCompactBefore100Turns()' in ui
-                 and 'state:key.autoCompactBefore100TurnsEnabled?.on:.off' in ui
-                 and n.count(rounds) == 1 and n.count(safety) == 1)
-    independent = bool(sw and ui and all(token not in ui for token in
-                       ('.displayInline', '.singleSelection', '.disabled', 'attributes:'))
-                       and '.disabled' not in sw and 'if' not in old.mask(sw)
-                       and 'if' not in old.mask(ui))
-    manual_clear = bool(sw and ui)
-    for submenu, full in ((sw, f), (ui, n)):
-        if not submenu or any(x in submenu for x in ('onCompact()', 'onClearChat()')):
+    # One row per menu, titled "Auto-Compact", opening the shared page.
+    sw_row = 'Button{onCustomCompactRounds()}label:{Label(AppLocalized("Auto-Compact")'
+    ui_row = 'UIAction(title:AppLocalized("Auto-Compact"),image:UIImage(systemName:"slider.horizontal.3")){_incoordinator.parent.onCustomCompactRounds()}'
+    sw_ok = bool(sw_row in f and f.count('Button{onCustomCompactRounds()}') == 1
+                 and f.count('AppLocalized("Auto-Compact")') == 1
+                 and 'AppLocalized("Auto-CompactBefore100Turns")' not in f
+                 and rounds not in f)
+    ui_ok = bool(ui_row in n and n.count('coordinator.parent.onCustomCompactRounds()') == 1
+                 and n.count('AppLocalized("Auto-Compact")') == 1
+                 and 'AppLocalized("Auto-CompactBefore100Turns")' not in n
+                 and rounds not in n
+                 and not re.search(r'UIMenu\(title:\s*AppLocalized\("Auto-Compact"\)', n))
+    # The page owns both controls and both are live-wired.
+    page_ok = bool(safety in sheet_c
+                   and 'get:{before100Turns},set:{newValueinbefore100Turns=newValueonToggleBefore100Turns(newValue)}' in sheet_c
+                   and 'onToggleBefore100Turns:(Bool)->Void' in old.compact(old.declaration(s['menu'], 'struct CustomCompactRoundsSheetModifier:'))
+                   and 'onToggleBefore100Turns:{vm.autoCompactBefore100TurnsEnabled=$0}' in nav_c
+                   and 'currentBefore100Turns:{vm.autoCompactBefore100TurnsEnabled}' in nav_c)
+    # Manual compaction and Clear stay outside the entry, in their old order.
+    manual_clear = True
+    for row, token, full in ((sw_row, 'Button{onCustomCompactRounds()}', f),
+                             (ui_row, 'UIAction(title:AppLocalized("Auto-Compact")', n)):
+        # Exactly one entry, and it must sit between the two manual rows.
+        if full.count(token) != 1 or row not in full:
             manual_clear = False
         else:
-            manual_clear = manual_clear and 0 <= full.find('AppLocalized("CompactMessages")') < full.find(submenu) < full.find('AppLocalized("ClearChat")')
+            manual_clear = manual_clear and 0 <= full.find('AppLocalized("CompactMessages")') < full.find(row) < full.find('AppLocalized("ClearChat")')
     return {
-        'grouped-swiftui-auto-menu': sw_ok,
-        'grouped-uikit-auto-menu': ui_ok,
-        'independent-auto-options-ungated': independent,
+        'single-auto-menu-row': sw_ok,
+        'single-auto-menu-row-native': ui_ok,
+        'auto-page-owns-both-controls': page_ok,
         'manual-and-clear-outside-auto-menu': manual_clear,
     }
 
@@ -183,20 +174,36 @@ def unified_menu_checks(s):
 def unified_menu_self_tests(s):
     """In-memory source negative controls; not Swift/runtime tests."""
     assert all(unified_menu_checks(s).values()), 'unified menu baseline'
-    toolbar = s['toolbar']
+    toolbar, menu, nav = s['toolbar'], s['menu'], s['navigation']
     variants = [
-        ('inline-flattens-parent', 'image: UIImage(systemName: "slider.horizontal.3"),\n                   children: [', 'image: UIImage(systemName: "slider.horizontal.3"),\n                   options: .displayInline, children: [', 'independent-auto-options-ungated'),
-        ('single-selection-parent', 'image: UIImage(systemName: "slider.horizontal.3"),\n                   children: [', 'image: UIImage(systemName: "slider.horizontal.3"),\n                   options: .singleSelection, children: [', 'independent-auto-options-ungated'),
-        ('native-stale-toggle-callback', 'coordinator.parent.onToggleAutoCompactBefore100Turns()', 'coordinator.parent.onCompact()', 'grouped-uikit-auto-menu'),
-        ('swiftui-round-entry-disconnected', 'Button { onCustomCompactRounds() }', 'Button { onCompact() }', 'grouped-swiftui-auto-menu'),
-        ('swiftui-toggle-disconnected', 'set: { _ in onToggleAutoCompactBefore100Turns() }', 'set: { _ in onCompact() }', 'grouped-swiftui-auto-menu'),
+        ('second-row-restored', 'toolbar',
+         'Button { onNewChat() }',
+         'Button { onCustomCompactRounds() } label: { Label("x", systemImage: "x") }\n            Button { onNewChat() }',
+         'single-auto-menu-row'),
+        ('native-row-disconnected', 'toolbar',
+         'coordinator.parent.onCustomCompactRounds()',
+         'coordinator.parent.onCompact()',
+         'single-auto-menu-row-native'),
+        ('page-toggle-disconnected', 'menu',
+         'onToggleBefore100Turns(newValue)',
+         '',
+         'auto-page-owns-both-controls'),
+        ('page-value-not-live', 'view',
+         'currentBefore100Turns: { vm.autoCompactBefore100TurnsEnabled }',
+         'currentBefore100Turns: { false }',
+         'auto-page-owns-both-controls'),
+        ('auto-row-above-manual-compact', 'toolbar',
+         'Button { onCompact() }',
+         'Button { onCustomCompactRounds() } label: { Label("y", systemImage: "y") }\n            Button { onCompact() }',
+         'manual-and-clear-outside-auto-menu'),
     ]
-    for name, before, after, expected in variants:
-        assert toolbar.count(before) == 1 and before != after, 'invalid menu source negative: ' + name
-        changed = dict(s, toolbar=toolbar.replace(before, after, 1))
+    for name, key, before, after, expected in variants:
+        source = s[key]
+        if source.count(before) != 1 or before == after:
+            raise ValueError('invalid menu source negative: ' + name)
+        changed = dict(s, **{key: source.replace(before, after, 1)})
         assert not unified_menu_checks(changed)[expected], 'menu source negative missed: ' + name
     return dict(source_negative_controls=len(variants), swift_runtime_claims=0)
-
 
 def static_checks(s, f):
     c = old.compact
@@ -209,8 +216,6 @@ def static_checks(s, f):
     strings = json.loads(Path(ROOT, 'src/ios/Localizable.xcstrings').read_text())['strings']
     titles = {
         'Auto-Compact': {'en': 'Auto-Compact', 'zh-Hans': '自动压缩', 'zh-Hant': '自動壓縮'},
-        'By Rounds · %@': {'en': 'By Rounds · %@', 'zh-Hans': '按轮数 · %@', 'zh-Hant': '按輪數 · %@'},
-        '%lld rounds': {'en': '%lld rounds', 'zh-Hans': '%lld 轮', 'zh-Hant': '%lld 輪'},
     }
     localized_titles = all(strings[key]['localizations'][lang]['stringUnit']['value'] == value
                            for key, values in titles.items() for lang, value in values.items())
@@ -230,8 +235,8 @@ def static_checks(s, f):
                 ('customRoundCheckPending=' in block and 'customCompactHasRealDispatchPrompt()' in block and '==.prompts' in block))
     return {
         'literal-policy-adapter-input': all(f[k] in s[p] for k, p in [('policy','policy'), ('adapter','compact'), ('input','menu')]),
-        'swiftui-and-uikit-custom-menu': 'Button{onCustomCompactRounds()}' in toolbar and 'UIAction(title:CustomCompactRoundsDisplay.menuTitle(' in toolbar and 'coordinator.parent.onCustomCompactRounds()' in toolbar,
-        'compact-single-line-localized-status': localized_titles and 'AppLocalized("%lldrounds")' in menu and 'AppLocalized("ByRounds·%@")' in menu,
+        'swiftui-and-uikit-custom-menu': 'Button{onCustomCompactRounds()}' in toolbar and 'UIAction(title:AppLocalized("Auto-Compact")' in toolbar and 'coordinator.parent.onCustomCompactRounds()' in toolbar,
+        'single-row-title-localized': localized_titles and not re.search(r'menuTitle\(', menu),
         **unified_menu_checks(s),
         'both-menu-limits-keyed': toolbar.count('letcustomCompactRoundLimit:Int') >= 3 and 'lhs.customCompactRoundLimit==rhs.customCompactRoundLimit' in toolbar and 'customCompactRoundLimit:displayedCustomCompactRoundLimit' in c(s['navigation']),
         'cancel-dismiss-only': bool(cancel and cancel.group(1) == 'dismiss()'),

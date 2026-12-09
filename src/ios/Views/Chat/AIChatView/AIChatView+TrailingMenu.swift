@@ -263,7 +263,11 @@ enum CustomCompactRoundsDisplay {
     }
 
     static func menuTitle(for limit: Int) -> String {
-        String(format: AppLocalized("Auto-Compact Rounds… · %@"), summary(for: limit))
+        let value = CustomCompactRoundPolicy.validatedValue(limit)
+        let menuValue = value > 0
+            ? String(format: AppLocalized("%lld rounds"), Int64(value))
+            : AppLocalized("Off")
+        return String(format: AppLocalized("Auto-Compact · %@"), menuValue)
     }
 }
 

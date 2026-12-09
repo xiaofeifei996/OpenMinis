@@ -339,7 +339,7 @@ private struct ChatTrailingMenu: View, Equatable {
             .disabled(messagesEmpty)
 
             Button { onCustomCompactRounds() } label: {
-                Label(CustomCompactRoundsDisplay.menuTitle(for: customCompactRoundLimit), systemImage: "number")
+                Label(CustomCompactRoundsDisplay.menuTitle(for: customCompactRoundLimit), systemImage: "slider.horizontal.3")
             }
 
             // Available even in an empty chat. This changes only the global
@@ -692,7 +692,7 @@ struct ChatTrailingMenuButton: UIViewRepresentable {
                      image: UIImage(systemName: "arrow.down.right.and.arrow.up.left"),
                      attributes: key.messagesEmpty ? [.disabled] : []) { _ in coordinator.parent.onCompact() },
             UIAction(title: CustomCompactRoundsDisplay.menuTitle(for: key.customCompactRoundLimit),
-                     image: UIImage(systemName: "number")) { _ in
+                     image: UIImage(systemName: "slider.horizontal.3")) { _ in
                 // Keep the live parent callback; do not capture the old limit.
                 coordinator.parent.onCustomCompactRounds()
             },

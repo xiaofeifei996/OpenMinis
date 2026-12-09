@@ -65,6 +65,22 @@
         "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "自動壓縮輪數… · %@" } }
       }
     },
+    "%lld rounds" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "%lld rounds" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "%lld 轮" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "%lld 輪" } }
+      }
+    },
+    "Auto-Compact · %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Auto-Compact · %@" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "自动压缩 · %@" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "自動壓縮 · %@" } }
+      }
+    },
     "Auto-Compact Rounds" : {
       "extractionState" : "manual",
       "localizations" : {

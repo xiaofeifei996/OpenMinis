@@ -150,6 +150,7 @@ def static_checks(s, f):
     return {
         'literal-policy-adapter-input': all(f[k] in s[p] for k, p in [('policy','policy'), ('adapter','compact'), ('input','menu')]),
         'swiftui-and-uikit-custom-menu': 'Button{onCustomCompactRounds()}' in toolbar and 'UIAction(title:CustomCompactRoundsDisplay.menuTitle(' in toolbar and 'coordinator.parent.onCustomCompactRounds()' in toolbar,
+        'compact-single-line-localized-status': 'AppLocalized("%lldrounds")' in menu and 'AppLocalized("Auto-Compact·%@")' in menu and json.loads(Path(ROOT, 'src/ios/Localizable.xcstrings').read_text())['strings']['Auto-Compact · %@']['localizations']['zh-Hans']['stringUnit']['value'] == '自动压缩 · %@',
         'both-menu-limits-keyed': toolbar.count('letcustomCompactRoundLimit:Int') >= 3 and 'lhs.customCompactRoundLimit==rhs.customCompactRoundLimit' in toolbar and 'customCompactRoundLimit:displayedCustomCompactRoundLimit' in c(s['navigation']),
         'cancel-dismiss-only': bool(cancel and cancel.group(1) == 'dismiss()'),
         'draft-state-save-only': '@Stateprivatevarselection:Int?' in sheet_code and '@StateprivatevarcustomText:String' in sheet_code and sheet_code.count('onSave(value)') == 1 and 'guardletvalue=valueToSaveelse{return}' in sheet_code,

@@ -267,7 +267,9 @@ enum CustomCompactRoundsDisplay {
         let menuValue = value > 0
             ? String(format: AppLocalized("%lld rounds"), Int64(value))
             : AppLocalized("Off")
-        return String(format: AppLocalized("Auto-Compact · %@"), menuValue)
+        // The containing menu is "Auto-Compact"; Off applies only to this
+        // custom cadence, not to the independent before-100-turn safety guard.
+        return String(format: AppLocalized("By Rounds · %@"), menuValue)
     }
 }
 

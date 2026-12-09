@@ -338,17 +338,22 @@ private struct ChatTrailingMenu: View, Equatable {
             }
             .disabled(messagesEmpty)
 
-            Button { onCustomCompactRounds() } label: {
-                Label(CustomCompactRoundsDisplay.menuTitle(for: customCompactRoundLimit), systemImage: "slider.horizontal.3")
-            }
+            // One entry for two independent automatic-compaction controls.
+            // Do not label the parent "Off": the safety guard may still be on.
+            Menu {
+                Button { onCustomCompactRounds() } label: {
+                    Label(CustomCompactRoundsDisplay.menuTitle(for: customCompactRoundLimit), systemImage: "slider.horizontal.3")
+                }
 
-            // Available even in an empty chat. This changes only the global
-            // round-limit preference, not the current history or running task.
-            Toggle(isOn: Binding(
-                get: { autoCompactBefore100TurnsEnabled },
-                set: { _ in onToggleAutoCompactBefore100Turns() }
-            )) {
-                Label(AppLocalized("Auto-Compact Before 100 Turns"), systemImage: "arrow.triangle.2.circlepath")
+                // Available even in an empty chat; preference-only.
+                Toggle(isOn: Binding(
+                    get: { autoCompactBefore100TurnsEnabled },
+                    set: { _ in onToggleAutoCompactBefore100Turns() }
+                )) {
+                    Label(AppLocalized("Auto-Compact Before 100 Turns"), systemImage: "arrow.triangle.2.circlepath")
+                }
+            } label: {
+                Label(AppLocalized("Auto-Compact"), systemImage: "slider.horizontal.3")
             }
 
             Button(role: .destructive) { onClearChat() } label: {
@@ -691,20 +696,23 @@ struct ChatTrailingMenuButton: UIViewRepresentable {
             UIAction(title: AppLocalized("Compact Messages"),
                      image: UIImage(systemName: "arrow.down.right.and.arrow.up.left"),
                      attributes: key.messagesEmpty ? [.disabled] : []) { _ in coordinator.parent.onCompact() },
-            UIAction(title: CustomCompactRoundsDisplay.menuTitle(for: key.customCompactRoundLimit),
-                     image: UIImage(systemName: "slider.horizontal.3")) { _ in
-                // Keep the live parent callback; do not capture the old limit.
-                coordinator.parent.onCustomCompactRounds()
-            },
-            // Not gated by messagesEmpty/isProcessing: only changes the
-            // global round-limit protection for future request boundaries.
-            UIAction(title: AppLocalized("Auto-Compact Before 100 Turns"),
-                     image: UIImage(systemName: "arrow.triangle.2.circlepath"),
-                     state: key.autoCompactBefore100TurnsEnabled ? .on : .off) { _ in
-                // Use the current callback, not the displayed key captured
-                // when this UIMenu was built (another chat may have toggled it).
-                coordinator.parent.onToggleAutoCompactBefore100Turns()
-            },
+            // A real submenu, not .displayInline or .singleSelection: both
+            // mechanisms can be enabled independently, including in empty chats.
+            UIMenu(title: AppLocalized("Auto-Compact"),
+                   image: UIImage(systemName: "slider.horizontal.3"),
+                   children: [
+                       UIAction(title: CustomCompactRoundsDisplay.menuTitle(for: key.customCompactRoundLimit),
+                                image: UIImage(systemName: "slider.horizontal.3")) { _ in
+                           // Read through the live parent, not an old limit.
+                           coordinator.parent.onCustomCompactRounds()
+                       },
+                       UIAction(title: AppLocalized("Auto-Compact Before 100 Turns"),
+                                image: UIImage(systemName: "arrow.triangle.2.circlepath"),
+                                state: key.autoCompactBefore100TurnsEnabled ? .on : .off) { _ in
+                           // Another chat may have toggled it since display.
+                           coordinator.parent.onToggleAutoCompactBefore100Turns()
+                       },
+                   ]),
             UIAction(title: AppLocalized("Clear Chat"),
                      image: UIImage(systemName: "trash"),
                      attributes: key.messagesEmpty ? [.destructive, .disabled] : [.destructive]) { _ in coordinator.parent.onClearChat() },

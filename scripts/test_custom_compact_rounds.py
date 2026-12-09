@@ -125,6 +125,79 @@ struct AIChatViewModel {
             raise ValueError('fragment not literal in emitted source')
     return source
 
+def unified_menu_checks(s):
+    """Check nesting and live wiring in both UI paths; no rendering claim."""
+    toolbar = s['toolbar']
+    fallback = old.declaration(toolbar, 'private struct ChatTrailingMenu:')
+    native = old.declaration(toolbar, 'struct ChatTrailingMenuButton:')
+    code = old.mask(fallback)
+    swift_menus = []
+    for hit in re.finditer(r'\bMenu\s*\{', code):
+        body_open = code.index('{', hit.start())
+        body_end = old.end_delimiter(code, body_open)
+        label = re.match(r'\s*label\s*:\s*\{', code[body_end:])
+        if label:
+            label_open = body_end + label.end() - 1
+            label_end = old.end_delimiter(code, label_open)
+            if 'AppLocalized("Auto-Compact")' in old.compact(fallback[label_open:label_end]):
+                swift_menus.append(fallback[hit.start():label_end])
+    native_code = old.mask(native)
+    native_clean = old.mask(native, strings=False)
+    native_menus = []
+    for hit in re.finditer(r'\bUIMenu\s*\(\s*title:\s*AppLocalized\("Auto-Compact"\)', native_clean):
+        end = old.end_delimiter(native_code, native_code.index('(', hit.start()))
+        native_menus.append(native[hit.start():end])
+    sw = old.compact(swift_menus[0]) if len(swift_menus) == 1 else ''
+    ui = old.compact(native_menus[0]) if len(native_menus) == 1 else ''
+    f, n = old.compact(fallback), old.compact(native)
+    rounds = 'CustomCompactRoundsDisplay.menuTitle('
+    safety = 'AppLocalized("Auto-CompactBefore100Turns")'
+    sw_ok = bool(sw and 'AppLocalized("Auto-Compact")' in sw and rounds in sw and safety in sw
+                 and 'Button{onCustomCompactRounds()}' in sw
+                 and 'set:{_inonToggleAutoCompactBefore100Turns()}' in sw
+                 and f.count(rounds) == 1 and f.count(safety) == 1)
+    ui_ok = bool(ui and 'AppLocalized("Auto-Compact")' in ui and rounds in ui and safety in ui
+                 and ui.count('UIAction(') == 2
+                 and 'coordinator.parent.onCustomCompactRounds()' in ui
+                 and 'coordinator.parent.onToggleAutoCompactBefore100Turns()' in ui
+                 and 'state:key.autoCompactBefore100TurnsEnabled?.on:.off' in ui
+                 and n.count(rounds) == 1 and n.count(safety) == 1)
+    independent = bool(sw and ui and all(token not in ui for token in
+                       ('.displayInline', '.singleSelection', '.disabled', 'attributes:'))
+                       and '.disabled' not in sw and 'if' not in old.mask(sw)
+                       and 'if' not in old.mask(ui))
+    manual_clear = bool(sw and ui)
+    for submenu, full in ((sw, f), (ui, n)):
+        if not submenu or any(x in submenu for x in ('onCompact()', 'onClearChat()')):
+            manual_clear = False
+        else:
+            manual_clear = manual_clear and 0 <= full.find('AppLocalized("CompactMessages")') < full.find(submenu) < full.find('AppLocalized("ClearChat")')
+    return {
+        'grouped-swiftui-auto-menu': sw_ok,
+        'grouped-uikit-auto-menu': ui_ok,
+        'independent-auto-options-ungated': independent,
+        'manual-and-clear-outside-auto-menu': manual_clear,
+    }
+
+
+def unified_menu_self_tests(s):
+    """In-memory source negative controls; not Swift/runtime tests."""
+    assert all(unified_menu_checks(s).values()), 'unified menu baseline'
+    toolbar = s['toolbar']
+    variants = [
+        ('inline-flattens-parent', 'image: UIImage(systemName: "slider.horizontal.3"),\n                   children: [', 'image: UIImage(systemName: "slider.horizontal.3"),\n                   options: .displayInline, children: [', 'independent-auto-options-ungated'),
+        ('single-selection-parent', 'image: UIImage(systemName: "slider.horizontal.3"),\n                   children: [', 'image: UIImage(systemName: "slider.horizontal.3"),\n                   options: .singleSelection, children: [', 'independent-auto-options-ungated'),
+        ('native-stale-toggle-callback', 'coordinator.parent.onToggleAutoCompactBefore100Turns()', 'coordinator.parent.onCompact()', 'grouped-uikit-auto-menu'),
+        ('swiftui-round-entry-disconnected', 'Button { onCustomCompactRounds() }', 'Button { onCompact() }', 'grouped-swiftui-auto-menu'),
+        ('swiftui-toggle-disconnected', 'set: { _ in onToggleAutoCompactBefore100Turns() }', 'set: { _ in onCompact() }', 'grouped-swiftui-auto-menu'),
+    ]
+    for name, before, after, expected in variants:
+        assert toolbar.count(before) == 1 and before != after, 'invalid menu source negative: ' + name
+        changed = dict(s, toolbar=toolbar.replace(before, after, 1))
+        assert not unified_menu_checks(changed)[expected], 'menu source negative missed: ' + name
+    return dict(source_negative_controls=len(variants), swift_runtime_claims=0)
+
+
 def static_checks(s, f):
     c = old.compact
     loop, menu, toolbar = c(s['loop']), c(s['menu']), c(s['toolbar'])
@@ -133,6 +206,14 @@ def static_checks(s, f):
     sheet_code = c(sheet)
     cancel = re.search(r'Button\(AppLocalized\("Cancel"\),role:\.cancel\)\{([^{}]*)\}', sheet_code)
     exact = c(old.declaration(s['compact'], 'func compactBefore('))
+    strings = json.loads(Path(ROOT, 'src/ios/Localizable.xcstrings').read_text())['strings']
+    titles = {
+        'Auto-Compact': {'en': 'Auto-Compact', 'zh-Hans': '自动压缩', 'zh-Hant': '自動壓縮'},
+        'By Rounds · %@': {'en': 'By Rounds · %@', 'zh-Hans': '按轮数 · %@', 'zh-Hant': '按輪數 · %@'},
+        '%lld rounds': {'en': '%lld rounds', 'zh-Hans': '%lld 轮', 'zh-Hant': '%lld 輪'},
+    }
+    localized_titles = all(strings[key]['localizations'][lang]['stringUnit']['value'] == value
+                           for key, values in titles.items() for lang, value in values.items())
     # Queue branch checks are deliberately local: a once-at-entry snapshot or
     # refresh in a different callback cannot satisfy either queue boundary.
     queue_blocks = []
@@ -150,7 +231,8 @@ def static_checks(s, f):
     return {
         'literal-policy-adapter-input': all(f[k] in s[p] for k, p in [('policy','policy'), ('adapter','compact'), ('input','menu')]),
         'swiftui-and-uikit-custom-menu': 'Button{onCustomCompactRounds()}' in toolbar and 'UIAction(title:CustomCompactRoundsDisplay.menuTitle(' in toolbar and 'coordinator.parent.onCustomCompactRounds()' in toolbar,
-        'compact-single-line-localized-status': 'AppLocalized("%lldrounds")' in menu and 'AppLocalized("Auto-Compact·%@")' in menu and json.loads(Path(ROOT, 'src/ios/Localizable.xcstrings').read_text())['strings']['Auto-Compact · %@']['localizations']['zh-Hans']['stringUnit']['value'] == '自动压缩 · %@',
+        'compact-single-line-localized-status': localized_titles and 'AppLocalized("%lldrounds")' in menu and 'AppLocalized("ByRounds·%@")' in menu,
+        **unified_menu_checks(s),
         'both-menu-limits-keyed': toolbar.count('letcustomCompactRoundLimit:Int') >= 3 and 'lhs.customCompactRoundLimit==rhs.customCompactRoundLimit' in toolbar and 'customCompactRoundLimit:displayedCustomCompactRoundLimit' in c(s['navigation']),
         'cancel-dismiss-only': bool(cancel and cancel.group(1) == 'dismiss()'),
         'draft-state-save-only': '@Stateprivatevarselection:Int?' in sheet_code and '@StateprivatevarcustomText:String' in sheet_code and sheet_code.count('onSave(value)') == 1 and 'guardletvalue=valueToSaveelse{return}' in sheet_code,
@@ -261,6 +343,7 @@ def main():
         manifest['fixture'] = dict(path=FIXTURE, sha256=sha(fixture), byte_length=len(fixture.encode()))
         source = assemble(f, fixture)
         manifest['protocol_self_tests'] = protocol_self_tests(source, fixture)
+        manifest['menu_structure_self_tests'] = unified_menu_self_tests(s)
         manifest['runner'] = dict(path=str(Path(__file__).relative_to(ROOT)), sha256=sha(Path(__file__).read_text()))
         manifest['extractor'] = dict(path='scripts/test_auto_compact_turns.py', sha256=sha(Path(old.__file__).read_text()))
         manifest['registered_mutants'] = [dict(name=n, assertion=label, replacement_count=source.count(before)) for n, before, after, label in mutations(source)]

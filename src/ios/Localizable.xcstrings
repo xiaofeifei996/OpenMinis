@@ -81,6 +81,22 @@
         "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "自動壓縮 · %@" } }
       }
     },
+    "Auto-Compact" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Auto-Compact" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "自动压缩" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "自動壓縮" } }
+      }
+    },
+    "By Rounds · %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "By Rounds · %@" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "按轮数 · %@" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "按輪數 · %@" } }
+      }
+    },
     "Auto-Compact Rounds" : {
       "extractionState" : "manual",
       "localizations" : {

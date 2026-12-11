@@ -1,6 +1,126 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Applies to all chats. Off disables only the round limit." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Applies to all chats. Off disables only the round limit." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "所有聊天共用；关闭仅停用轮数限制。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "所有聊天共用；關閉僅停用輪數限制。" } }
+      }
+    },
+    "Before-100-turn protection checks serialized model-request entries, not the completed user rounds above." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Before-100-turn protection checks serialized model-request entries, not the completed user rounds above." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "百轮前保护按发送给模型的条目计数，与上方已完成的用户轮数不同。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "百輪前保護按傳送給模型的項目計數，與上方已完成的使用者輪數不同。" } }
+      }
+    },
+    "Compaction Frequency" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Compaction Frequency" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "压缩频率" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "壓縮頻率" } }
+      }
+    },
+    "After the round limit is reached, compaction is attempted at the next send boundary." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "After the round limit is reached, compaction is attempted at the next send boundary." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "达到轮数后，在下次发送时尝试压缩" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "達到輪數後，在下次傳送時嘗試壓縮" } }
+      }
+    },
+    "Before-100-Turn Protection" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Before-100-Turn Protection" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "百轮前保护" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "百輪前保護" } }
+      }
+    },
+    "Independent of the round limit. This switch applies immediately." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Independent of the round limit. This switch applies immediately." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "独立于轮数设置，开关立即生效" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "獨立於輪數設定，開關立即生效" } }
+      }
+    },
+    "Extra Protection" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Extra Protection" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "额外保护" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "額外保護" } }
+      }
+    },
+    "Round Limit Takes Effect" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Round Limit Takes Effect" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "轮数设置生效" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "輪數設定生效" } }
+      }
+    },
+    "At the Next Send Boundary" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "At the Next Send Boundary" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "下次发送时" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "下次傳送時" } }
+      }
+    },
+    "Round Counting" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Round Counting" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "轮数统计" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "輪數統計" } }
+      }
+    },
+    "Successfully Completed User Rounds" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Successfully Completed User Rounds" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "成功完成的真实对话" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "成功完成的真實對話" } }
+      }
+    },
+    "How It Works" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "How It Works" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "生效方式" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "生效方式" } }
+      }
+    },
+    "Saving does not compact or clear messages." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Saving does not compact or clear messages." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "保存不会立即压缩或清空消息。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "儲存不會立即壓縮或清空訊息。" } }
+      }
+    },
+    "%lld rounds" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "%lld rounds" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "%lld 轮" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "%lld 輪" } }
+      }
+    },
+    "Compaction Details" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Compaction Details" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "详细说明" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "詳細說明" } }
+      }
+    },
     "Custom Round Limit" : {
       "extractionState" : "manual",
       "localizations" : {

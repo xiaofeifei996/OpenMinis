@@ -205,6 +205,106 @@ def unified_menu_self_tests(s):
         assert not unified_menu_checks(changed)[expected], 'menu source negative missed: ' + name
     return dict(source_negative_controls=len(variants), swift_runtime_claims=0)
 
+def refined_sheet_checks(s):
+    """Scoped source contracts only; not a SwiftUI/rendering/runtime claim."""
+    def take(source, needle):
+        try:
+            return old.declaration(source, needle)
+        except ValueError:
+            return ''
+    sheet = take(s['menu'], 'private struct CustomCompactRoundsSheet:')
+    body = take(sheet, 'var body:')
+    picker = take(sheet, 'private var roundLimitPicker:')
+    custom = take(body, 'if selection == nil')
+    details = take(sheet, 'private var detailsDisclosure:')
+    behavior = take(sheet, 'private func behaviorRow(')
+    confirm = take(body, 'ToolbarItem(placement: .confirmationAction)')
+    cancel = take(body, 'ToolbarItem(placement: .cancellationAction)')
+    toggle_setter = take(body, 'set: { newValue in')
+    modifier = take(s['menu'], 'struct CustomCompactRoundsSheetModifier:')
+    presentation = take(modifier, 'func body(content: Content)')
+    c = old.compact
+    sc, bc, pc, cc, dc = map(c, (sheet, body, picker, custom, details))
+    refs = lambda name: len(re.findall(r'\b' + name + r'\b', old.mask(sheet)))
+    rules = [
+        'Applies to all chats. Changes take effect at the next send boundary; saving does not compact or clear messages.',
+        'A round is a real user prompt with a completed assistant reply, not a tool entry. Tool calls, callbacks and retries do not add rounds.',
+        'Existing token-based and before-100-turn safety protections remain independent. Turning this off disables only the custom round limit.',
+        'Before-100-turn protection checks serialized model-request entries, not the completed user rounds above.',
+        'If this mechanism fails to compact, it will not automatically keep retrying with the same chat, summary boundary and limit. Manual compaction, a limit change, or a new summary boundary allows another attempt.',
+        'Only replies with a recorded successful completion count. Older or imported replies without that record are not counted.',
+    ]
+    return {
+        'sheet-compact-optional-menu-picker': bool(pc and 'Picker(AppLocalized("Auto-CompactRounds"),selection:$selection){' in pc
+            and '.pickerStyle(.menu)' in pc and pc.count('.tag(') == 3
+            and 'Text(AppLocalized("Off")).tag(0asInt?)' in pc
+            and 'ForEach([20,30,50],id:\\.self)' in pc and '.tag(limitasInt?)' in pc
+            and 'Text(AppLocalized("Custom…")).tag(nilasInt?)' in pc
+            and 'option(' not in sc),
+        'sheet-custom-field-conditionally-mounted': bool(cc and cc.startswith('ifselection==nil{')
+            and cc.count('TextField(') == sc.count('TextField(') == 1
+            and 'ifcustomValue==nil{' in cc and '.disabled(' not in cc
+            and 'auto-compact-custom-rounds' in cc),
+        'sheet-picker-focus-follows-selection': '.onChange(of:selection){valueincustomFieldFocused=value==nil}' in pc
+            and '.focused($customFieldFocused)' in cc,
+        'sheet-rounds-save-action-exclusive': c(confirm) == 'ToolbarItem(placement:.confirmationAction){Button(AppLocalized("Save")){guardletvalue=valueToSaveelse{return}onSave(value)dismiss()}.disabled(valueToSave==nil)}'
+            and refs('onSave') == 5,
+        'sheet-cancel-remains-dismiss-only': c(cancel) == 'ToolbarItem(placement:.cancellationAction){Button(AppLocalized("Cancel"),role:.cancel){dismiss()}}',
+        'sheet-values-read-inside-presentation': '.sheet(isPresented:$isPresented){CustomCompactRoundsSheet(initialLimit:currentLimit(),initialBefore100Turns:currentBefore100Turns(),onSave:onSave,onToggleBefore100Turns:onToggleBefore100Turns)}' in c(presentation),
+        'sheet-protection-callback-exclusive': c(toggle_setter) == 'set:{newValueinbefore100Turns=newValueonToggleBefore100Turns(newValue)}'
+            and refs('onToggleBefore100Turns') == 5,
+        'sheet-native-groups-and-accessibility': bool('Form{' in bc and '.systemGroupedBackground' in bc
+            and all(c('Text(AppLocalized("' + key + '"))') in bc for key in ('Compaction Frequency', 'Extra Protection', 'How It Works'))
+            and '.accessibilityHidden(true)' in bc and 'auto-compact-before-100-turns' in bc
+            and 'auto-compact-round-limit' in pc),
+        'sheet-behavior-stays-read-only': bool(behavior and bc.count('behaviorRow(') == 2
+            and 'Text(title)' in c(behavior) and 'Text(value)' in c(behavior)
+            and not re.search(r'\b(?:Button|Toggle|Picker|TextField|onSave|onToggleBefore100Turns)\b', old.mask(behavior))),
+        'sheet-details-collapsed-rules-retained': bool(dc.count('DisclosureGroup{') == 1
+            and 'isExpanded:' not in dc and bc.count('detailsDisclosure') == 1
+            and all(details.count('AppLocalized("' + key + '")') == sheet.count('AppLocalized("' + key + '")') == 1 for key in rules)
+            and not re.search(r'\b(?:Button|Toggle|Picker|TextField|onSave|onToggleBefore100Turns)\b', old.mask(details))),
+        'sheet-visible-scope-and-safety-copy': c('Text(AppLocalized("Applies to all chats. Off disables only the round limit."))') in bc
+            and c('Text(AppLocalized("Independent of the round limit. This switch applies immediately."))') in bc
+            and c('Text(AppLocalized("Saving does not compact or clear messages."))') in bc,
+    }
+
+
+def refined_sheet_self_tests(s):
+    """Mutate isolated UI source scopes in memory; no Swift runtime claims."""
+    assert all(refined_sheet_checks(s).values()), 'refined sheet baseline'
+    variants = [
+        ('preset-removed', 'private var roundLimitPicker:', '[20, 30, 50]', '[20, 50]', 'sheet-compact-optional-menu-picker'),
+        ('custom-tag-wrong-type', 'private var roundLimitPicker:', '.tag(nil as Int?)', '.tag(0)', 'sheet-compact-optional-menu-picker'),
+        ('menu-style-lost', 'private var roundLimitPicker:', '.pickerStyle(.menu)', '.pickerStyle(.wheel)', 'sheet-compact-optional-menu-picker'),
+        ('custom-condition-inverted', 'var body:', 'if selection == nil {', 'if selection != nil {', 'sheet-custom-field-conditionally-mounted'),
+        ('custom-focus-lost', 'private var roundLimitPicker:', 'customFieldFocused = value == nil', 'customFieldFocused = false', 'sheet-picker-focus-follows-selection'),
+        ('swipe-autosaves', 'var body:', '.navigationBarTitleDisplayMode(.inline)', '.navigationBarTitleDisplayMode(.inline)\n.onDisappear { onSave(0) }', 'sheet-rounds-save-action-exclusive'),
+        ('cancel-autosaves', 'ToolbarItem(placement: .cancellationAction)', 'dismiss()', 'onSave(0); dismiss()', 'sheet-cancel-remains-dismiss-only'),
+        ('invalid-save-falls-back', 'ToolbarItem(placement: .confirmationAction)', 'guard let value = valueToSave else { return }', 'let value = valueToSave ?? 0', 'sheet-rounds-save-action-exclusive'),
+        ('invalid-save-enabled', 'ToolbarItem(placement: .confirmationAction)', '.disabled(valueToSave == nil)', '', 'sheet-rounds-save-action-exclusive'),
+        ('stale-round-value', 'struct CustomCompactRoundsSheetModifier:', 'initialLimit: currentLimit()', 'initialLimit: 20', 'sheet-values-read-inside-presentation'),
+        ('stale-protection-value', 'struct CustomCompactRoundsSheetModifier:', 'initialBefore100Turns: currentBefore100Turns()', 'initialBefore100Turns: false', 'sheet-values-read-inside-presentation'),
+        ('protection-not-committed', 'set: { newValue in', 'onToggleBefore100Turns(newValue)', '', 'sheet-protection-callback-exclusive'),
+        ('cancel-rolls-back-protection', 'ToolbarItem(placement: .cancellationAction)', 'dismiss()', 'onToggleBefore100Turns(false); dismiss()', 'sheet-protection-callback-exclusive'),
+        ('behavior-made-interactive', 'private func behaviorRow(', 'Text(value)', 'Button(value) {}', 'sheet-behavior-stays-read-only'),
+        ('details-expanded', 'private var detailsDisclosure:', 'DisclosureGroup {', 'DisclosureGroup(isExpanded: .constant(true)) {', 'sheet-details-collapsed-rules-retained'),
+        ('legacy-caveat-removed', 'private var detailsDisclosure:', 'Text(AppLocalized("Only replies with a recorded successful completion count. Older or imported replies without that record are not counted."))', '', 'sheet-details-collapsed-rules-retained'),
+        ('visible-scope-removed', 'var body:', 'Text(AppLocalized("Applies to all chats. Off disables only the round limit."))', '', 'sheet-visible-scope-and-safety-copy'),
+    ]
+    sheet = old.declaration(s['menu'], 'private struct CustomCompactRoundsSheet:')
+    for name, needle, before, after, expected in variants:
+        # Declarations in the modifier live outside the sheet; everything else
+        # is scoped inside it so unrelated views cannot satisfy a contract.
+        parent = s['menu'] if needle.startswith('struct CustomCompactRoundsSheetModifier:') else sheet
+        scope = old.declaration(parent, needle)
+        if scope.count(before) != 1 or s['menu'].count(scope) != 1 or before == after:
+            raise ValueError('invalid refined sheet negative: ' + name)
+        changed = dict(s, menu=s['menu'].replace(scope, scope.replace(before, after, 1), 1))
+        assert not refined_sheet_checks(changed)[expected], 'refined sheet negative missed: ' + name
+    return dict(source_negative_controls=len(variants), swift_runtime_claims=0)
+
+
 def static_checks(s, f):
     c = old.compact
     loop, menu, toolbar = c(s['loop']), c(s['menu']), c(s['toolbar'])
@@ -238,6 +338,11 @@ def static_checks(s, f):
         'swiftui-and-uikit-custom-menu': 'Button{onCustomCompactRounds()}' in toolbar and 'UIAction(title:AppLocalized("Auto-Compact")' in toolbar and 'coordinator.parent.onCustomCompactRounds()' in toolbar,
         'single-row-title-localized': localized_titles and not re.search(r'menuTitle\(', menu),
         **unified_menu_checks(s),
+        **refined_sheet_checks(s),
+        'sheet-copy-localized-en-and-both-chinese': all(
+            all(strings.get(key, {}).get('localizations', {}).get(lang, {}).get('stringUnit', {}).get('value', '').strip()
+                for lang in ('en', 'zh-Hans', 'zh-Hant'))
+            for key in re.findall(r'AppLocalized\("([^"\\]+)"\)', sheet)),
         'both-menu-limits-keyed': toolbar.count('letcustomCompactRoundLimit:Int') >= 3 and 'lhs.customCompactRoundLimit==rhs.customCompactRoundLimit' in toolbar and 'customCompactRoundLimit:displayedCustomCompactRoundLimit' in c(s['navigation']),
         'cancel-dismiss-only': bool(cancel and cancel.group(1) == 'dismiss()'),
         'draft-state-save-only': '@Stateprivatevarselection:Int?' in sheet_code and '@StateprivatevarcustomText:String' in sheet_code and sheet_code.count('onSave(value)') == 1 and 'guardletvalue=valueToSaveelse{return}' in sheet_code,
@@ -349,6 +454,7 @@ def main():
         source = assemble(f, fixture)
         manifest['protocol_self_tests'] = protocol_self_tests(source, fixture)
         manifest['menu_structure_self_tests'] = unified_menu_self_tests(s)
+        manifest['sheet_structure_self_tests'] = refined_sheet_self_tests(s)
         manifest['runner'] = dict(path=str(Path(__file__).relative_to(ROOT)), sha256=sha(Path(__file__).read_text()))
         manifest['extractor'] = dict(path='scripts/test_auto_compact_turns.py', sha256=sha(Path(old.__file__).read_text()))
         manifest['registered_mutants'] = [dict(name=n, assertion=label, replacement_count=source.count(before)) for n, before, after, label in mutations(source)]

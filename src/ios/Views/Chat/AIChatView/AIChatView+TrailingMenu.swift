@@ -325,37 +325,37 @@ private struct CustomCompactRoundsSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    option(AppLocalized("Off"), value: 0)
-                    ForEach([20, 30, 50], id: \.self) { limit in
-                        option(CustomCompactRoundsDisplay.summary(for: limit), value: limit)
+                    roundLimitPicker
+
+                    // Keep a custom draft hidden unless Custom is selected.
+                    // Changing a menu option never persists the round limit.
+                    if selection == nil {
+                        TextField(AppLocalized("User rounds (1–1000)"), text: $customText)
+                            .keyboardType(.numberPad)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .focused($customFieldFocused)
+                            .accessibilityLabel(AppLocalized("User rounds (1–1000)"))
+                            .accessibilityIdentifier("auto-compact-custom-rounds")
+                        if customValue == nil {
+                            Text(AppLocalized("Enter a whole number from 1 to 1000."))
+                                .font(.footnote)
+                                .foregroundStyle(.red)
+                        }
                     }
-                    option(AppLocalized("Custom…"), value: nil)
+
+                    Text(AppLocalized("After the round limit is reached, compaction is attempted at the next send boundary."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 } header: {
-                    Text(AppLocalized("Auto-Compact Rounds"))
+                    Text(AppLocalized("Compaction Frequency"))
                 } footer: {
-                    Text(AppLocalized("Applies to all chats. Changes take effect at the next send boundary; saving does not compact or clear messages."))
+                    Text(AppLocalized("Applies to all chats. Off disables only the round limit."))
                 }
 
-                Section {
-                    TextField(AppLocalized("User rounds (1–1000)"), text: $customText)
-                        .keyboardType(.numberPad)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .focused($customFieldFocused)
-                        .disabled(selection != nil)
-                        .accessibilityLabel(AppLocalized("User rounds (1–1000)"))
-                    if selection == nil && customValue == nil {
-                        Text(AppLocalized("Enter a whole number from 1 to 1000."))
-                            .font(.footnote)
-                            .foregroundStyle(.red)
-                    }
-                } header: {
-                    Text(AppLocalized("Custom Round Limit"))
-                }
-
-                // [T-chat-menu-auto-compact-sheet] The independent safety
-                // guard shares this page, so the menu needs only one row.
-                // It is a preference only: no compact/send/clear on toggle.
+                // The independent guard still commits on tap, even if the
+                // draft round limit is subsequently cancelled or invalid.
                 Section {
                     Toggle(isOn: Binding(
                         get: { before100Turns },
@@ -364,22 +364,44 @@ private struct CustomCompactRoundsSheet: View {
                             onToggleBefore100Turns(newValue)
                         }
                     )) {
-                        Text(AppLocalized("Auto-Compact Before 100 Turns"))
+                        HStack(spacing: 12) {
+                            Image(systemName: "checkmark.shield")
+                                .font(.system(size: 17, weight: .medium))
+                                .foregroundStyle(Color.accentColor)
+                                .frame(width: 32, height: 34)
+                                .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 9))
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(AppLocalized("Before-100-Turn Protection"))
+                                Text(AppLocalized("Independent of the round limit. This switch applies immediately."))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .padding(.vertical, 4)
                     }
+                    .tint(.green)
+                    .accessibilityLabel(AppLocalized("Auto-Compact Before 100 Turns"))
+                    .accessibilityHint(AppLocalized("A separate safety net, unaffected by the round limit above. This switch takes effect immediately; it never compacts, sends or clears on its own."))
                     .accessibilityIdentifier("auto-compact-before-100-turns")
-                } footer: {
-                    Text(AppLocalized("A separate safety net, unaffected by the round limit above. This switch takes effect immediately; it never compacts, sends or clears on its own."))
+                } header: {
+                    Text(AppLocalized("Extra Protection"))
                 }
 
                 Section {
-                    Text(AppLocalized("A round is a real user prompt with a completed assistant reply, not a tool entry. Tool calls, callbacks and retries do not add rounds."))
-                    Text(AppLocalized("Existing token-based and before-100-turn safety protections remain independent. Turning this off disables only the custom round limit."))
-                    Text(AppLocalized("If this mechanism fails to compact, it will not automatically keep retrying with the same chat, summary boundary and limit. Manual compaction, a limit change, or a new summary boundary allows another attempt."))
-                    Text(AppLocalized("Only replies with a recorded successful completion count. Older or imported replies without that record are not counted."))
+                    behaviorRow(AppLocalized("Round Limit Takes Effect"), value: AppLocalized("At the Next Send Boundary"))
+                    behaviorRow(AppLocalized("Round Counting"), value: AppLocalized("Successfully Completed User Rounds"))
+                    detailsDisclosure
+                } header: {
+                    Text(AppLocalized("How It Works"))
+                } footer: {
+                    Text(AppLocalized("Saving does not compact or clear messages."))
                 }
-                .font(.footnote)
-                .foregroundStyle(.secondary)
             }
+            .scrollContentBackground(.hidden)
+            .background(Color(uiColor: .systemGroupedBackground))
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle(AppLocalized("Auto-Compact"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -398,22 +420,53 @@ private struct CustomCompactRoundsSheet: View {
         }
     }
 
-    private func option(_ title: String, value: Int?) -> some View {
-        Button {
-            selection = value
-            customFieldFocused = value == nil
-        } label: {
-            HStack {
-                Text(title)
-                Spacer()
-                if selection == value {
-                    Image(systemName: "checkmark")
-                        .foregroundStyle(Color.accentColor)
-                }
+    private var roundLimitPicker: some View {
+        Picker(AppLocalized("Auto-Compact Rounds"), selection: $selection) {
+            Text(AppLocalized("Off")).tag(0 as Int?)
+            ForEach([20, 30, 50], id: \.self) { limit in
+                Text(String(format: AppLocalized("%lld rounds"), Int64(limit)))
+                    .tag(limit as Int?)
             }
-            .foregroundStyle(.primary)
-            .contentShape(Rectangle())
+            Text(AppLocalized("Custom…")).tag(nil as Int?)
         }
-        .accessibilityAddTraits(selection == value ? .isSelected : [])
+        .pickerStyle(.menu)
+        .tint(Color.accentColor)
+        .accessibilityIdentifier("auto-compact-round-limit")
+        .onChange(of: selection) { value in
+            customFieldFocused = value == nil
+        }
+    }
+
+    private func behaviorRow(_ title: String, value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 16) {
+            Text(title)
+            Spacer(minLength: 8)
+            Text(value)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.trailing)
+        }
+        .font(.subheadline)
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var detailsDisclosure: some View {
+        // Retain all of the original caveats without crowding the main page.
+        // DisclosureGroup starts collapsed and contains no preference writes.
+        DisclosureGroup {
+            Text(AppLocalized("Applies to all chats. Changes take effect at the next send boundary; saving does not compact or clear messages."))
+            Text(AppLocalized("A round is a real user prompt with a completed assistant reply, not a tool entry. Tool calls, callbacks and retries do not add rounds."))
+            Text(AppLocalized("Existing token-based and before-100-turn safety protections remain independent. Turning this off disables only the custom round limit."))
+            Text(AppLocalized("Before-100-turn protection checks serialized model-request entries, not the completed user rounds above."))
+            Text(AppLocalized("If this mechanism fails to compact, it will not automatically keep retrying with the same chat, summary boundary and limit. Manual compaction, a limit change, or a new summary boundary allows another attempt."))
+            Text(AppLocalized("Only replies with a recorded successful completion count. Older or imported replies without that record are not counted."))
+        } label: {
+            Text(AppLocalized("Compaction Details"))
+                .font(.subheadline)
+                .foregroundStyle(.primary)
+        }
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+        .accessibilityIdentifier("auto-compact-details")
     }
 }

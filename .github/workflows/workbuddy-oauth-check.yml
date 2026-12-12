@@ -24,6 +24,7 @@ on:
       - fix/native-checkin-balance-live-20261207
       - fix/native-balance-live-refresh-20261207
       - fix/auto-compact-picker-performance-20261207
+      - fix/unified-native-latency-20261212
   pull_request:
     branches:
       - main
@@ -470,8 +471,20 @@ jobs:
           python3 scripts/test_quicktest_agent_fallback.py
 
       - name: Test chat auto-helpers and live SwiftUI List rendering
+        timeout-minutes: 10
+        shell: bash
         run: |
-          python3 scripts/test_chat_optimizer.py
+          set -euo pipefail
+          mkdir -p build/native-latency
+          python3 scripts/test_chat_optimizer.py --require-swift --emit-dir build/native-latency 2>&1 | tee build/native-latency/tests.log
+
+      - name: Upload native completed-response latency evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-latency-${{ github.sha }}
+          path: build/native-latency/
+          if-no-files-found: error
 
       - name: Test prompt rewrite regression with actual Swift
         timeout-minutes: 5

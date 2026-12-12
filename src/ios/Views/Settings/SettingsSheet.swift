@@ -241,7 +241,7 @@ struct SettingsSheet: View {
                 } header: {
                     Text("Chat Auto-Helpers")
                 } footer: {
-                    Text("The rewrite button beside the composer turns your text into a clearer prompt. Speed testing measures each model's first-token latency so this page and the model picker can show it.")
+                    Text("The rewrite button beside the composer turns your text into a clearer prompt. Speed testing uses the same complete text-response test as Quick Test; queue waiting time is not included.")
                 }
 
                 Section("Storage") {

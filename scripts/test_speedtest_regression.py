@@ -10,9 +10,41 @@ import argparse
 import json
 import shutil
 import subprocess
+import sys
 import tempfile
+import traceback
+from types import SimpleNamespace
+
+from speedtest_probe_clock import (Evidence, QUICK_PATH, OPTIMIZER_PATH, native_fragments,
+    production_probes, check_probe_contract, build_probe_clock_program,
+    first_token_mutants, run_probe_clock_test, FIRST_TOKEN_MARKER)
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--static-only', action='store_true')
+parser.add_argument('--require-swift', action='store_true', help='fail closed unless Swift runtime executes')
+parser.add_argument('--emit-dir', type=Path, help='persist generated Swift, provenance and actual process logs')
+args = parser.parse_args()
+if args.static_only and args.require_swift:
+    parser.error('--static-only and --require-swift are mutually exclusive')
 
 ROOT = Path(__file__).resolve().parents[1]
+# Without --emit-dir retain the historical temporary-directory behavior.
+_temporary_evidence = None if args.emit_dir else tempfile.TemporaryDirectory(prefix='speedtest-regression-')
+evidence = Evidence(args.emit_dir if args.emit_dir else _temporary_evidence.name, ROOT, args)
+_original_excepthook = sys.excepthook
+
+def _persist_failure(kind, value, tb):
+    evidence.data['failure'] = ''.join(traceback.format_exception(kind, value, tb))
+    evidence.data['success'] = False
+    evidence.data['runtime_success'] = False
+    evidence.flush()
+    _original_excepthook(kind, value, tb)
+
+sys.excepthook = _persist_failure
+for relative in [OPTIMIZER_PATH, QUICK_PATH, 'src/ios/Views/Providers/UnifiedModelPicker.swift',
+                 'src/ios/SpeedTest.xcstrings', 'scripts/test_speedtest_regression.py',
+                 'scripts/speedtest_probe_clock.py', 'scripts/speedtest_swiftui_host.py']:
+    evidence.source(relative)
 source = (ROOT / 'src/ios/Agent/Chat/ChatOptimizer.swift').read_text()
 picker = (ROOT / 'src/ios/Views/Providers/UnifiedModelPicker.swift').read_text()
 quick = (ROOT / 'src/ios/Views/Providers/ModelQuickTestSheet.swift').read_text()
@@ -23,8 +55,10 @@ def section(start, end):
     return source[begin:source.index(end, begin)]
 
 
+check_probe_contract(source, quick)
+
 strings = json.loads((ROOT / 'src/ios/SpeedTest.xcstrings').read_text())['strings']
-quick_success = section('    func recordSuccessfulTextQuickTest(', '    /// Measure response latency')
+quick_success = section('    func recordSuccessfulTextQuickTest(', '    /// Measure the same complete text response')
 instance_progress = section('struct InstanceSpeedTestProgress:', '@MainActor\nfinal class ModelSpeedTestStatus')
 instance_button = picker[picker.index('    private struct InstanceSpeedTestButton: View'):]
 instance_button = instance_button[:instance_button.index('    private func isEntryUnavailable(')]
@@ -70,7 +104,7 @@ checks = {
         and 'LatencyBadgeCell(entryId: entry.id)' in picker,
     'real app diagnostics cover probe/group/publisher/badge and main actor':
         all('"' + event + '"' in source + picker for event in
-            ['first-token', 'probe-finish', 'group-next', 'publish', 'badge-body', 'badge-mounted', 'main-actor-lag'])
+            ['response-complete', 'probe-finish', 'group-next', 'publish', 'badge-body', 'badge-mounted', 'main-actor-lag'])
         and 'events.count >= 6000' in source,
     'diagnostics are exportable without per-completion disk writes':
         'exportSpeedTestDiagnostics()' in picker and 'ModelLatencyDiagnostics.encode(snapshot)' in picker,
@@ -85,19 +119,22 @@ checks = {
         and 'min(self.latencyPolicy(for: entry).accountLimit, globalLimit)' in source
         and 'let globalLimit = min(6, max(1, concurrency))' in source
         and 'source: "global:\\(globalLimit),account:1"' in source,
-    'generic completion budget uses the bounded 12-second default':
-        'var timeout: TimeInterval { 12 }' in source
+    'native completion has no extra default deadline; explicit caller override remains':
+        'var timeout: TimeInterval? { nil }' in source
         and 'let deadline = timeout ?? policy.timeout' in source
+        and 'if let deadline' in section('    func measureLatency(', '    private func performLatencyProbe(')
         and 'LatencyProbePolicy()' in section('    private func latencyPolicy(', '    private func performLatencyProbe('),
-    'generic probe timeout avoids agent fallback and keeps account behavior provider-neutral':
-        'if timedOut { return failure }' in source
+    'native shared fallback replaces the old independent first-token probe':
+        'probeViaAgentPath(' not in source
+        and 'TestSession.measureTextLatency(entry: entry, startedAt: start)' in source
         and 'error == "first-token timeout"' in source
         and 'if probe.retryAllowed, !exhaustedAccounts.contains(providerId)' in source,
     'generic retry contract and HTTP 429 cooldown/retry remain':
         'var retryAllowed: Bool = true' in source
-        and 'if Self.isThrottle(failure) { return failure }' in source
+        and 'else if Self.isThrottle(probe)' in source
         and 'if probe.retryAllowed, !exhaustedAccounts.contains(providerId)' in source
-        and 'queue.insert(original, at: 0)' in source,
+        and 'queue.insert(original, at: 0)' in source
+        and 'blockedUntil[providerId] = ProcessInfo.processInfo.systemUptime + throttleCooldown' in source,
     'timeout is not a red failure, including legacy cached timeouts':
         'else if state.result.isTimeout' in picker
         and picker.index('else if state.result.isTimeout') < picker.index('} else if failed {')
@@ -127,7 +164,10 @@ checks = {
         'activeLatencyProbes.merging(scheduled)' in source
         and 'defer { self.activeLatencyProbes.removeValue(forKey: entry.id) }' in source,
     'late results have a single winner': 'guard !finished else { return }' in source,
-    'throttles bypass agent retry': 'if Self.isThrottle(failure) { return failure }' in source,
+    'batch bridge never adds an extra retry outside native Quick Test fallback':
+        'probeViaAgentPath(' not in source
+        and 'makeAgentProvider(' not in section('    private func performLatencyProbe(', '    /// All callers share one scheduler')
+        and 'streamMessage(' not in section('    private func performLatencyProbe(', '    /// All callers share one scheduler'),
     'hard failures invalidate stale latency but stay soft':
         'latencyState.cache.entries.removeValue(forKey: id)' in source and 'latencyState.cache.unavailable.append' not in source,
     'badge leaf observes a stable per-entry publisher':
@@ -164,14 +204,7 @@ for name, passed in checks.items():
     print(('PASS' if passed else 'FAIL') + ': ' + name, flush=True)
 assert all(checks.values())
 
-parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('--static-only', action='store_true')
-args = parser.parse_args()
-if args.static_only:
-    print('SKIP: Swift runtime and SwiftUI/device geometry (Linux has no swiftc/Xcode)')
-    raise SystemExit(0)
-if not shutil.which('swiftc'):
-    raise SystemExit('swiftc unavailable: runtime tests NOT run; use --static-only on Linux')
+# Generate sources and their provenance even in static/no-compiler modes.
 
 types = section('struct ModelLatencyCache:', '/// Errors surfaced by `ChatOptimizer`.')
 fields = section('    let latencyState: ModelLatencyState', '    private init()')
@@ -640,27 +673,29 @@ func entries(_ count: Int, accounts: Int = 4) -> [ModelEntry] {
         assert(multiAccount.latencyState.cache.entries.count == 30)
         print("PASS: multi-account batches stay serial per account and use independent global slots")
 
-        // An explicitly enlarged test deadline permits a slow ordinary account;
-        // normal runs still use the bounded 12-second provider-neutral default.
+        // Slow completed replies must not inherit the former 12s TTFT budget.
+        // The provider delay is only a scheduler fixture; canonical EOF semantics
+        // are exercised separately by speedtest_probe_clock.py's native methods.
         let slowService = ChatOptimizer()
         let slowEntry = ModelEntry(id: "slow-reply", providerInstanceId: "slow-service")
         slowService.catalog = [slowEntry]
-        slowService.delays[slowEntry.id] = 15_900_000_000
-        let defaultDeadline = ChatOptimizer()
-        defaultDeadline.catalog = [slowEntry]
-        defaultDeadline.delays[slowEntry.id] = 15_900_000_000
-        assert(LatencyProbePolicy().timeout == 12 && LatencyProbePolicy().accountLimit == 1)
-        let defaultRun = Task { @MainActor in
-            await defaultDeadline.speedTestAll(sessionId: nil, includeAllAccounts: true)
+        slowService.delays[slowEntry.id] = 12_200_000_000
+        let explicitDeadline = ChatOptimizer()
+        explicitDeadline.catalog = [slowEntry]
+        explicitDeadline.delays[slowEntry.id] = 12_200_000_000
+        assert(LatencyProbePolicy().timeout == nil && LatencyProbePolicy().accountLimit == 1)
+        let explicitRun = Task { @MainActor in
+            await explicitDeadline.speedTestAll(sessionId: nil, perEntryTimeout: 0.04, includeAllAccounts: true)
         }
-        await slowService.speedTestAll(sessionId: nil, perEntryTimeout: 18, includeAllAccounts: true)
-        await defaultRun.value
+        await slowService.speedTestAll(sessionId: nil, includeAllAccounts: true)
+        await explicitRun.value
         assert(slowService.latencyState.cache.entries[slowEntry.id] != nil)
-        assert(defaultDeadline.latencyState.entry(id: slowEntry.id).result.isTimeout)
-        assert(defaultDeadline.latencyState.cache.entries[slowEntry.id] == nil)
-        assert(defaultDeadline.latencyState.cache.unavailable.isEmpty)
+        assert(slowService.latencyState.cache.errors[slowEntry.id] == nil)
+        assert(explicitDeadline.latencyState.entry(id: slowEntry.id).result.isTimeout)
+        assert(explicitDeadline.latencyState.cache.entries[slowEntry.id] == nil)
+        assert(explicitDeadline.latencyState.cache.unavailable.isEmpty)
         assert(slowService.latencyState.cache.unavailable.isEmpty)
-        print("PASS: simulated 15.9s ordinary-provider reply exceeds the 12s default, succeeds only with explicit deadline override")
+        print("PASS: 12.2s completed scheduler reply has no extra default deadline; explicit short override still times out softly")
 
         // Start automatic, then upgrade manually from two independent callers.
         // Both join the SAME run; hidden/disabled extra catalog entries are added.
@@ -987,14 +1022,78 @@ func entries(_ count: Int, accounts: Int = 4) -> [ModelEntry] {
     }
 }
 '''
-with tempfile.TemporaryDirectory(prefix='speedtest-regression-') as tmp:
-    swift = Path(tmp) / 'SpeedTestRegression.swift'
-    binary = Path(tmp) / 'speedtest-regression'
-    swift.write_text(program)
-    subprocess.run(['swiftc', '-swift-version', '5', '-parse-as-library', str(swift), '-o', str(binary)],
-                   check=True, timeout=90)
-    subprocess.run([str(binary)], check=True, timeout=90)
-    from speedtest_probe_clock import run_probe_clock_test
-    run_probe_clock_test(source, production_harness, Path(tmp))
-    from speedtest_swiftui_host import run_swiftui_test
-    run_swiftui_test(production_harness, picker, Path(tmp))
+# Persist generation before ANY compilation: compile failures still leave the
+# exact scheduler/native programs and full source-fragment provenance behind.
+scheduler_swift = evidence.artifact('SpeedTestRegression.swift', program)
+clock_program = build_probe_clock_program(source, production_harness)
+evidence.artifact('ProbeClockRegression.swift', clock_program)
+for name, fragment in [('scheduler-types', types), ('optimizer-fields', fields),
+                       ('cache-methods', cache), ('deadline-and-policy', probe),
+                       ('scheduler', scheduler), ('notification-constants', notifications),
+                       ('throttle-classifier', throttle)]:
+    assert fragment in program and fragment in clock_program
+    evidence.fragment(name, OPTIMIZER_PATH, source, fragment,
+                      ['SpeedTestRegression.swift', 'ProbeClockRegression.swift'])
+for name, fragment in [('api-button-disabled-expression', button_disabled),
+                       ('api-button-spinner-expression', button_spinner)]:
+    assert fragment in program
+    evidence.fragment(name, 'src/ios/Views/Providers/UnifiedModelPicker.swift', picker,
+                      fragment, ['SpeedTestRegression.swift'])
+pieces, text_case = native_fragments(quick)
+for name, fragment in list(zip(['measurement-type', 'canonical-measurement', 'session-id',
+                                'plain-provider-factory', 'native-plain-probe',
+                                'native-agent-probe', 'native-errors'], pieces)) + [('native-text-case', text_case)]:
+    assert fragment in clock_program
+    evidence.fragment(name, QUICK_PATH, quick, fragment, ['ProbeClockRegression.swift'])
+evidence.fragment('canonical-batch-bridge', OPTIMIZER_PATH, source,
+                  production_probes(source), ['ProbeClockRegression.swift'])
+for name, mutant in first_token_mutants(clock_program, quick).items():
+    evidence.artifact('Mutant-' + name + '.swift', mutant)
+    evidence.data['mutations'][name] = {
+        'source_contract_checked': True, 'compile_success': False,
+        'runtime_executed': False, 'runtime_returncode': None,
+        'runtime_killed': False, 'expected_marker': FIRST_TOKEN_MARKER,
+        'expected_marker_found': False, 'observed_pass_count': 0,
+        'scope': 'One production loop changed in the exact positive native program; no runtime claim until compiled AND marker-verified',
+    }
+evidence.data['static_contracts_passed'] = True
+evidence.flush()
+if args.static_only:
+    evidence.data['success'] = True  # Static success ONLY; runtime flags stay false.
+    evidence.flush()
+    print('SKIP: Swift runtime and SwiftUI/device geometry (--static-only; runtime_executed=false, runtime_success=false)')
+    print('SKIP: two source-contract-checked first-token mutants; NO runtime mutation claim')
+    raise SystemExit(0)
+if not evidence.data['swiftc']:
+    raise RuntimeError('swiftc unavailable: runtime tests NOT run; use --static-only on Linux')
+
+binary = evidence.directory / 'speedtest-regression'
+evidence.require('scheduler.compile', [evidence.data['swiftc'], '-swift-version', '5',
+                 '-parse-as-library', str(scheduler_swift), '-o', str(binary)], 90)
+evidence.require('scheduler.run', [str(binary)], 90,
+                 'PASS: all production speed-test runtime regressions')
+run_probe_clock_test(source, production_harness, evidence.directory,
+                     evidence=evidence, program=clock_program)
+# Preserve the existing real SwiftUI host test unchanged. Route its subprocesses
+# through the same recorder without globally replacing subprocess.run.
+import speedtest_swiftui_host as swiftui_host
+_original_ui_subprocess = swiftui_host.subprocess
+
+def _record_ui_process(command, check=True, timeout=90):
+    compiling = '-o' in command
+    if compiling:
+        ui_swift = Path(command[command.index('-o') - 1])
+        evidence.artifact(ui_swift.name, ui_swift.read_text())
+    name = 'swiftui.compile' if compiling else 'swiftui.run'
+    record = evidence.require(name, command, timeout)
+    return subprocess.CompletedProcess(command, record['returncode'])
+
+try:
+    swiftui_host.subprocess = SimpleNamespace(run=_record_ui_process)
+    swiftui_host.run_swiftui_test(production_harness, picker, evidence.directory)
+finally:
+    swiftui_host.subprocess = _original_ui_subprocess
+evidence.data['runtime_success'] = True
+evidence.data['success'] = True
+evidence.flush()
+print('PASS: runtime evidence persisted at ' + str(evidence.directory / 'manifest.json'))

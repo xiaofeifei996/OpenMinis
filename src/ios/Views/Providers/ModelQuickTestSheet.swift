@@ -175,8 +175,15 @@ final class TestSession: ObservableObject {
             Task { @MainActor in
                 let start = Date()
                 do {
-                    let state = try await Self.performTest(kind, entry: entry)
-                    run.elapsed = Date().timeIntervalSince(start)
+                    let state: TestRun.State
+                    if kind == .text {
+                        let measurement = try await Self.measureTextLatency(entry: entry, startedAt: start)
+                        state = .text(measurement.text)
+                        run.elapsed = measurement.elapsed
+                    } else {
+                        state = try await Self.performTest(kind, entry: entry)
+                        run.elapsed = Date().timeIntervalSince(start)
+                    }
                     // [T-probe-empty-reply] An EMPTY reply is not a success. It
                     // used to take the "successful, just unmeasured" branch and
                     // paint a green seal with no latency number — a badge that
@@ -211,10 +218,36 @@ final class TestSession: ObservableObject {
 
     // MARK: - Per-kind test
 
+    struct TextLatencyMeasurement {
+        let text: String
+        let elapsed: TimeInterval
+    }
+
+    /// Canonical Minis text test shared by Quick Test and both speedometer
+    /// buttons. Wait for the SAME full response/fallback chain, not its first
+    /// token. This entry point has no cache, revision, notification or UI writes:
+    /// each caller owns publication, so a batch cannot supersede itself.
+    static func measureTextLatency(entry: ModelEntry, startedAt start: Date = Date()) async throws -> TextLatencyMeasurement {
+        try Task.checkCancellation()
+        let state = try await performTest(.text, entry: entry)
+        try Task.checkCancellation()
+        guard case .text(let text) = state,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw QuickTestError.emptyReply
+        }
+        return TextLatencyMeasurement(text: text, elapsed: Date().timeIntervalSince(start))
+    }
+
     /// Exposed as `performTestStatic` for the debug server Quick Test endpoint.
     static func performTestStatic(_ kind: ModelQuickTestSheet.Kind, entry: ModelEntry) async throws -> TestRun.State {
         do {
-            let state = try await performTest(kind, entry: entry)
+            let state: TestRun.State
+            if kind == .text {
+                let measurement = try await measureTextLatency(entry: entry)
+                state = .text(measurement.text)
+            } else {
+                state = try await performTest(kind, entry: entry)
+            }
             // [T-probe-empty-reply] The debug endpoint must agree with the UI:
             // an empty text reply is a failure there too. Reporting "ok" for a
             // response with no content is how this defect stayed invisible.
@@ -253,9 +286,13 @@ final class TestSession: ObservableObject {
     private static func performTest(_ kind: ModelQuickTestSheet.Kind, entry: ModelEntry) async throws -> TestRun.State {
         switch kind {
         case .text:
+            try Task.checkCancellation()
             let responseText: String
             do {
                 let plain = try await performTextProbe(entry: entry)
+                // A provider may return empty after ignoring cancellation. Do not
+                // start a fallback request for an already-cancelled test.
+                try Task.checkCancellation()
                 // [T-probe-empty-reply] An EMPTY plain probe is not an exception,
                 // so the catch-only fallback never ran for the models this fix
                 // targets — reasoning-capable ones whose hidden thinking eats the
@@ -349,7 +386,9 @@ final class TestSession: ObservableObject {
 
     /// Lightweight one-shot probe used by text Quick Test.
     private static func performTextProbe(entry: ModelEntry) async throws -> String {
+        try Task.checkCancellation()
         let provider = try await quickTestProvider(for: entry)
+        try Task.checkCancellation()
         let messages = [LLMMessage(
             role: .user,
             content: "Hi! I'm setting you up in Minis. Say hello back in one short, friendly sentence.")]
@@ -363,12 +402,15 @@ final class TestSession: ObservableObject {
                 messages: messages, systemPrompt: nil, maxTokens: 128, temperature: nil)
             var accumulated = ""
             for try await chunk in stream {
+                try Task.checkCancellation()
                 if case .text(let delta) = chunk { accumulated += delta }
             }
+            try Task.checkCancellation()
             return accumulated
         }
         let resp = try await provider.sendMessage(
             messages: messages, systemPrompt: nil, maxTokens: 128, temperature: nil)
+        try Task.checkCancellation()
         return resp.text
     }
 
@@ -377,8 +419,10 @@ final class TestSession: ObservableObject {
     /// `streamMessage` envelope with `400 param model unsupport` for every
     /// model, even though those models chat normally in the agent loop.
     private static func performAgentTextProbe(entry: ModelEntry) async throws -> String {
+        try Task.checkCancellation()
         let provider = await AIChatViewModel.makeAgentProvider(
             for: entry, sessionId: OpenCodeChannel.oneOffSessionId())
+        try Task.checkCancellation()
         let messages: [AgentMessage] = [
             AgentMessage(role: .user, parts: [.text("hi")])
         ]
@@ -397,9 +441,11 @@ final class TestSession: ObservableObject {
         // model broken while the speed test called it working.
         var sawReasoning = false
         for try await event in stream {
+            try Task.checkCancellation()
             if case .textDelta(let delta) = event, !delta.isEmpty { accumulated += delta }
             if case .thinkingDelta(let delta) = event, !delta.isEmpty { sawReasoning = true }
         }
+        try Task.checkCancellation()
         if accumulated.isEmpty && sawReasoning {
             return AppLocalized("(the model only produced reasoning output)")
         }

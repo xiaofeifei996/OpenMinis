@@ -50083,115 +50083,115 @@
         }
       }
     },
-    "The rewrite button beside the composer turns your text into a clearer prompt. Speed testing measures each model's first-token latency so this page and the model picker can show it." : {
+    "The rewrite button beside the composer turns your text into a clearer prompt. Speed testing uses the same complete text-response test as Quick Test; queue waiting time is not included." : {
       "extractionState" : "manual",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Die Umschreiben-Taste neben dem Eingabefeld macht aus Ihrem Text einen klareren Prompt. Der Geschwindigkeitstest misst die Latenz bis zum ersten Token jedes Modells, damit diese Seite und die Modellauswahl sie anzeigen können."
+            "value" : "Die Umschreiben-Taste neben dem Eingabefeld macht aus Ihrem Text einen klareren Prompt. Der Geschwindigkeitstest verwendet denselben Test einer vollständigen Textantwort wie der Schnelltest; die Wartezeit in der Warteschlange wird nicht mitgerechnet."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The rewrite button beside the composer turns your text into a clearer prompt. Speed testing measures each model's first-token latency so this page and the model picker can show it."
+            "value" : "The rewrite button beside the composer turns your text into a clearer prompt. Speed testing uses the same complete text-response test as Quick Test; queue waiting time is not included."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "El botón de reescritura junto al cuadro de texto convierte tu texto en un prompt más claro. La prueba de velocidad mide la latencia del primer token de cada modelo para que esta página y el selector de modelos puedan mostrarla."
+            "value" : "El botón de reescritura junto al cuadro de texto convierte tu texto en un prompt más claro. La prueba de velocidad utiliza la misma prueba de respuesta de texto completa que la prueba rápida; no se incluye el tiempo de espera en la cola."
           }
         },
         "fil" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ginagawang mas malinaw na prompt ng rewrite button sa tabi ng composer ang iyong teksto. Sinusukat ng speed test ang latency ng unang token ng bawat modelo para maipakita ito ng page na ito at ng model picker."
+            "value" : "Ginagawang mas malinaw na prompt ng rewrite button sa tabi ng composer ang iyong teksto. Ginagamit ng speed test ang parehong pagsubok ng kumpletong tekstong tugon gaya ng Quick Test; hindi kasama ang oras ng paghihintay sa pila."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Le bouton de réécriture à côté de la zone de saisie transforme votre texte en un prompt plus clair. Le test de vitesse mesure la latence du premier token de chaque modèle pour que cette page et le sélecteur de modèles puissent l'afficher."
+            "value" : "Le bouton de réécriture à côté de la zone de saisie transforme votre texte en un prompt plus clair. Le test de vitesse utilise le même test de réponse textuelle complète que le test rapide ; le temps d'attente dans la file n'est pas inclus."
           }
         },
         "hr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Gumb za prepravljanje uz polje za unos pretvara vaš tekst u jasniji prompt. Test brzine mjeri latenciju prvog tokena svakog modela kako bi je ova stranica i odabir modela mogli prikazati."
+            "value" : "Gumb za prepravljanje uz polje za unos pretvara vaš tekst u jasniji prompt. Test brzine koristi isti test potpunog tekstualnog odgovora kao i brzi test; vrijeme čekanja u redu nije uključeno."
           }
         },
         "id" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tombol tulis ulang di samping kolom input mengubah teks Anda menjadi prompt yang lebih jelas. Uji kecepatan mengukur latensi token pertama setiap model agar halaman ini dan pemilih model dapat menampilkannya."
+            "value" : "Tombol tulis ulang di samping kolom input mengubah teks Anda menjadi prompt yang lebih jelas. Uji kecepatan menggunakan pengujian respons teks lengkap yang sama dengan Uji Cepat; waktu tunggu dalam antrean tidak disertakan."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "入力欄の横の書き直しボタンで、テキストをより明確なプロンプトに変換します。測速では各モデルの最初のトークンまでの遅延を測定し、この画面とモデル選択に表示します。"
+            "value" : "入力欄の横の書き直しボタンで、テキストをより明確なプロンプトに変換します。速度テストでは、クイックテストと同じくテキスト応答全体を対象とするテストを行い、キューでの待ち時間は含めません。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "입력창 옆의 다시 작성 버튼이 텍스트를 더 명확한 프롬프트로 바꿉니다. 속도 측정은 각 모델의 첫 토큰 지연 시간을 재어 이 화면과 모델 선택기에 표시합니다."
+            "value" : "입력창 옆의 다시 작성 버튼이 텍스트를 더 명확한 프롬프트로 바꿉니다. 속도 측정은 빠른 테스트와 동일한 전체 텍스트 응답 테스트를 사용하며, 대기열에서 기다리는 시간은 포함하지 않습니다."
           }
         },
         "ms" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Butang tulis semula di sebelah kotak input menukar teks anda kepada gesaan yang lebih jelas. Ujian kelajuan mengukur kependaman token pertama setiap model supaya halaman ini dan pemilih model boleh memaparkannya."
+            "value" : "Butang tulis semula di sebelah kotak input menukar teks anda kepada gesaan yang lebih jelas. Ujian kelajuan menggunakan ujian respons teks lengkap yang sama seperti Ujian Pantas; masa menunggu dalam baris gilir tidak diambil kira."
           }
         },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Przycisk przepisywania obok pola tekstowego zamienia tekst w czytelniejszy prompt. Test szybkości mierzy opóźnienie pierwszego tokenu każdego modelu, aby ta strona i wybór modelu mogły je pokazać."
+            "value" : "Przycisk przepisywania obok pola tekstowego zamienia tekst w czytelniejszy prompt. Test szybkości wykorzystuje ten sam test pełnej odpowiedzi tekstowej co szybki test; czas oczekiwania w kolejce nie jest uwzględniany."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "O botão de reescrever ao lado do campo de texto transforma seu texto em um prompt mais claro. O teste de velocidade mede a latência do primeiro token de cada modelo para que esta página e o seletor de modelos possam exibi-la."
+            "value" : "O botão de reescrever ao lado do campo de texto transforma seu texto em um prompt mais claro. O teste de velocidade usa o mesmo teste de resposta de texto completa do Teste Rápido; o tempo de espera na fila não é incluído."
           }
         },
         "ro" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Butonul de rescriere de lângă câmpul de text transformă textul într-un prompt mai clar. Testul de viteză măsoară latența primului token al fiecărui model, ca această pagină și selectorul de modele să o poată afișa."
+            "value" : "Butonul de rescriere de lângă câmpul de text transformă textul într-un prompt mai clar. Testul de viteză folosește același test al răspunsului textual complet ca Testul rapid; timpul de așteptare în coadă nu este inclus."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Кнопка переписывания рядом с полем ввода превращает текст в более понятный промпт. Проверка скорости измеряет задержку первого токена каждой модели, чтобы эта страница и выбор модели могли её показать."
+            "value" : "Кнопка переписывания рядом с полем ввода превращает текст в более понятный промпт. Проверка скорости использует тот же тест полного текстового ответа, что и быстрая проверка; время ожидания в очереди не учитывается."
           }
         },
         "th" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ปุ่มเขียนใหม่ข้างช่องข้อความจะเปลี่ยนข้อความเป็นพรอมต์ที่ชัดเจนขึ้น การทดสอบความเร็วจะวัดเวลาถึงโทเคนแรกของแต่ละโมเดล เพื่อให้หน้านี้และตัวเลือกโมเดลแสดงได้"
+            "value" : "ปุ่มเขียนใหม่ข้างช่องข้อความจะเปลี่ยนข้อความเป็นพรอมต์ที่ชัดเจนขึ้น การทดสอบความเร็วใช้การทดสอบการตอบกลับข้อความแบบครบถ้วนเช่นเดียวกับการทดสอบด่วน โดยไม่รวมเวลารอในคิว"
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Giriş alanının yanındaki yeniden yaz düğmesi metninizi daha anlaşılır bir isteme dönüştürür. Hız testi her modelin ilk token gecikmesini ölçer; bu sayfa ve model seçici bunu gösterir."
+            "value" : "Giriş alanının yanındaki yeniden yaz düğmesi metninizi daha anlaşılır bir isteme dönüştürür. Hız testi, Hızlı Test ile aynı tam metin yanıtı testini kullanır; kuyrukta bekleme süresi dahil edilmez."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "输入框旁的优化按钮会把文字改写成更清晰的提示词。测速会测量每个模型的首字延迟，本页和模型选择器都会显示。"
+            "value" : "输入框旁的优化按钮会把文字改写成更清晰的提示词。测速与快速测试使用相同的完整文本响应测试，不计入排队等待时间。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "輸入框旁的優化按鈕會把文字改寫成更清晰的提示詞。測速會測量每個模型的首字延遲，本頁和模型選擇器都會顯示。"
+            "value" : "輸入框旁的優化按鈕會把文字改寫成更清晰的提示詞。測速與快速測試使用相同的完整文字回應測試，不計入排隊等候時間。"
           }
         }
       }

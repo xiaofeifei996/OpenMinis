@@ -25,8 +25,9 @@ enum ChatOptimizerSettings {
     /// If no first token arrives within `timeoutSeconds`, auto-retry once.
     static let autoRetryOnTimeout = "chatOptimizer.autoRetryOnTimeout"
     static let timeoutSeconds: TimeInterval = 10
-    /// Latency cache: entryId -> best measured first-token latency (seconds).
-    static let latencyCacheKey = "chatOptimizer.latencyCache"
+    /// Latency cache: complete native text-test duration, never mixed with TTFT.
+    /// A new key deliberately leaves old first-token measurements behind.
+    static let latencyCacheKey = "chatOptimizer.latencyCache.completedResponse.v1"
 }
 
 // MARK: - Latency cache
@@ -240,7 +241,9 @@ struct LatencyProbe: Sendable {
 struct LatencyProbePolicy {
     // Keep each provider instance serial; the global policy controls fan-out.
     var accountLimit: Int { 1 }
-    var timeout: TimeInterval { 12 }
+    // Match native Quick Test: let the provider/transport own network timeout.
+    // Explicit overrides remain available for cancellation/deadline regressions.
+    var timeout: TimeInterval? { nil }
 }
 
 /// All methods run on the main actor, so registration and the single winner
@@ -427,8 +430,8 @@ final class ChatOptimizer {
     // Includes requests whose deadline fired but whose opener ignored cancel.
     // Never reuse their permits until the actual request task has stopped.
     private var activeLatencyProbes: [String: String] = [:] // entryId -> account
-    // A later successful text Quick Test supersedes an older probe failure,
-    // but its whole-response elapsed time is NOT a first-token measurement.
+    // A newer native text Quick Test supersedes an older in-flight result.
+    // Both entry points now measure the same complete-response duration.
     private var textValidationRevisions: [String: UInt] = [:]
 
     private init() {
@@ -787,12 +790,12 @@ final class ChatOptimizer {
             userInfo: [Self.latencyChangedIdsKey: [id], Self.latencyErrorKey: status])
     }
 
-    /// Measure response latency for one entry using a tiny prompt.
-    /// Streaming providers measure time to first text token.
+    /// Measure the same complete text response as native Minis Quick Test.
+    /// No batch-specific deadline truncates it to a first token.
     /// An explicit timeout remains an override for callers and offline tests.
     func measureLatency(entry: ModelEntry, sessionId: String?,
                         timeout: TimeInterval? = nil) async -> LatencyProbe {
-        // One deadline covers provider creation AND both request envelopes.
+        // An optional caller deadline covers provider creation and the full test.
         // Retain real permits until the producer exits, even if a provider's
         // stream opener ignores cancellation. Late results cannot change cache.
         guard !Task.isCancelled else { return LatencyProbe(seconds: nil, error: "cancelled") }
@@ -824,12 +827,14 @@ final class ChatOptimizer {
                         source: result.seconds == nil ? "failure" : "success")
                     race.finish(result)
                 }
-                race.timer = Task { @MainActor in
-                    do {
-                        try await Task.sleep(nanoseconds: UInt64(max(0.01, deadline) * 1_000_000_000))
-                        ModelLatencyDiagnostics.shared.record("deadline", id: entry.id)
-                        race.finish(LatencyProbe(seconds: nil, error: "first-token timeout"))
-                    } catch { /* another outcome won */ }
+                if let deadline {
+                    race.timer = Task { @MainActor in
+                        do {
+                            try await Task.sleep(nanoseconds: UInt64(max(0.01, deadline) * 1_000_000_000))
+                            ModelLatencyDiagnostics.shared.record("deadline", id: entry.id)
+                            race.finish(LatencyProbe(seconds: nil, error: "first-token timeout"))
+                        } catch { /* another outcome won */ }
+                    }
                 }
             }
         } onCancel: {
@@ -838,136 +843,28 @@ final class ChatOptimizer {
     }
 
     private func performLatencyProbe(entry: ModelEntry, sessionId: String?, startedAt start: Date) async -> LatencyProbe {
-        let messages: [LLMMessage] = [
-            LLMMessage(role: .user, content: "hi")
-        ]
-        // [T-speedtest-no-ui-session] When called from the model picker (no chat
-        // open) sessionId is nil, and OpenCode-family accounts hard-400 without a
-        // session id. Use a throwaway id so the probe actually fires; this is NOT
-        // a chat turn, so no conversation state is touched.
-        let effectiveSessionId: String? = {
-            if let s = sessionId, !s.isEmpty, !s.hasPrefix("__new__") { return s }
-            return OpenCodeChannel.oneOffSessionId()
-        }()
+        // [T-speedtest-native-text] A probe is its own one-off native Quick Test,
+        // not a real chat turn. Session ids, prompt, provider parameters and
+        // full-response fallback are all owned by this shared side-effect-free
+        // entry point; do not duplicate its request envelope here.
         do {
-            try Task.checkCancellation()
-            ModelLatencyDiagnostics.shared.record("factory-begin", id: entry.id)
-            let provider = try await LLMProviderFactory.makeProbeProvider(
-                for: entry, sessionId: effectiveSessionId)
-            ModelLatencyDiagnostics.shared.record("factory-end", id: entry.id)
-            try Task.checkCancellation()
-            // Use the streaming path so we can capture time-to-first-token.
-            // [T-latency-min-output] Many OpenAI-compat services reject a tiny
-            // max_tokens with HTTP 400, so a WORKING model showed the red ✗. The
-            // probe is streaming and returns on the FIRST token, so a large
-            // max_tokens costs nothing in TTFT for those streaming APIs.
-            ModelLatencyDiagnostics.shared.record("stream-open-begin", id: entry.id, source: "plain")
-            let stream = try await provider.streamMessage(
-                messages: messages,
-                systemPrompt: nil,
-                maxTokens: 256,
-                temperature: 0
-            )
-            ModelLatencyDiagnostics.shared.record("stream-open-end", id: entry.id, source: "plain")
-            for try await chunk in stream {
-                if case .text(let t) = chunk, !t.isEmpty {
-                    ModelLatencyDiagnostics.shared.record(
-                        "first-token",
-                        id: entry.id, source: "plain")
-                    return LatencyProbe(seconds: Date().timeIntervalSince(start), error: nil)
-                }
-            }
-            // [T-probe-thinking-off] "Stream ended with no text" is NOT an
-            // exception, so the catch block below (and its agent-path fallback)
-            // never ran for the exact model this fix targets: one that always
-            // reasons and publishes no off tier. Route that case through the
-            // agent probe too — it counts reasoning output as proof of life.
-            logger.info("[latency] \(entry.model.id) plain probe returned no text; retrying via agent path")
-            ModelLatencyDiagnostics.shared.record("fallback-begin", id: entry.id, source: "agent")
-            if let agentProbe = await probeViaAgentPath(entry: entry, startedAt: start) {
-                return agentProbe
-            }
-            return LatencyProbe(seconds: nil, error: "no text returned")
+            let measurement = try await TestSession.measureTextLatency(entry: entry, startedAt: start)
+            ModelLatencyDiagnostics.shared.record("response-complete", id: entry.id, source: "native-quick-test")
+            return LatencyProbe(seconds: measurement.elapsed, error: nil)
         } catch {
-            let msg = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             if Task.isCancelled || error is CancellationError {
                 return LatencyProbe(seconds: nil, error: "cancelled")
             }
+            if case TestSession.QuickTestError.emptyReply = error {
+                return LatencyProbe(seconds: nil, error: "no text returned")
+            }
+            let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            let normalized = detail.lowercased()
             let timedOut = (error as? URLError)?.code == .timedOut
-            let failure = LatencyProbe(seconds: nil, error: timedOut ? "first-token timeout" : msg)
-            // A 429 must reach the account scheduler, not issue another request
-            // through the agent envelope and double the throttled traffic.
-            if Self.isThrottle(failure) { return failure }
-            if timedOut { return failure }
-            // [T-latency-agent-path] The probe above sends the plain
-            // `streamMessage` body. Gateways that validate the request against
-            // the envelope the agent loop uses reject it outright — Raccoon
-            // answers every model with `400 param model unsupport` even though
-            // the same model chats fine, so its badges were all red crosses.
-            // Retry once through the agent-shaped request before recording a
-            // failure: a model that chats must not be reported as broken.
-            logger.info("[latency] \(entry.id) plain probe failed (\(msg)); retrying via agent path")
-            ModelLatencyDiagnostics.shared.record("fallback-begin", id: entry.id, source: "agent")
-            if let agentProbe = await probeViaAgentPath(entry: entry, startedAt: start) { return agentProbe }
-            logger.warning("[latency] \(entry.id) failed: \(msg)")
-            return LatencyProbe(seconds: nil, error: msg)
-        }
-    }
-
-    /// Speed-test fallback that mirrors what a real chat turn sends.
-    ///
-    /// `measureLatency` uses `LLMProvider.streamMessage`, which is the
-    /// lightweight single-shot completion shape. Chat turns instead go through
-    /// `AgentProvider.streamAgentMessage` — different message envelope, tools
-    /// array, thinking parameters. Some gateways (Raccoon/小浣熊 among them)
-    /// accept only the latter and answer the former with
-    /// `400 param model unsupport`, which made every Raccoon badge a red cross
-    /// while the models chatted normally moments later.
-    ///
-    /// Returns nil when the fallback also fails, so the caller keeps the
-    /// original error — the accurate one for a genuinely broken model.
-    private func probeViaAgentPath(entry: ModelEntry, startedAt start: Date) async -> LatencyProbe? {
-        let messages: [AgentMessage] = [
-            AgentMessage(role: .user, parts: [.text("hi")])
-        ]
-        do {
-            try Task.checkCancellation()
-            let provider = await AIChatViewModel.makeAgentProvider(
-                for: entry, sessionId: OpenCodeChannel.oneOffSessionId())
-            try Task.checkCancellation()
-            let stream = try await provider.streamAgentMessageClamped(
-                messages: messages,
-                systemPrompt: nil,
-                tools: [],
-                maxTokens: 256,
-                thinkingLevel: .off
-            )
-            for try await event in stream {
-                if case .textDelta(let t) = event, !t.isEmpty {
-                    ModelLatencyDiagnostics.shared.record("first-token", id: entry.id, source: "agent")
-                    return LatencyProbe(seconds: Date().timeIntervalSince(start), error: nil)
-                }
-                // [T-probe-thinking-off] A model that ALWAYS reasons (its catalog
-                // publishes ["low","high","max"], so there is no off tier to
-                // request) can still burn this probe's 256-token budget on
-                // hidden thinking. Reasoning is proof the request reached the
-                // model and it is producing tokens, which is exactly what a
-                // latency probe measures — so count it instead of reporting a
-                // working model as broken.
-                if case .thinkingDelta(let t) = event, !t.isEmpty {
-                    ModelLatencyDiagnostics.shared.record("first-reasoning", id: entry.id, source: "agent")
-                    return LatencyProbe(seconds: Date().timeIntervalSince(start), error: nil)
-                }
-            }
-            return LatencyProbe(seconds: nil, error: "no text returned")
-        } catch {
-            let msg = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            logger.info("[latency] \(entry.id) agent-path probe failed: \(msg)")
-            if (error as? URLError)?.code == .timedOut {
-                return LatencyProbe(seconds: nil, error: "first-token timeout")
-            }
-            let failure = LatencyProbe(seconds: nil, error: msg)
-            return Self.isThrottle(failure) ? failure : nil
+                || normalized.contains("timeout") || normalized.contains("timed out") || detail.contains("超时")
+            // Keep the legacy status token readable; UI labels it as a TEST
+            // timeout, not model unavailability or a measured first-token time.
+            return LatencyProbe(seconds: nil, error: timedOut ? "first-token timeout" : detail)
         }
     }
 
@@ -1199,7 +1096,7 @@ final class ChatOptimizer {
                     reportProgress()
                     ModelLatencyDiagnostics.shared.record("probe-policy", id: entry.id,
                         account: entry.providerInstanceId,
-                        delayMs: (perEntryTimeout ?? self.latencyPolicy(for: entry).timeout) * 1000)
+                        delayMs: (perEntryTimeout ?? self.latencyPolicy(for: entry).timeout).map { $0 * 1000 })
                     lastStartedAccount = entry.providerInstanceId
                     group.addTask {
                         let probe = await self.measureLatency(entry: entry, sessionId: sessionId,

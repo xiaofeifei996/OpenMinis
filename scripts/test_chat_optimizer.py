@@ -2,8 +2,8 @@
 """Static wiring checks for the chat auto-helpers ported from 1.16.
 
 Covers the parts that live across files and would silently regress:
-  * ChatOptimizer exists, is in the Xcode target, and probes through both the
-    plain streamMessage envelope AND the agent-shaped one;
+  * ChatOptimizer exists, is in the Xcode target, and delegates to the shared
+    native completed-response Quick Test (including its agent fallback);
   * the speed test is a SOFT signal (a failure records an error but must never
     add the entry to `unavailable`, which would grey out working models);
   * performSend applies the auto rules before the turn is built, and
@@ -17,7 +17,8 @@ import re
 import sys
 import subprocess
 
-ROOT = Path(__file__).resolve().parents[1]
+from test_quicktest_agent_fallback import check_source as check_native_text_source, swift_block, swift_function
+
 ROOT = Path(__file__).resolve().parents[1]
 OPT = ROOT / "src/ios/Agent/Chat/ChatOptimizer.swift"
 PBX = ROOT / "src/ios/Minis.xcodeproj/project.pbxproj"
@@ -28,12 +29,10 @@ QUICK_TEST = ROOT / "src/ios/Views/Providers/ModelQuickTestSheet.swift"
 SETTINGS = ROOT / "src/ios/Views/Settings/SettingsSheet.swift"
 
 CHECKS = [
-    (OPT, "single-shot probe uses the lightweight envelope", "provider.streamMessage("),
-    (OPT, "failed probe retries through the agent path", "retrying via agent path"),
-    (OPT, "agent-path probe builds the agent provider",
-     "AIChatViewModel.makeAgentProvider("),
-    (OPT, "agent-path probe drives the agent stream", "streamAgentMessageClamped("),
-    (OPT, "probe returns on the FIRST token", "case .text(let t) = chunk, !t.isEmpty"),
+    (OPT, "speed test uses the shared completed-response bridge",
+     "TestSession.measureTextLatency(entry: entry, startedAt: start)"),
+    (OPT, "completed-response cache cannot reuse first-token measurements",
+     '"chatOptimizer.latencyCache.completedResponse.v1"'),
     (OPT, "failed probe records an error", "latencyState.cache.errors[id] = probe.error"),
     (OPT, "speed-test failure never hard-excludes a model",
      "latencyState.cache.unavailable.removeAll { $0 == id }"),
@@ -89,10 +88,27 @@ CHECKS = [
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--static-only", action="store_true")
+    parser.add_argument("--require-swift", action="store_true")
+    parser.add_argument("--emit-dir")
     args = parser.parse_args()
+    if args.static_only and args.require_swift:
+        parser.error("--static-only and --require-swift are mutually exclusive")
 
     ok = True
     add_provider = ROOT / "src/ios/Views/Providers/AddProviderView.swift"
+    required = {path for path, _, _ in CHECKS} | {
+        add_provider, QUICK_TEST,
+        ROOT / "src/ios/Providers/LLMProviderFactory.swift",
+        ROOT / "src/ios/Providers/Trae/TraeAPI.swift",
+        ROOT / "src/ios/Providers/Raccoon/RaccoonOAuthManager.swift",
+        ROOT / "scripts/test_speedtest_regression.py",
+    }
+    missing = sorted(str(path.relative_to(ROOT)) for path in required if not path.is_file())
+    if missing:
+        for path in missing:
+            print("FAIL: required source missing: " + path)
+        return 1
+    ok &= check_native_text_source()
     if add_provider.exists():
         add_provider_text = add_provider.read_text()
         no_ghost_transition = (
@@ -103,8 +119,6 @@ def main() -> int:
         print(("PASS" if no_ghost_transition else "FAIL") + ": provider step changes avoid layered List transitions")
         ok &= no_ghost_transition
     for path, name, needle in CHECKS:
-        if not path.exists():
-            continue
         text = path.read_text()
         found = needle in text
         print(("PASS" if found else "FAIL") + ": " + name)
@@ -167,7 +181,12 @@ def main() -> int:
     # cancellation and non-text modality failures must not poison text health.
     quick_test = QUICK_TEST.read_text()
     opt = OPT.read_text()
-    failure_handler = opt.split("func recordFailedTextQuickTest", 1)[1].split("/// Measure response latency", 1)[0]
+    try:
+        failure_handler = swift_function(opt, "func recordFailedTextQuickTest(")
+        batch = swift_function(opt, "func speedTestAll(")
+    except ValueError as error:
+        print(f"FAIL: optimizer source extraction: {error}")
+        return 1
     quick_test_checks = [
         ("failed text Quick Test is recorded", "recordFailedTextQuickTest(entry: entry, error: error)" in quick_test),
         ("cancelled and non-text Quick Tests do not invalidate latency", "kind == .text, !Task.isCancelled, !(error is CancellationError)" in quick_test),
@@ -176,7 +195,7 @@ def main() -> int:
         ("failed Quick Test emits the changed-entry notification", "Self.latencyChangedIdsKey: [id]" in failure_handler),
         ("timeout remains an explicit timeout state", '"first-token timeout"' in failure_handler),
         ("failed Quick Test remains a soft availability signal", "cache.unavailable.removeAll { $0 == id }" in failure_handler),
-        ("older batch successes cannot overwrite a newer Quick Test", "validationAtStart[id] == textValidationRevisions[id, default: 0]" in opt.split("if let lat = probe.seconds", 1)[1].split("} else if Self.isThrottle", 1)[0]),
+        ("older batch successes cannot overwrite a newer Quick Test", "validationAtStart[id] == textValidationRevisions[id, default: 0]" in swift_block(batch, "if let lat = probe.seconds")),
     ]
     for name, found in quick_test_checks:
         print(("PASS" if found else "FAIL") + ": " + name)
@@ -212,11 +231,11 @@ def main() -> int:
     ok &= softened
 
     picker = PICKER.read_text()
-    row = picker.split("private func entryRow(_ entry: ModelEntry)", 1)[1].split(".opacity(disabled", 1)[0]
+    row = swift_function(picker, "private func entryRow(_ entry: ModelEntry)")
     trailing = (row.index('Image(systemName: "wifi")')
                 < row.index("quickTestButton(entry)")
                 < row.index("LatencyBadgeCell(entryId: entry.id)"))
-    cell = picker.split("private struct LatencyBadgeCell: View", 1)[1].split("private struct SpeedTestButton", 1)[0]
+    cell = swift_block(picker, "private struct LatencyBadgeCell: View")
     reserved = ('ZStack(alignment: .trailing)' in cell and 'Color.clear' in cell
                 and '.frame(width: 48, height: 18, alignment: .trailing)' in cell)
     print(("PASS" if trailing and reserved else "FAIL") + ": latency result is rightmost with a concrete fixed slot")
@@ -226,6 +245,10 @@ def main() -> int:
         command = [sys.executable, str(ROOT / "scripts/test_speedtest_regression.py")]
         if args.static_only:
             command.append("--static-only")
+        if args.require_swift:
+            command.append("--require-swift")
+        if args.emit_dir:
+            command.extend(["--emit-dir", args.emit_dir])
         return subprocess.run(command, check=False).returncode
     print("FAILED")
     return 1

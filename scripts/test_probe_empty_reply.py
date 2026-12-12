@@ -9,6 +9,7 @@ import argparse
 import shutil
 import subprocess
 import tempfile
+from test_quicktest_agent_fallback import swift_block, swift_function
 import unittest
 
 PARSER = argparse.ArgumentParser()
@@ -50,7 +51,7 @@ class ProbeEmptyReplyTests(unittest.TestCase):
                 self.assertEqual(reference_probe_off_effort(declared), expected)
 
     def test_02_probe_off_effort_source(self):
-        body = OPENAI.split('func probeOffEffort() -> String? {', 1)[1].split('\n    }', 1)[0]
+        body = swift_function(OPENAI, 'func probeOffEffort()')
         self.assertIn('declared.contains("none")', body)
         self.assertIn('declared.contains("minimal")', body)
         # Must NOT clamp up to a reasoning tier: that would invert "off".
@@ -64,11 +65,13 @@ class ProbeEmptyReplyTests(unittest.TestCase):
         self.assertEqual(FACTORY.count('probeThinkingOffRequested = true'), 1)
         # And only probe call sites use that factory.
         self.assertEqual(QUICK.count('makeProbeProvider('), 1)
-        self.assertEqual(OPTIMIZER.count('makeProbeProvider('), 1)
+        self.assertEqual(OPTIMIZER.count('makeProbeProvider('), 0)
+        bridge = swift_function(OPTIMIZER, 'private func performLatencyProbe(')
+        self.assertIn('TestSession.measureTextLatency(entry: entry, startedAt: start)', bridge)
 
     def test_04_body_injection_is_guarded(self):
-        seg = OPENAI.split('if probeThinkingOffRequested, body["reasoning_effort"] == nil {', 1)
-        self.assertEqual(len(seg), 2, 'injection guard missing')
+        seg = swift_block(OPENAI, 'if probeThinkingOffRequested, body["reasoning_effort"] == nil')
+        self.assertIn('body["reasoning_effort"] = off', seg)
         # Injected before the passthrough merge so an explicit body still wins.
         self.assertLess(OPENAI.index('if probeThinkingOffRequested'),
                         OPENAI.index('for (k, v) in chatExtraBody'))
@@ -90,27 +93,32 @@ class ProbeEmptyReplyTests(unittest.TestCase):
     def test_07b_plain_empty_stream_also_falls_back(self):
         # "Ended with no text" is NOT an exception, so the catch-only fallback
         # never ran for the very models this fix targets.
-        seg = OPTIMIZER.split('private func performLatencyProbe', 1)[1].split('} catch {', 1)[0]
-        self.assertIn('retrying via agent path', seg)
-        self.assertIn('probeViaAgentPath', seg)
+        seg = swift_function(QUICK, 'private static func performTest(')
+        start, end = seg.index('case .text:'), seg.index('case .imageGen:')
+        text_case = seg[start:end]
+        self.assertIn('if plain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty', text_case)
+        self.assertEqual(text_case.count('performAgentTextProbe(entry: entry)'), 2)
 
     def test_07c_debug_rpc_agrees_with_ui(self):
-        seg = QUICK.split('static func performTestStatic', 1)[1].split('} catch {', 1)[0]
+        seg = swift_function(QUICK, 'static func performTestStatic(')
+        self.assertIn('measureTextLatency(entry: entry)', seg)
         self.assertIn('throw QuickTestError.emptyReply', seg)
 
     def test_07d_responses_path_also_injects(self):
-        seg = OPENAI.split('if probeThinkingOffRequested, !isCodexOAuth, body["reasoning"] == nil {', 1)
-        self.assertEqual(len(seg), 2, 'Responses-path injection missing')
-        self.assertIn('body["reasoning"] = ["effort": off]', seg[1])
+        seg = swift_block(OPENAI, 'if probeThinkingOffRequested, !isCodexOAuth, body["reasoning"] == nil')
+        self.assertIn('body["reasoning"] = ["effort": off]', seg)
         # No dead constant left behind.
         self.assertNotIn('probeThinkingOffHeader', OPENAI)
 
     def test_07_reasoning_counts_as_liveness(self):
         # A model that always reasons has no off tier; its thinking output is
         # still proof the request reached it.
-        seg = OPTIMIZER.split('private func probeViaAgentPath', 1)[1].split('return LatencyProbe(seconds: nil, error: "no text returned")', 1)[0]
-        self.assertIn('case .thinkingDelta(let t) = event', seg)
-        self.assertIn('first-reasoning', seg)
+        seg = swift_function(QUICK, 'private static func performAgentTextProbe(')
+        self.assertIn('case .thinkingDelta(let delta) = event', seg)
+        self.assertIn('if accumulated.isEmpty && sawReasoning', seg)
+        self.assertIn('(the model only produced reasoning output)', seg)
+        self.assertLess(seg.index('for try await event in stream'),
+                        seg.index('if accumulated.isEmpty && sawReasoning'))
 
     def test_08_runtime_if_available(self):
         swift = shutil.which('swiftc')
@@ -121,20 +129,18 @@ class ProbeEmptyReplyTests(unittest.TestCase):
         code = (
             'import Foundation\n'
             'struct M { var reasoningEffortValues: [String]? }\n'
-            'enum Probe {\n'
-            '  static func off(_ m: M) -> String? {\n'
-            '    let declared = m.reasoningEffortValues ?? []\n'
-            '    if declared.contains("none") { return "none" }\n'
-            '    if declared.contains("minimal") { return "minimal" }\n'
-            '    return declared.isEmpty ? "none" : nil\n'
-            '  }\n'
+            'struct Probe {\n'
+            '  let model: M\n'
+            + swift_function(OPENAI, 'func probeOffEffort()') + '\n'
             '}\n'
-            'precondition(Probe.off(M(reasoningEffortValues: ["none","high"])) == "none")\n'
-            'precondition(Probe.off(M(reasoningEffortValues: ["minimal"])) == "minimal")\n'
-            'precondition(Probe.off(M(reasoningEffortValues: ["low","high","max"])) == nil)\n'
-            'precondition(Probe.off(M(reasoningEffortValues: [])) == "none")\n'
-            'precondition(Probe.off(M(reasoningEffortValues: nil)) == "none")\n'
-            'print("Swift probe-off-effort checks passed")\n'
+            'precondition(Probe(model: M(reasoningEffortValues: ["none","high"])).probeOffEffort() == "none")\n'
+            'precondition(Probe(model: M(reasoningEffortValues: ["minimal"])).probeOffEffort() == "minimal")\n'
+            'precondition(Probe(model: M(reasoningEffortValues: ["low","high","max"])).probeOffEffort() == nil)\n'
+            'precondition(Probe(model: M(reasoningEffortValues: ["high","max"])).probeOffEffort() == nil)\n'
+            'precondition(Probe(model: M(reasoningEffortValues: ["none","low","high","max"])).probeOffEffort() == "none")\n'
+            'precondition(Probe(model: M(reasoningEffortValues: [])).probeOffEffort() == "none")\n'
+            'precondition(Probe(model: M(reasoningEffortValues: nil)).probeOffEffort() == "none")\n'
+            'print("Swift production probeOffEffort checks passed")\n'
         )
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / 'probe.swift'

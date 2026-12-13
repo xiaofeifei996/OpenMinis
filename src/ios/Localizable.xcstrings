@@ -45859,115 +45859,115 @@
         }
       }
     },
-    "Speed-test and pick the fastest model" : {
+    "Pick the fastest tested model" : {
       "extractionState" : "manual",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Schnellstes Modell per Geschwindigkeitstest wählen"
+            "value" : "Das schnellste bereits getestete Modell wählen"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Speed-test and pick the fastest model"
+            "value" : "Pick the fastest tested model"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Probar velocidad y elegir el modelo más rápido"
+            "value" : "Elegir el modelo más rápido entre los ya probados"
           }
         },
         "fil" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Subukan ang bilis at piliin ang pinakamabilis na modelo"
+            "value" : "Piliin ang pinakamabilis sa mga modelong nasubukan na"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tester la vitesse et choisir le modèle le plus rapide"
+            "value" : "Choisir le modèle le plus rapide parmi ceux déjà testés"
           }
         },
         "hr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Testiraj brzinu i odaberi najbrži model"
+            "value" : "Odaberi najbrži među već testiranim modelima"
           }
         },
         "id" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Uji kecepatan dan pilih model tercepat"
+            "value" : "Pilih model tercepat di antara yang sudah diuji"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "速度を測定して最速のモデルを選ぶ"
+            "value" : "速度測定済みのモデルから最速のモデルを選ぶ"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "속도를 측정해 가장 빠른 모델 선택"
+            "value" : "이미 속도를 측정한 모델 중 가장 빠른 모델 선택"
           }
         },
         "ms" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Uji kelajuan dan pilih model terpantas"
+            "value" : "Pilih model terpantas antara yang telah diuji"
           }
         },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Testuj szybkość i wybieraj najszybszy model"
+            "value" : "Wybierz najszybszy spośród już przetestowanych modeli"
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Testar velocidade e escolher o modelo mais rápido"
+            "value" : "Escolher o modelo mais rápido entre os já testados"
           }
         },
         "ro" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Testează viteza și alege modelul cel mai rapid"
+            "value" : "Alege cel mai rapid dintre modelele deja testate"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Проверять скорость и выбирать самую быструю модель"
+            "value" : "Выбрать самую быструю из уже протестированных моделей"
           }
         },
         "th" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ทดสอบความเร็วและเลือกโมเดลที่เร็วที่สุด"
+            "value" : "เลือกโมเดลที่เร็วที่สุดจากโมเดลที่ทดสอบแล้ว"
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Hızı ölç ve en hızlı modeli seç"
+            "value" : "Daha önce test edilen modeller arasından en hızlısını seç"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "测速并选择最快的模型"
+            "value" : "自动选择已测速中最快的模型"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "測速並選擇最快的模型"
+            "value" : "自動選擇已測速中最快的模型"
           }
         }
       }
@@ -50083,115 +50083,115 @@
         }
       }
     },
-    "The rewrite button beside the composer turns your text into a clearer prompt. Speed testing uses the same complete text-response test as Quick Test; queue waiting time is not included." : {
+    "The rewrite button beside the composer turns your text into a clearer prompt. Speed tests run only when started manually and measure the same complete text response as Quick Test; queue waiting time is not included." : {
       "extractionState" : "manual",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Die Umschreiben-Taste neben dem Eingabefeld macht aus Ihrem Text einen klareren Prompt. Der Geschwindigkeitstest verwendet denselben Test einer vollständigen Textantwort wie der Schnelltest; die Wartezeit in der Warteschlange wird nicht mitgerechnet."
+            "value" : "Die Umschreiben-Taste neben dem Eingabefeld macht aus Ihrem Text einen klareren Prompt. Geschwindigkeitstests werden nur manuell gestartet und messen wie der Schnelltest die vollständige Textantwort; die Wartezeit in der Warteschlange wird nicht mitgerechnet."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The rewrite button beside the composer turns your text into a clearer prompt. Speed testing uses the same complete text-response test as Quick Test; queue waiting time is not included."
+            "value" : "The rewrite button beside the composer turns your text into a clearer prompt. Speed tests run only when started manually and measure the same complete text response as Quick Test; queue waiting time is not included."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "El botón de reescritura junto al cuadro de texto convierte tu texto en un prompt más claro. La prueba de velocidad utiliza la misma prueba de respuesta de texto completa que la prueba rápida; no se incluye el tiempo de espera en la cola."
+            "value" : "El botón de reescritura junto al cuadro de texto convierte tu texto en un prompt más claro. Las pruebas de velocidad solo se ejecutan cuando se inician manualmente y miden la misma respuesta de texto completa que la prueba rápida; no se incluye el tiempo de espera en la cola."
           }
         },
         "fil" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ginagawang mas malinaw na prompt ng rewrite button sa tabi ng composer ang iyong teksto. Ginagamit ng speed test ang parehong pagsubok ng kumpletong tekstong tugon gaya ng Quick Test; hindi kasama ang oras ng paghihintay sa pila."
+            "value" : "Ginagawang mas malinaw na prompt ng rewrite button sa tabi ng composer ang iyong teksto. Tumatakbo lang ang mga speed test kapag mano-manong sinimulan at sinusukat ang parehong kumpletong tekstong tugon gaya ng Quick Test; hindi kasama ang oras ng paghihintay sa pila."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Le bouton de réécriture à côté de la zone de saisie transforme votre texte en un prompt plus clair. Le test de vitesse utilise le même test de réponse textuelle complète que le test rapide ; le temps d'attente dans la file n'est pas inclus."
+            "value" : "Le bouton de réécriture à côté de la zone de saisie transforme votre texte en un prompt plus clair. Les tests de vitesse ne s'exécutent que lorsqu'ils sont lancés manuellement et mesurent la même réponse textuelle complète que le test rapide ; le temps d'attente dans la file n'est pas inclus."
           }
         },
         "hr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Gumb za prepravljanje uz polje za unos pretvara vaš tekst u jasniji prompt. Test brzine koristi isti test potpunog tekstualnog odgovora kao i brzi test; vrijeme čekanja u redu nije uključeno."
+            "value" : "Gumb za prepravljanje uz polje za unos pretvara vaš tekst u jasniji prompt. Testovi brzine izvode se samo kada se ručno pokrenu i mjere isti potpuni tekstualni odgovor kao i brzi test; vrijeme čekanja u redu nije uključeno."
           }
         },
         "id" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tombol tulis ulang di samping kolom input mengubah teks Anda menjadi prompt yang lebih jelas. Uji kecepatan menggunakan pengujian respons teks lengkap yang sama dengan Uji Cepat; waktu tunggu dalam antrean tidak disertakan."
+            "value" : "Tombol tulis ulang di samping kolom input mengubah teks Anda menjadi prompt yang lebih jelas. Uji kecepatan hanya berjalan jika dimulai secara manual dan mengukur respons teks lengkap yang sama dengan Uji Cepat; waktu tunggu dalam antrean tidak disertakan."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "入力欄の横の書き直しボタンで、テキストをより明確なプロンプトに変換します。速度テストでは、クイックテストと同じくテキスト応答全体を対象とするテストを行い、キューでの待ち時間は含めません。"
+            "value" : "入力欄の横の書き直しボタンで、テキストをより明確なプロンプトに変換します。速度テストは手動で開始した場合にのみ実行され、クイックテストと同じくテキスト応答全体を測定します。キューでの待ち時間は含めません。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "입력창 옆의 다시 작성 버튼이 텍스트를 더 명확한 프롬프트로 바꿉니다. 속도 측정은 빠른 테스트와 동일한 전체 텍스트 응답 테스트를 사용하며, 대기열에서 기다리는 시간은 포함하지 않습니다."
+            "value" : "입력창 옆의 다시 작성 버튼이 텍스트를 더 명확한 프롬프트로 바꿉니다. 속도 테스트는 수동으로 시작할 때만 실행되며 빠른 테스트와 동일하게 전체 텍스트 응답을 측정합니다. 대기열에서 기다리는 시간은 포함하지 않습니다."
           }
         },
         "ms" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Butang tulis semula di sebelah kotak input menukar teks anda kepada gesaan yang lebih jelas. Ujian kelajuan menggunakan ujian respons teks lengkap yang sama seperti Ujian Pantas; masa menunggu dalam baris gilir tidak diambil kira."
+            "value" : "Butang tulis semula di sebelah kotak input menukar teks anda kepada gesaan yang lebih jelas. Ujian kelajuan hanya dijalankan apabila dimulakan secara manual dan mengukur respons teks lengkap yang sama seperti Ujian Pantas; masa menunggu dalam baris gilir tidak diambil kira."
           }
         },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Przycisk przepisywania obok pola tekstowego zamienia tekst w czytelniejszy prompt. Test szybkości wykorzystuje ten sam test pełnej odpowiedzi tekstowej co szybki test; czas oczekiwania w kolejce nie jest uwzględniany."
+            "value" : "Przycisk przepisywania obok pola tekstowego zamienia tekst w czytelniejszy prompt. Testy szybkości są wykonywane tylko po ręcznym uruchomieniu i mierzą tę samą pełną odpowiedź tekstową co szybki test; czas oczekiwania w kolejce nie jest uwzględniany."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "O botão de reescrever ao lado do campo de texto transforma seu texto em um prompt mais claro. O teste de velocidade usa o mesmo teste de resposta de texto completa do Teste Rápido; o tempo de espera na fila não é incluído."
+            "value" : "O botão de reescrever ao lado do campo de texto transforma seu texto em um prompt mais claro. Os testes de velocidade só são executados quando iniciados manualmente e medem a mesma resposta de texto completa do Teste Rápido; o tempo de espera na fila não é incluído."
           }
         },
         "ro" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Butonul de rescriere de lângă câmpul de text transformă textul într-un prompt mai clar. Testul de viteză folosește același test al răspunsului textual complet ca Testul rapid; timpul de așteptare în coadă nu este inclus."
+            "value" : "Butonul de rescriere de lângă câmpul de text transformă textul într-un prompt mai clar. Testele de viteză rulează doar când sunt pornite manual și măsoară același răspuns textual complet ca Testul rapid; timpul de așteptare în coadă nu este inclus."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Кнопка переписывания рядом с полем ввода превращает текст в более понятный промпт. Проверка скорости использует тот же тест полного текстового ответа, что и быстрая проверка; время ожидания в очереди не учитывается."
+            "value" : "Кнопка переписывания рядом с полем ввода превращает текст в более понятный промпт. Проверки скорости выполняются только при ручном запуске и измеряют тот же полный текстовый ответ, что и быстрая проверка; время ожидания в очереди не учитывается."
           }
         },
         "th" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ปุ่มเขียนใหม่ข้างช่องข้อความจะเปลี่ยนข้อความเป็นพรอมต์ที่ชัดเจนขึ้น การทดสอบความเร็วใช้การทดสอบการตอบกลับข้อความแบบครบถ้วนเช่นเดียวกับการทดสอบด่วน โดยไม่รวมเวลารอในคิว"
+            "value" : "ปุ่มเขียนใหม่ข้างช่องข้อความจะเปลี่ยนข้อความเป็นพรอมต์ที่ชัดเจนขึ้น การทดสอบความเร็วจะทำงานเมื่อเริ่มด้วยตนเองเท่านั้น และวัดการตอบกลับข้อความแบบครบถ้วนเช่นเดียวกับการทดสอบด่วน โดยไม่รวมเวลารอในคิว"
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Giriş alanının yanındaki yeniden yaz düğmesi metninizi daha anlaşılır bir isteme dönüştürür. Hız testi, Hızlı Test ile aynı tam metin yanıtı testini kullanır; kuyrukta bekleme süresi dahil edilmez."
+            "value" : "Giriş alanının yanındaki yeniden yaz düğmesi metninizi daha anlaşılır bir isteme dönüştürür. Hız testleri yalnızca elle başlatıldığında çalışır ve Hızlı Test ile aynı tam metin yanıtını ölçer; kuyrukta bekleme süresi dahil edilmez."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "输入框旁的优化按钮会把文字改写成更清晰的提示词。测速与快速测试使用相同的完整文本响应测试，不计入排队等待时间。"
+            "value" : "输入框旁的优化按钮会把文字改写成更清晰的提示词。测速仅在手动启动时运行，与快速测试一样测量完整文本回复，不包含排队等待时间。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "輸入框旁的優化按鈕會把文字改寫成更清晰的提示詞。測速與快速測試使用相同的完整文字回應測試，不計入排隊等候時間。"
+            "value" : "輸入框旁的優化按鈕會把文字改寫成更清晰的提示詞。測速僅在手動啟動時執行，與快速測試一樣測量完整文字回覆，不包含排隊等候時間。"
           }
         }
       }

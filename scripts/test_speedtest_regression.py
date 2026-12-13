@@ -181,8 +181,8 @@ checks = {
         and '.frame(width: 48, height: 18, alignment: .trailing)' in picker,
     'quick test has a fixed external slot':
         '.frame(width: 32, height: 32) // keep the control column' in picker,
-    'background cleanup cannot overwrite an active snapshot':
-        'guard !speedTestStatus.running else { return }' in source,
+    'no launch/picker warm-up or background cache cleanup remains':
+        'ensureLatencyDataOnce' not in source,
     'retained permits allow a bounded drain before finalizing queued work':
         all('"' + event + '"' in source for event in ['permit-drain-wait', 'permit-drain-expired']),
     'unstarted rows finish as not tested without masking a newer Quick Test':

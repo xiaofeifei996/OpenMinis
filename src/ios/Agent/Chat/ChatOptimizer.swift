@@ -16,8 +16,8 @@ import Combine
 enum ChatOptimizerSettings {
     /// Rewrite the composer text into a clearer prompt before sending.
     static let optimizePromptEnabled = "chatOptimizer.optimizePromptEnabled"
-    /// Speed-test models and auto-pick the lowest-latency entry when the user
-    /// has not pinned a specific model for the session.
+    /// Auto-pick the lowest-latency already-tested entry when the user
+    /// has not pinned a specific model. Never initiates speed-test requests.
     static let autoPickFastest = "chatOptimizer.autoPickFastest"
     /// When the active model becomes unavailable, silently switch to another
     /// available entry instead of failing.
@@ -1287,8 +1287,11 @@ final class ChatOptimizer {
     /// The fastest available entry per the latency cache, or nil if untested.
     func fastestEntry() -> ModelEntry? {
         let cache = readLatencyCache()
-        let entries = availableEntries()
-        guard !cache.entries.isEmpty else { return nil }
+        let entries = availableEntries().filter { entry in
+            guard let seconds = cache.entries[entry.id] else { return false }
+            return seconds.isFinite && seconds > 0
+        }
+        guard !entries.isEmpty else { return nil }
         return entries.min(by: { (a, b) -> Bool in
             let la = cache.entries[a.id] ?? Double.greatestFiniteMagnitude
             let lb = cache.entries[b.id] ?? Double.greatestFiniteMagnitude
@@ -1385,11 +1388,7 @@ final class ChatOptimizer {
     ///
     /// - Returns: true if the active binding was changed.
     @discardableResult
-    func applyAutoRules(
-        sessionId: String,
-        beforeSpeedTest: (() -> Void)? = nil,
-        speedTest: (@Sendable () async -> Void)? = nil
-    ) async -> Bool {
+    func applyAutoRules(sessionId: String) async -> Bool {
         guard !sessionId.isEmpty else { return false }
         var changed = false
 
@@ -1403,25 +1402,16 @@ final class ChatOptimizer {
             }
         }
 
-        // 2) Auto-pick fastest: only when the user has NOT pinned a specific model.
-        if autoPickFastestEnabled, !isManuallyPinned(for: sessionId) {
-            let cache = readLatencyCache()
-            if cache.entries.isEmpty {
-                // No latency data yet: kick off a background speed test (non-blocking)
-                // and don't change the binding this turn.
-                beforeSpeedTest?()
-                if let speedTest {
-                    Task { await speedTest() }
-                } else {
-                    Task { await self.speedTestAll(sessionId: sessionId) }
-                }
-            } else if let fastest = fastestEntry() {
-                let active = currentEntry(for: sessionId)
-                if active?.id != fastest.id {
-                    bindSession(sessionId, to: fastest)
-                    changed = true
-                    logger.info("[autoPick] session=\(sessionId.prefix(8)) picked fastest \(fastest.id) (was \(active?.id ?? "nil"))")
-                }
+        // 2) Auto-pick fastest: use existing measurements only, and never
+        // override a pinned model. With no data, leave this turn unchanged;
+        // only an explicit manual test may populate the latency cache.
+        if autoPickFastestEnabled, !isManuallyPinned(for: sessionId),
+           let fastest = fastestEntry() {
+            let active = currentEntry(for: sessionId)
+            if active?.id != fastest.id {
+                bindSession(sessionId, to: fastest)
+                changed = true
+                logger.info("[autoPick] session=\(sessionId.prefix(8)) picked fastest \(fastest.id) (was \(active?.id ?? "nil"))")
             }
         }
 
@@ -1451,32 +1441,6 @@ final class ChatOptimizer {
         bindSession(sessionId, to: replacement)
         logger.info("[autoSwitch] on-failure switched \(active?.id ?? "nil") → \(replacement.id)")
         return true
-    }
-
-    /// Ensure latency data exists; if empty, run a (non-blocking) speed test.
-    /// Safe to call from app launch / picker appear. No-op if already populated.
-    /// `sessionId` is a real session used so OpenCode-routed models can be tested.
-    func ensureLatencyDataOnce(sessionId: String?) async {
-        // Never clean disk/cache underneath a run holding its working snapshot.
-        guard !speedTestStatus.running else { return }
-        // [T-speedtest-throttle] An earlier run could have been throttled and
-        // recorded "Rate limited" against every model of that provider, which
-        // painted whole sections red. Those are account facts, not model
-        // defects, so drop them before deciding whether data is missing —
-        // otherwise the red crosses persist forever (the cache is non-empty, so
-        // nothing would ever re-test them).
-        var cache = readLatencyCache()
-        let staleThrottle = cache.errors.filter { key, _ in
-            cache.entries[key] == nil && Self.isThrottle(LatencyProbe(seconds: nil, error: cache.errors[key]))
-        }
-        if !staleThrottle.isEmpty {
-            for key in staleThrottle.keys { cache.errors.removeValue(forKey: key) }
-            writeLatencyCache(cache)
-            NotificationCenter.default.post(name: Self.latencyUpdatedNotification, object: nil)
-            logger.info("[latency] cleared \(staleThrottle.count) stale throttle error(s)")
-        }
-        guard cache.entries.isEmpty else { return }
-        await speedTestAll(sessionId: sessionId)
     }
 
     /// Public read-only view of the latency cache for UI (model picker badges).

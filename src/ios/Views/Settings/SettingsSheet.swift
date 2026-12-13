@@ -207,7 +207,7 @@ struct SettingsSheet: View {
                 Section {
                     Toggle(isOn: $autoPickFastest) {
                         Label {
-                            Text(AppLocalized("Speed-test and pick the fastest model"))
+                            Text(AppLocalized("Pick the fastest tested model"))
                         } icon: {
                             Image(systemName: "speedometer")
                                 .font(.system(size: 9))
@@ -241,7 +241,7 @@ struct SettingsSheet: View {
                 } header: {
                     Text("Chat Auto-Helpers")
                 } footer: {
-                    Text("The rewrite button beside the composer turns your text into a clearer prompt. Speed testing uses the same complete text-response test as Quick Test; queue waiting time is not included.")
+                    Text("The rewrite button beside the composer turns your text into a clearer prompt. Speed tests run only when started manually and measure the same complete text response as Quick Test; queue waiting time is not included.")
                 }
 
                 Section("Storage") {

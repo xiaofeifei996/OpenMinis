@@ -848,9 +848,8 @@ struct UnifiedModelPicker: View {
             seedCollapse()
             SystemVoiceCatalog.startObservingVoiceChanges()
             // Leaves read the live in-memory snapshot, including when this
-            // picker appears halfway through a run. No disk snapshot adoption.
-            let sid = config.currentSessionId?()
-            Task { await ChatOptimizer.shared.ensureLatencyDataOnce(sessionId: sid) }
+            // picker appears halfway through a manually started run. Opening
+            // the picker never warms missing data or starts network probes.
         }
         .onDisappear {
             refreshTask?.cancel()

@@ -137,7 +137,7 @@ def main() -> int:
         ("queued retry visibly retains throttle status", "latencyState.enqueue(id: id, error: error)"),
         ("other providers keep going", "return now >= until"),
         ("a throttled row is retried before queued siblings", "queue.insert(original, at: 0)"),
-        ("stale throttle errors are cleared before deciding", "cleared \\(staleThrottle.count) stale throttle error"),
+        ("throttle warnings stay cached until a manual retest", "latencyState.cache.errors[id] = throttleMessage"),
         ("manual test uses bounded concurrency", "concurrency: Int = 6"),
         ("each account has its provider-specific concurrency limit", "let accountLimit = min(self.latencyPolicy(for: entry).accountLimit, globalLimit)"),
         ("deadline is passed through to each probe", "timeout: perEntryTimeout"),

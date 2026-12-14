@@ -1,6 +1,2199 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Default for models without an override. Off disables only the round limit." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Default for models without an override. Off disables only the round limit."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未单独设置的模型使用此值。关闭只停用轮数压缩。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未單獨設定的模型使用此值。關閉只停用輪數壓縮。"
+          }
+        }
+      }
+    },
+    "Model settings apply across chats for this account. Changes take effect at the next send; saving does not compact or clear messages." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Model settings apply across chats for this account. Changes take effect at the next send; saving does not compact or clear messages."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "同一账户的模型设置适用于所有聊天。下次发送时生效，保存不会立即压缩或清空消息。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "同一帳號的模型設定適用於所有聊天。下次傳送時生效，儲存不會立即壓縮或清空訊息。"
+          }
+        }
+      }
+    },
+    "Model round limit" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Model round limit"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "模型历史轮数"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "模型歷史輪數"
+          }
+        }
+      }
+    },
+    "Current model" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Current model"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前模型"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目前模型"
+          }
+        }
+      }
+    },
+    "Use global default" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use global default"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "跟随全局"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "跟隨全域設定"
+          }
+        }
+      }
+    },
+    "Applies only to this model on this account. Other models keep their own settings." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Applies only to this model on this account. Other models keep their own settings."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅对此账户的当前模型生效，不影响其他模型。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "僅對此帳號的目前模型生效，不影響其他模型。"
+          }
+        }
+      }
+    },
+    "Applies to all chats. Off disables only the round limit." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Applies to all chats. Off disables only the round limit." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "所有聊天共用；关闭仅停用轮数限制。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "所有聊天共用；關閉僅停用輪數限制。" } }
+      }
+    },
+    "Before-100-turn protection checks serialized model-request entries, not the completed user rounds above." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Before-100-turn protection checks serialized model-request entries, not the completed user rounds above." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "百轮前保护按发送给模型的条目计数，与上方已完成的用户轮数不同。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "百輪前保護按傳送給模型的項目計數，與上方已完成的使用者輪數不同。" } }
+      }
+    },
+    "Compaction Frequency" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Compaction Frequency" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "压缩频率" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "壓縮頻率" } }
+      }
+    },
+    "After the round limit is reached, compaction is attempted at the next send boundary." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "After the round limit is reached, compaction is attempted at the next send boundary." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "达到轮数后，在下次发送时尝试压缩" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "達到輪數後，在下次傳送時嘗試壓縮" } }
+      }
+    },
+    "Before-100-Turn Protection" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Before-100-Turn Protection" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "百轮前保护" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "百輪前保護" } }
+      }
+    },
+    "Independent of the round limit. This switch applies immediately." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Independent of the round limit. This switch applies immediately." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "独立于轮数设置，开关立即生效" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "獨立於輪數設定，開關立即生效" } }
+      }
+    },
+    "Extra Protection" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Extra Protection" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "额外保护" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "額外保護" } }
+      }
+    },
+    "Round Limit Takes Effect" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Round Limit Takes Effect" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "轮数设置生效" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "輪數設定生效" } }
+      }
+    },
+    "At the Next Send Boundary" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "At the Next Send Boundary" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "下次发送时" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "下次傳送時" } }
+      }
+    },
+    "Round Counting" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Round Counting" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "轮数统计" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "輪數統計" } }
+      }
+    },
+    "Successfully Completed User Rounds" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Successfully Completed User Rounds" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "成功完成的真实对话" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "成功完成的真實對話" } }
+      }
+    },
+    "How It Works" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "How It Works" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "生效方式" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "生效方式" } }
+      }
+    },
+    "Saving does not compact or clear messages." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Saving does not compact or clear messages." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "保存不会立即压缩或清空消息。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "儲存不會立即壓縮或清空訊息。" } }
+      }
+    },
+    "%lld rounds" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "%lld rounds" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "%lld 轮" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "%lld 輪" } }
+      }
+    },
+    "Compaction Details" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Compaction Details" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "详细说明" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "詳細說明" } }
+      }
+    },
+    "Custom Round Limit" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Custom Round Limit" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "自定义轮数" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "自訂輪數" } }
+      }
+    },
+    "Applies to all chats. Changes take effect at the next send boundary; saving does not compact or clear messages." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Applies to all chats. Changes take effect at the next send boundary; saving does not compact or clear messages." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "所有聊天共用。更改在下次发送边界生效；保存设置不会立即压缩或清除消息。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "所有聊天共用。變更於下次傳送邊界生效；儲存設定不會立即壓縮或清除訊息。" } }
+      }
+    },
+    "A round is a real user prompt with a completed assistant reply, not a tool entry. Tool calls, callbacks and retries do not add rounds." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "A round is a real user prompt with a completed assistant reply, not a tool entry. Tool calls, callbacks and retries do not add rounds." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "一轮是一次真实用户提问及已完成的助手回复，不是工具条目。工具调用、回调和重试均不增加轮数。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "一輪是一次真實使用者提問及已完成的助理回覆，不是工具項目。工具呼叫、回呼和重試均不增加輪數。" } }
+      }
+    },
+    "Existing token-based and before-100-turn safety protections remain independent. Turning this off disables only the custom round limit." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Existing token-based and before-100-turn safety protections remain independent. Turning this off disables only the custom round limit." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "原有的 token 用量和百轮前安全保护保持独立。此处关闭仅停用自定义轮数限制。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "原有的 token 用量及百輪前安全保護維持獨立。此處關閉僅停用自訂輪數限制。" } }
+      }
+    },
+    "Only replies with a recorded successful completion count. Older or imported replies without that record are not counted." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Only replies with a recorded successful completion count. Older or imported replies without that record are not counted." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "仅计入有成功完成记录的回复。旧版本或导入的回复若没有此记录，不会追溯计数。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "僅計入有成功完成記錄的回覆。舊版本或匯入的回覆若沒有此記錄，不會追溯計數。" } }
+      }
+    },
+    "If this mechanism fails to compact, it will not automatically keep retrying with the same chat, summary boundary and limit. Manual compaction, a limit change, or a new summary boundary allows another attempt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "If this mechanism fails to compact, it will not automatically keep retrying with the same chat, summary boundary and limit. Manual compaction, a limit change, or a new summary boundary allows another attempt." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "本机制压缩失败后，不会在同一聊天、同一摘要边界和同一阈值下自动连续重试。手动压缩、更改阈值或产生新的摘要边界后，可再次尝试。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "本機制壓縮失敗後，不會在同一聊天、同一摘要邊界及同一門檻下自動連續重試。手動壓縮、變更門檻或產生新的摘要邊界後，可再次嘗試。" } }
+      }
+    },
+    "%lld-round limit" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "%lld-round limit" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "%lld 轮用户对话" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "%lld 輪使用者對話" } }
+      }
+    },
+    "Auto-Compact Rounds… · %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Auto-Compact Rounds… · %@" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "自动压缩轮数… · %@" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "自動壓縮輪數… · %@" } }
+      }
+    },
+    "Auto-Compact · %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Auto-Compact · %@" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "自动压缩 · %@" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "自動壓縮 · %@" } }
+      }
+    },
+    "Auto-Compact Rounds" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Auto-Compact Rounds" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "自动压缩轮数" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "自動壓縮輪數" } }
+      }
+    },
+    "A separate safety net, unaffected by the round limit above. This switch takes effect immediately; it never compacts, sends or clears on its own." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "A separate safety net, unaffected by the round limit above. This switch takes effect immediately; it never compacts, sends or clears on its own." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "独立于上方轮数限制的保护机制。开关立即生效，但不会自行压缩、发送或清空。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "獨立於上方輪數限制的保護機制。開關立即生效，但不會自行壓縮、傳送或清空。" } }
+      }
+    },
+    "User rounds (1–1000)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "User rounds (1–1000)" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "用户对话轮数（1–1000）" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "使用者對話輪數（1–1000）" } }
+      }
+    },
+    "Enter a whole number from 1 to 1000." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Enter a whole number from 1 to 1000." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "请输入 1 到 1000 之间的正整数。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "請輸入 1 到 1000 之間的正整數。" } }
+      }
+    },
+    "Automatic compaction could not create a usable summary. Unsummarized history was preserved; no over-limit chat request was sent.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic compaction could not create a usable summary. Unsummarized history was preserved; no over-limit chat request was sent."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动压缩未能生成可用摘要。 未总结的历史已保留；未发送超限的聊天请求。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自動壓縮未能產生可用摘要。 未總結的歷史已保留；未傳送超限的聊天請求。"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die automatische Komprimierung konnte keine nutzbare Zusammenfassung erstellen. Nicht zusammengefasster Verlauf wurde beibehalten; es wurde keine Chat-Anfrage über dem Limit gesendet."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La compactación automática no pudo crear un resumen utilizable. Se conservó el historial sin resumir; no se envió ninguna solicitud de chat que excediera el límite."
+          }
+        },
+        "fil": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hindi nakagawa ng magagamit na buod ang awtomatikong pagpapaikli. Napanatili ang history na hindi pa nabubuod; walang ipinadalang chat request na lampas sa limitasyon."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La compression automatique n’a pas pu créer de résumé utilisable. L’historique non résumé a été conservé ; aucune requête de chat dépassant la limite n’a été envoyée."
+          }
+        },
+        "hr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatsko sažimanje nije moglo stvoriti upotrebljiv sažetak. Nesažeta povijest je sačuvana; nije poslan zahtjev za chat koji premašuje ograničenje."
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Peringkasan otomatis tidak dapat membuat ringkasan yang dapat digunakan. Riwayat yang belum diringkas dipertahankan; tidak ada permintaan chat melebihi batas yang dikirim."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自動圧縮で利用可能な要約を作成できませんでした。 未要約の履歴は保持され、上限を超えるチャットリクエストは送信されていません。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "자동 압축으로 사용 가능한 요약을 만들지 못했습니다. 요약되지 않은 기록은 유지되었으며 제한을 초과한 채팅 요청은 전송되지 않았습니다."
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pemadatan automatik tidak dapat menghasilkan ringkasan yang boleh digunakan. Sejarah yang belum diringkaskan dikekalkan; tiada permintaan sembang melebihi had dihantar."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatyczna kompresja nie utworzyła użytecznego podsumowania. Niesumowana historia została zachowana; nie wysłano żądania czatu przekraczającego limit."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A compactação automática não conseguiu criar um resumo utilizável. O histórico não resumido foi preservado; nenhuma solicitação de chat acima do limite foi enviada."
+          }
+        },
+        "ro": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comprimarea automată nu a putut crea un rezumat utilizabil. Istoricul nerezumat a fost păstrat; nu a fost trimisă nicio cerere de chat peste limită."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Автоматическое сжатие не создало пригодное резюме. Несуммированная история сохранена; запрос чата сверх лимита не отправлялся."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "การย่อบริบทอัตโนมัติไม่สามารถสร้างสรุปที่ใช้ได้ เก็บประวัติที่ยังไม่ได้สรุปไว้แล้ว และไม่ได้ส่งคำขอแชทที่เกินขีดจำกัด"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Otomatik sıkıştırma kullanılabilir bir özet oluşturamadı. Özetlenmemiş geçmiş korundu; sınırı aşan bir sohbet isteği gönderilmedi."
+          }
+        }
+      }
+    },
+    "Automatic compaction made no safe progress. Unsummarized history was preserved; no over-limit chat request was sent.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic compaction made no safe progress. Unsummarized history was preserved; no over-limit chat request was sent."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动压缩未取得安全的进展。 未总结的历史已保留；未发送超限的聊天请求。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自動壓縮未取得安全的進展。 未總結的歷史已保留；未傳送超限的聊天請求。"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die automatische Komprimierung erzielte keinen sicheren Fortschritt. Nicht zusammengefasster Verlauf wurde beibehalten; es wurde keine Chat-Anfrage über dem Limit gesendet."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La compactación automática no logró un avance seguro. Se conservó el historial sin resumir; no se envió ninguna solicitud de chat que excediera el límite."
+          }
+        },
+        "fil": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Walang ligtas na pag-usad ang awtomatikong pagpapaikli. Napanatili ang history na hindi pa nabubuod; walang ipinadalang chat request na lampas sa limitasyon."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La compression automatique n’a réalisé aucun progrès sûr. L’historique non résumé a été conservé ; aucune requête de chat dépassant la limite n’a été envoyée."
+          }
+        },
+        "hr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatsko sažimanje nije ostvarilo siguran napredak. Nesažeta povijest je sačuvana; nije poslan zahtjev za chat koji premašuje ograničenje."
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Peringkasan otomatis tidak menghasilkan kemajuan yang aman. Riwayat yang belum diringkas dipertahankan; tidak ada permintaan chat melebihi batas yang dikirim."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自動圧縮で安全に履歴を削減できませんでした。 未要約の履歴は保持され、上限を超えるチャットリクエストは送信されていません。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "자동 압축으로 안전하게 기록을 줄이지 못했습니다. 요약되지 않은 기록은 유지되었으며 제한을 초과한 채팅 요청은 전송되지 않았습니다."
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pemadatan automatik tidak menghasilkan kemajuan yang selamat. Sejarah yang belum diringkaskan dikekalkan; tiada permintaan sembang melebihi had dihantar."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatyczna kompresja nie przyniosła bezpiecznego postępu. Niesumowana historia została zachowana; nie wysłano żądania czatu przekraczającego limit."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A compactação automática não obteve um avanço seguro. O histórico não resumido foi preservado; nenhuma solicitação de chat acima do limite foi enviada."
+          }
+        },
+        "ro": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comprimarea automată nu a realizat un progres sigur. Istoricul nerezumat a fost păstrat; nu a fost trimisă nicio cerere de chat peste limită."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Автоматическое сжатие не обеспечило безопасного сокращения истории. Несуммированная история сохранена; запрос чата сверх лимита не отправлялся."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "การย่อบริบทอัตโนมัติไม่สามารถลดประวัติอย่างปลอดภัยได้ เก็บประวัติที่ยังไม่ได้สรุปไว้แล้ว และไม่ได้ส่งคำขอแชทที่เกินขีดจำกัด"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Otomatik sıkıştırma güvenli bir ilerleme sağlayamadı. Özetlenmemiş geçmiş korundu; sınırı aşan bir sohbet isteği gönderilmedi."
+          }
+        }
+      }
+    },
+    "Automatic compaction still exceeds the model history budget. Unsummarized history was preserved; no over-limit chat request was sent.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic compaction still exceeds the model history budget. Unsummarized history was preserved; no over-limit chat request was sent."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动压缩后仍超出模型历史条目预算。 未总结的历史已保留；未发送超限的聊天请求。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自動壓縮後仍超出模型歷史項目預算。 未總結的歷史已保留；未傳送超限的聊天請求。"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Modellverlauf überschreitet auch nach der automatischen Komprimierung das Eintragsbudget. Nicht zusammengefasster Verlauf wurde beibehalten; es wurde keine Chat-Anfrage über dem Limit gesendet."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tras la compactación automática, el historial del modelo sigue superando el límite de entradas. Se conservó el historial sin resumir; no se envió ninguna solicitud de chat que excediera el límite."
+          }
+        },
+        "fil": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lumalagpas pa rin sa limitasyon ng mga tala ang history ng modelo matapos ang awtomatikong pagpapaikli. Napanatili ang history na hindi pa nabubuod; walang ipinadalang chat request na lampas sa limitasyon."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Après la compression automatique, l’historique du modèle dépasse encore le budget d’entrées. L’historique non résumé a été conservé ; aucune requête de chat dépassant la limite n’a été envoyée."
+          }
+        },
+        "hr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Povijest modela i nakon automatskog sažimanja premašuje dopušteni broj zapisa. Nesažeta povijest je sačuvana; nije poslan zahtjev za chat koji premašuje ograničenje."
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Setelah peringkasan otomatis, riwayat model masih melebihi anggaran entri. Riwayat yang belum diringkas dipertahankan; tidak ada permintaan chat melebihi batas yang dikirim."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自動圧縮後もモデル履歴の項目数が上限を超えています。 未要約の履歴は保持され、上限を超えるチャットリクエストは送信されていません。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "자동 압축 후에도 모델 기록이 항목 예산을 초과합니다. 요약되지 않은 기록은 유지되었으며 제한을 초과한 채팅 요청은 전송되지 않았습니다."
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selepas pemadatan automatik, sejarah model masih melebihi bajet entri. Sejarah yang belum diringkaskan dikekalkan; tiada permintaan sembang melebihi had dihantar."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Po automatycznej kompresji historia modelu nadal przekracza limit wpisów. Niesumowana historia została zachowana; nie wysłano żądania czatu przekraczającego limit."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Após a compactação automática, o histórico do modelo ainda excede o limite de entradas. O histórico não resumido foi preservado; nenhuma solicitação de chat acima do limite foi enviada."
+          }
+        },
+        "ro": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "După comprimarea automată, istoricul modelului depășește în continuare bugetul de intrări. Istoricul nerezumat a fost păstrat; nu a fost trimisă nicio cerere de chat peste limită."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "После автоматического сжатия история модели всё ещё превышает лимит записей. Несуммированная история сохранена; запрос чата сверх лимита не отправлялся."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "หลังย่อบริบทอัตโนมัติ ประวัติของโมเดลยังเกินจำนวนรายการที่กำหนด เก็บประวัติที่ยังไม่ได้สรุปไว้แล้ว และไม่ได้ส่งคำขอแชทที่เกินขีดจำกัด"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Otomatik sıkıştırmadan sonra model geçmişi hâlâ kayıt bütçesini aşıyor. Özetlenmemiş geçmiş korundu; sınırı aşan bir sohbet isteği gönderilmedi."
+          }
+        }
+      }
+    },
+    "Auto-Compact Before 100 Turns": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Auto-Compact Before 100 Turns" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "百轮前自动压缩" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "百輪前自動壓縮" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Vor 100 Runden automatisch komprimieren" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Compactar automáticamente antes de 100 turnos" } },
+        "fil": { "stringUnit": { "state": "translated", "value": "Awtomatikong paikliin bago ang 100 turno" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Compacter automatiquement avant 100 tours" } },
+        "hr": { "stringUnit": { "state": "translated", "value": "Automatski sažmi prije 100 poteza" } },
+        "id": { "stringUnit": { "state": "translated", "value": "Ringkas otomatis sebelum 100 giliran" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "100ターンに達する前に自動圧縮" } },
+        "ko": { "stringUnit": { "state": "translated", "value": "100턴 전에 자동 압축" } },
+        "ms": { "stringUnit": { "state": "translated", "value": "Ringkaskan secara automatik sebelum 100 giliran" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Automatycznie kompaktuj przed 100 turami" } },
+        "pt-BR": { "stringUnit": { "state": "translated", "value": "Compactar automaticamente antes de 100 turnos" } },
+        "ro": { "stringUnit": { "state": "translated", "value": "Compactare automată înainte de 100 de ture" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Автоматически сжимать до 100 ходов" } },
+        "th": { "stringUnit": { "state": "translated", "value": "ย่อบริบทอัตโนมัติก่อนครบ 100 รอบ" } },
+        "tr": { "stringUnit": { "state": "translated", "value": "100 turdan önce otomatik sıkıştır" } }
+      }
+    },
+      "General credits": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": { "stringUnit": { "state": "translated", "value": "General credits" } },
+          "zh-Hans": { "stringUnit": { "state": "translated", "value": "通用积分" } },
+          "zh-Hant": { "stringUnit": { "state": "translated", "value": "通用積分" } }
+        }
+      },
+      "Work credits": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": { "stringUnit": { "state": "translated", "value": "Work credits" } },
+          "zh-Hans": { "stringUnit": { "state": "translated", "value": "Work 积分" } },
+          "zh-Hant": { "stringUnit": { "state": "translated", "value": "Work 積分" } }
+        }
+      },
+      "Refresh TRAE credits and check-in status": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": { "stringUnit": { "state": "translated", "value": "Refresh TRAE credits and check-in status" } },
+          "zh-Hans": { "stringUnit": { "state": "translated", "value": "刷新 TRAE 积分和签到状态" } },
+          "zh-Hant": { "stringUnit": { "state": "translated", "value": "重新整理 TRAE 積分和簽到狀態" } }
+        }
+      },
+      "Plan and extra show used / total. General and Work credits are shown separately.": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": { "stringUnit": { "state": "translated", "value": "Plan and extra show used / total. General and Work credits are shown separately." } },
+          "zh-Hans": { "stringUnit": { "state": "translated", "value": "套餐和额外显示已用 / 总量。通用与 Work 积分分别显示。" } },
+          "zh-Hant": { "stringUnit": { "state": "translated", "value": "方案和額外顯示已用 / 總量。通用與 Work 積分分別顯示。" } }
+        }
+      },
+      "Unable to read TRAE credit details. Please refresh.": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": { "stringUnit": { "state": "translated", "value": "Unable to read TRAE credit details. Please refresh." } },
+          "zh-Hans": { "stringUnit": { "state": "translated", "value": "无法读取 TRAE 积分明细，请刷新。" } },
+          "zh-Hant": { "stringUnit": { "state": "translated", "value": "無法讀取 TRAE 積分明細，請重新整理。" } }
+        }
+      },
+      "Some credit details were not reported by TRAE. Unknown values remain —.": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": { "stringUnit": { "state": "translated", "value": "Some credit details were not reported by TRAE. Unknown values remain —." } },
+          "zh-Hans": { "stringUnit": { "state": "translated", "value": "TRAE 未报告部分积分明细，未知值保留为 —。" } },
+          "zh-Hant": { "stringUnit": { "state": "translated", "value": "TRAE 未回報部分積分明細，未知值保留為 —。" } }
+        }
+      },
+      "Credit details come from TRAE current entitlements.": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": { "stringUnit": { "state": "translated", "value": "Credit details come from TRAE current entitlements." } },
+          "zh-Hans": { "stringUnit": { "state": "translated", "value": "积分明细来自 TRAE 当前权益。" } },
+          "zh-Hant": { "stringUnit": { "state": "translated", "value": "積分明細來自 TRAE 目前權益。" } }
+        }
+      },
+      "Checked in": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Checked in"
+            }
+          },
+          "zh-Hans": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "已签到"
+            }
+          },
+          "zh-Hant": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "已簽到"
+            }
+          }
+        }
+      },
+      "Not checked in": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Not checked in"
+            }
+          },
+          "zh-Hans": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "未签到"
+            }
+          },
+          "zh-Hant": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "未簽到"
+            }
+          }
+        }
+      },
+      "Queries when this detail page is visible in the foreground; checks in automatically if enabled and not checked in.": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Queries when this detail page is visible in the foreground; checks in automatically if enabled and not checked in."
+            }
+          },
+          "zh-Hans": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "在前台查看此详情页时查询；开启后，未签到则自动签到。"
+            }
+          },
+          "zh-Hant": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "在前景檢視此詳細頁時查詢；開啟後，未簽到則自動簽到。"
+            }
+          }
+        }
+      },
+      "Check-in is not available for TRAE international yet.": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Check-in is not available for TRAE international yet."
+            }
+          },
+          "zh-Hans": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "TRAE 国际版暂不支持签到。"
+            }
+          },
+          "zh-Hant": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "TRAE 國際版暫不支援簽到。"
+            }
+          }
+        }
+      },
+      "Sign in with a supported TRAE China account to check in.": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Sign in with a supported TRAE China account to check in."
+            }
+          },
+          "zh-Hans": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "请使用支持签到的 TRAE 国内账号登录。"
+            }
+          },
+          "zh-Hant": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "請使用支援簽到的 TRAE 國內帳號登入。"
+            }
+          }
+        }
+      },
+      "Unable to connect to TRAE. Please retry.": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Unable to connect to TRAE. Please retry."
+            }
+          },
+          "zh-Hans": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "暂时无法连接 TRAE，请重试。"
+            }
+          },
+          "zh-Hant": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "暫時無法連線 TRAE，請重試。"
+            }
+          }
+        }
+      },
+      "Network unavailable. Check your connection.": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Network unavailable. Check your connection."
+            }
+          },
+          "zh-Hans": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "网络不可用，请检查网络连接。"
+            }
+          },
+          "zh-Hant": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "網路無法使用，請檢查網路連線。"
+            }
+          }
+        }
+      },
+      "TRAE request timed out. Please retry.": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "TRAE request timed out. Please retry."
+            }
+          },
+          "zh-Hans": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "TRAE 请求超时，请重试。"
+            }
+          },
+          "zh-Hant": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "TRAE 請求逾時，請重試。"
+            }
+          }
+        }
+      },
+      "Could not establish a secure connection to TRAE.": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Could not establish a secure connection to TRAE."
+            }
+          },
+          "zh-Hans": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "无法与 TRAE 建立安全连接。"
+            }
+          },
+          "zh-Hant": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "無法與 TRAE 建立安全連線。"
+            }
+          }
+        }
+      },
+      "TRAE request failed. Please retry later.": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "TRAE request failed. Please retry later."
+            }
+          },
+          "zh-Hans": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "TRAE 请求失败，请稍后重试。"
+            }
+          },
+          "zh-Hant": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "TRAE 請求失敗，請稍後重試。"
+            }
+          }
+        }
+      },
+      "Unable to read TRAE check-in status. Please refresh.": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Unable to read TRAE check-in status. Please refresh."
+            }
+          },
+          "zh-Hans": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "无法读取 TRAE 签到状态，请刷新。"
+            }
+          },
+          "zh-Hant": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "無法讀取 TRAE 簽到狀態，請重新整理。"
+            }
+          }
+        }
+      },
+      "Credit details are not available yet.": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Credit details are not available yet."
+            }
+          },
+          "zh-Hans": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "积分明细暂不可用。"
+            }
+          },
+          "zh-Hant": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "積分明細暫時無法使用。"
+            }
+          }
+        }
+      },
+    "TRAE check-in status" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TRAE check-in status"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TRAE 签到状态"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TRAE 簽到狀態"
+          }
+        }
+      }
+    },
+    "Check in to TRAE" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check in to TRAE"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TRAE 手动签到"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TRAE 手動簽到"
+          }
+        }
+      }
+    },
+    "TRAE check-in" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TRAE check-in"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TRAE 签到"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TRAE 簽到"
+          }
+        }
+      }
+    },
+    "Refresh TRAE check-in status" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Refresh TRAE check-in status"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "刷新 TRAE 签到状态"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新整理 TRAE 簽到狀態"
+          }
+        }
+      }
+    },
+    "Based on the check-in desk reference, not a verified official schema. No balance or daily reward is inferred." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Based on the check-in desk reference, not a verified official schema. No balance or daily reward is inferred."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "依据签到台参考实现，非已验证官方协议。不推算余额或今日奖励。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "依據簽到台參考實作，非已驗證官方協定。不推算餘額或今日獎勵。"
+          }
+        }
+      }
+    },
+    "Manual only. Status is queried before claiming and confirmed again afterwards; reset time and automatic check-in are not established." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Manual only. Status is queried before claiming and confirmed again afterwards; reset time and automatic check-in are not established."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅手动签到。先查询、领取后再确认；重置时间与自动签到条件尚未证实。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "僅手動簽到。先查詢、領取後再確認；重設時間與自動簽到條件尚未證實。"
+          }
+        }
+      }
+    },
+    "TRAE status unknown" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TRAE status unknown"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TRAE 状态未知"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TRAE 狀態未知"
+          }
+        }
+      }
+    },
+    "TRAE server confirmed checked in" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TRAE server confirmed checked in"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TRAE 服务器确认已签到"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TRAE 伺服器確認已簽到"
+          }
+        }
+      }
+    },
+    "TRAE server reports not checked in" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TRAE server reports not checked in"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TRAE 服务器报告未签到"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TRAE 伺服器回報未簽到"
+          }
+        }
+      }
+    },
+    "TRAE international check-in is unverified; no China request will be sent." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TRAE international check-in is unverified; no China request will be sent."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TRAE 国际版签到未证实，不会请求国内接口。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TRAE 國際版簽到未證實，不會請求國內介面。"
+          }
+        }
+      }
+    },
+    "TRAE authentication failed. Sign in again." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TRAE authentication failed. Sign in again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TRAE 登录校验失败，请重新登录。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TRAE 登入驗證失敗，請重新登入。"
+          }
+        }
+      }
+    },
+    "TRAE requires native China OAuth metadata, a device ID, and no custom endpoint or manual token override." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TRAE requires native China OAuth metadata, a device ID, and no custom endpoint or manual token override."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TRAE 需完整国内原生 OAuth 账号和设备标识；自定义地址或手填覆盖令牌不可用于签到。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TRAE 需完整國內原生 OAuth 帳號與裝置識別碼；自訂位址或手填覆蓋權杖不可用於簽到。"
+          }
+        }
+      }
+    },
+    "TRAE connection failed. Retry manually." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TRAE connection failed. Retry manually."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TRAE 连接失败，请手动重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TRAE 連線失敗，請手動重試。"
+          }
+        }
+      }
+    },
+    "TRAE request failed. No check-in success was inferred." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TRAE request failed. No check-in success was inferred."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TRAE 请求失败，未推断为签到成功。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TRAE 請求失敗，未推斷為簽到成功。"
+          }
+        }
+      }
+    },
+    "TRAE returned an unknown response. No claim was authorized by it." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TRAE returned an unknown response. No claim was authorized by it."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TRAE 返回未知响应，不会据此授权领取。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TRAE 傳回未知回應，不會據此授權領取。"
+          }
+        }
+      }
+    },
+    "TRAE claim was not confirmed by a second status query. Refresh to verify." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TRAE claim was not confirmed by a second status query. Refresh to verify."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TRAE 领取未获二次状态确认，请刷新核实。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TRAE 領取未獲二次狀態確認，請重新整理核實。"
+          }
+        }
+      }
+    },
+    "TRAE status is a server observation, not a cached local-day result." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TRAE status is a server observation, not a cached local-day result."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TRAE 状态仅为服务器查询结果，不是按本地日期缓存的每日结果。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TRAE 狀態僅為伺服器查詢結果，不是按本機日期快取的每日結果。"
+          }
+        }
+      }
+    },
+    "Credits" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Credits"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "积分"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "積分"
+          }
+        }
+      }
+    },
+    "Plan credits" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Plan credits"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "套餐积分"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "方案積分"
+          }
+        }
+      }
+    },
+    "Extra credits" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Extra credits"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "额外积分"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "額外積分"
+          }
+        }
+      }
+    },
+    "No recent balance is available. Refresh remaining credits in the provider details." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : { "stringUnit" : { "state" : "translated", "value" : "Keine aktuellen Guthabendaten verfügbar. Aktualisiere die verbleibenden Credits in den Anbieterdetails." } },
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "No recent balance is available. Refresh remaining credits in the provider details." } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "No hay datos recientes del saldo. Actualiza los créditos restantes en los detalles del proveedor." } },
+        "fil" : { "stringUnit" : { "state" : "translated", "value" : "Walang kamakailang datos ng balanse. I-refresh ang natitirang credits sa mga detalye ng provider." } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Aucun solde récent disponible. Actualisez les crédits restants dans les détails du fournisseur." } },
+        "hr" : { "stringUnit" : { "state" : "translated", "value" : "Nema nedavnih podataka o stanju. Osvježite preostale kredite u pojedinostima pružatelja." } },
+        "id" : { "stringUnit" : { "state" : "translated", "value" : "Data saldo terbaru belum tersedia. Segarkan sisa kredit di detail penyedia." } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "最近の残高データがありません。プロバイダーの詳細で残りのクレジットを更新してください。" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "최근 잔액 데이터가 없습니다. 제공업체 상세 정보에서 남은 크레딧을 새로고침하세요." } },
+        "ms" : { "stringUnit" : { "state" : "translated", "value" : "Tiada data baki terkini. Muat semula baki kredit dalam butiran penyedia." } },
+        "pl" : { "stringUnit" : { "state" : "translated", "value" : "Brak aktualnych danych o saldzie. Odśwież pozostałe kredyty w szczegółach dostawcy." } },
+        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Não há dados recentes de saldo. Atualize os créditos restantes nos detalhes do provedor." } },
+        "ro" : { "stringUnit" : { "state" : "translated", "value" : "Nu sunt disponibile date recente despre sold. Reîmprospătează creditele rămase în detaliile furnizorului." } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Нет актуальных данных о балансе. Обновите оставшиеся кредиты в сведениях о провайдере." } },
+        "th" : { "stringUnit" : { "state" : "translated", "value" : "ยังไม่มีข้อมูลยอดคงเหลือล่าสุด โปรดรีเฟรชเครดิตคงเหลือในรายละเอียดผู้ให้บริการ" } },
+        "tr" : { "stringUnit" : { "state" : "translated", "value" : "Güncel bakiye verisi yok. Sağlayıcı ayrıntılarında kalan kredileri yenileyin." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "暂无近期余额数据，请在服务商详情中刷新剩余积分。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "暫無近期餘額資料，請在服務商詳情中重新整理剩餘積分。" } }
+      }
+    },
+    "Remaining credits" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remaining credits"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "剩余积分"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "剩餘積分"
+          }
+        }
+      }
+    },
+
+    "Total credits (all sources)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Total credits (all sources)" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "总余额（含其他来源）" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "總餘額（含其他來源）" } }
+      }
+    },
+    "Plan and extra show used / total. Remaining shows TRAE credits; all-source total may include other sources." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Plan and extra show used / total. Remaining shows TRAE credits; all-source total may include other sources." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "套餐和额外显示已用 / 总量。剩余积分为 TRAE 余额；总余额可能包含其他来源。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "方案和額外顯示已用 / 總量。剩餘積分為 TRAE 餘額；總餘額可能包含其他來源。" } }
+      }
+    },
+    "Base + plan bonus" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Base + plan bonus"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "基础 + 套餐赠送"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "基礎 + 方案贈送"
+          }
+        }
+      }
+    },
+    "Purchased + platform rewards" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Purchased + platform rewards"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "购买 + 平台奖励"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "購買 + 平台獎勵"
+          }
+        }
+      }
+    },
+    "Used %@ / %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Used %@ / %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已用 %@ / %@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已用 %@ / %@"
+          }
+        }
+      }
+    },
+    "Today's reward: —" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Today's reward: —"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "今日奖励：—"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "今日獎勵：—"
+          }
+        }
+      }
+    },
+    "Check-in streak: —" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check-in streak: —"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "连续签到：—"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "連續簽到：—"
+          }
+        }
+      }
+    },
+    "Loading account…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Loading account…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在加载帐号…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在載入帳號…"
+          }
+        }
+      }
+    },
+    "Daily check-in unavailable" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Unavailable" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "暂不支持" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "暫不支援" } }
+      }
+    },
+    "Unable to refresh remaining credits. Please retry." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Unable to refresh remaining credits. Please retry." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "剩余积分刷新失败，请重试。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "剩餘積分重新整理失敗，請重試。" } }
+      }
+    },
+    "Automatic daily check-in" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatic daily check-in"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动每日签到"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自動每日簽到"
+          }
+        }
+      }
+    },
+    "Checked in today" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Checked in today"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "今日已签到"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "今日已簽到"
+          }
+        }
+      }
+    },
+    "Today's reward: +%@ credits" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Today's reward: +%@ credits"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "今日实际奖励：+%@ 积分"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "今日實際獎勵：+%@ 積分"
+          }
+        }
+      }
+    },
+    "Reward not reported by server" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reward not reported by server"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "服务器未返回奖励数额"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "伺服器未回傳獎勵數額"
+          }
+        }
+      }
+    },
+    "Check-in streak: %lld days" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check-in streak: %lld days"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "连续签到 %lld 天"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "連續簽到 %lld 天"
+          }
+        }
+      }
+    },
+    "WorkBuddy balance: %@ credits" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "WorkBuddy balance: %@ credits"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "WorkBuddy 余额：%@ 积分"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "WorkBuddy 餘額：%@ 積分"
+          }
+        }
+      }
+    },
+    "Trial already claimed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trial already claimed"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "一次性试用已领取"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "一次性試用已領取"
+          }
+        }
+      }
+    },
+    "Claim one-time trial" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claim one-time trial"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "领取一次性试用"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "領取一次性試用"
+          }
+        }
+      }
+    },
+    "Daily check-in" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Daily check-in"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "每日签到"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "每日簽到"
+          }
+        }
+      }
+    },
+    "Refresh check-in status and balance" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Refresh check-in status and balance"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "刷新签到状态与余额"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新整理簽到狀態與餘額"
+          }
+        }
+      }
+    },
+    "Sign in to WorkBuddy to check in." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sign in to WorkBuddy to check in."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请先登录 WorkBuddy 后签到。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請先登入 WorkBuddy 後簽到。"
+          }
+        }
+      }
+    },
+    "WorkBuddy trial" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "WorkBuddy trial"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "WorkBuddy 一次性试用"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "WorkBuddy 一次性試用"
+          }
+        }
+      }
+    },
+    "WorkBuddy check-in" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "WorkBuddy check-in"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "WorkBuddy 签到"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "WorkBuddy 簽到"
+          }
+        }
+      }
+    },
+    "WorkBuddy AI offers a one-time trial, not daily check-in." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "WorkBuddy AI offers a one-time trial, not daily check-in."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "WorkBuddy AI 仅提供一次性试用领取，不支持每日签到。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "WorkBuddy AI 僅提供一次性試用領取，不支援每日簽到。"
+          }
+        }
+      }
+    },
+    "Runs on foreground entry for this account only when enabled. Resets at China time midnight; errors can be retried manually." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Runs on foreground entry for this account only when enabled. Resets at China time midnight; errors can be retried manually."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅在此账号启用且开启自动签到时，于 App 进入前台执行。按北京时间零点重置；失败后可手动重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "僅在此帳號啟用且開啟自動簽到時，於 App 進入前景執行。按北京時間零點重設；失敗後可手動重試。"
+          }
+        }
+      }
+    },
+    "WorkBuddy login expired. Please sign in again." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "WorkBuddy login expired. Please sign in again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "WorkBuddy 登录已失效，请重新登录。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "WorkBuddy 登入已失效，請重新登入。"
+          }
+        }
+      }
+    },
+    "WorkBuddy connection failed. Please retry." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "WorkBuddy connection failed. Please retry."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "WorkBuddy 连接失败，请重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "WorkBuddy 連線失敗，請重試。"
+          }
+        }
+      }
+    },
+    "WorkBuddy request failed. Please retry later." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "WorkBuddy request failed. Please retry later."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "WorkBuddy 请求失败，请稍后重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "WorkBuddy 請求失敗，請稍後重試。"
+          }
+        }
+      }
+    },
+    "WorkBuddy returned an invalid billing response." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "WorkBuddy returned an invalid billing response."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "WorkBuddy 返回的积分响应无效。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "WorkBuddy 回傳的積分回應無效。"
+          }
+        }
+      }
+    },
+    "Check-in has not been confirmed by the server. Refresh to verify." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check-in has not been confirmed by the server. Refresh to verify."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "服务器尚未确认签到状态，请刷新核实。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "伺服器尚未確認簽到狀態，請重新整理核實。"
+          }
+        }
+      }
+    },
     "" : {
 
     },
@@ -33639,6 +35832,7 @@
         }
       }
     },
+
     "Changed on both devices" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -118448,6 +120642,7 @@
         }
       }
     },
+
     "PropertyList Probe" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -134257,6 +136452,7 @@
         }
       }
     },
+
     "Retrying" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -134908,6 +137104,7 @@
         }
       }
     },
+
     "Revoked" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -154131,6 +156328,8 @@
         }
       }
     },
+
+
     "Spend limit" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -159710,6 +161909,7 @@
         }
       }
     },
+
     "Switch When They Finish" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -170825,6 +173025,8 @@
         }
       }
     },
+
+
     "The res_id is invalid. It only works with the App ID it was trained under." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -194091,6 +196293,7 @@
         }
       }
     },
+
     "Waiting — iCloud rate limit until %@" : {
       "extractionState" : "manual",
       "localizations" : {

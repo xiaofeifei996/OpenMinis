@@ -58,6 +58,71 @@ enum QuotaRefreshResult: Equatable {
     case unsupported
     case notConfigured(QuotaSubject.NotConfiguredReason)
     case capabilityFailed
+    /// Internal identity fence: callers must not reuse an earlier account's work.
+    case superseded
+}
+
+/// Pure identity rule shared by hot reads and post-await merge guards.
+enum QuotaCredentialFence {
+    static func accepts(validated: UInt64?, current: UInt64) -> Bool {
+        validated == current
+    }
+}
+
+/// Synchronous config epoch, including endpoint/enable/type ABA transitions.
+/// No QuotaStore initialization, persistence or credential access is needed.
+@MainActor
+enum NativeBalanceConfigurationGate {
+    private static var generations: [String: UUID] = [:]
+    static func generation(_ id: String) -> UUID {
+        if generations[id] == nil { generations[id] = UUID() }
+        return generations[id]!
+    }
+    static func apply(previous: [ProviderInstance], current: [ProviderInstance]) {
+        let before = Dictionary(previous.map { ($0.id, QuotaStore.descriptor(for: $0)) },
+                                uniquingKeysWith: { first, _ in first })
+        let after = Dictionary(current.map { ($0.id, QuotaStore.descriptor(for: $0)) },
+                               uniquingKeysWith: { first, _ in first })
+        for id in Set(before.keys).union(after.keys) {
+            guard before[id] != after[id] else { continue }
+            let changedDescriptors: [QuotaInstanceDescriptor] = [before[id], after[id]].compactMap { $0 }
+            let native = changedDescriptors.contains { descriptor in
+                switch descriptor.providerKind {
+                case .workBuddyChina, .workBuddyAI, .trae, .traeInternational: return true
+                default: return false
+                }
+            }
+            if native { generations[id] = UUID() }
+        }
+    }
+}
+
+/// Value fences, not retained validator closures. All checks are credential-free.
+enum NativeBalanceCredentialFence {
+    case workBuddy(WorkBuddyOAuthCredentialGate.Stamp)
+    case trae(TraeCheckInCredentialGate.Stamp, configuration: UUID)
+
+    var vendor: QuotaVendor {
+        switch self { case .workBuddy: return .workBuddy; case .trae: return .trae }
+    }
+    @MainActor func isCurrent(instanceId: String) -> Bool {
+        switch self {
+        case .workBuddy(let stamp):
+            return stamp.instanceId == instanceId && WorkBuddyOAuthCredentialGate.shared.isCurrent(stamp)
+        case .trae(let stamp, let configuration):
+            guard stamp.instanceId == instanceId, TraeCheckInCredentialGate.shared.isCurrent(stamp),
+                  let instance = ProviderConfigStore.shared.instance(for: instanceId) else { return false }
+            return TraeCheckInConfigurationGate.shared.generation(for: instance.traeCheckInConfiguration) == configuration
+        }
+    }
+}
+
+struct NativeBalanceObservation {
+    let id = UUID()
+    let descriptor: QuotaInstanceDescriptor
+    let credentialStamp: UInt64
+    let configuration: UUID
+    let nativeFence: NativeBalanceCredentialFence
 }
 
 @MainActor
@@ -84,7 +149,17 @@ final class QuotaStore: ObservableObject {
     /// showing its quota right now (`beginWatching` / `endWatching`).
     private var watchCounts: [String: Int] = [:]
 
-    private let singleFlight = QuotaSingleFlight<QuotaSubjectID, QuotaRefreshResult>()
+    // Never persisted: a disk mapping is not proof of the current credential.
+    private var validatedStamps: [String: UInt64] = [:]
+    private var validatedDescriptors: [String: QuotaInstanceDescriptor] = [:]
+    /// Survives detail visibility, but never identity/config/epoch changes or disk.
+    private var nativeObservations: [String: NativeBalanceObservation] = [:]
+    private struct FlightKey: Hashable {
+        let subjectId: QuotaSubjectID
+        let epoch: UInt64
+    }
+    private var subjectEpochs: [QuotaSubjectID: UInt64] = [:]
+    private let singleFlight = QuotaSingleFlight<FlightKey, QuotaRefreshResult>()
     /// Diagnostic: instances whose first observed header set was logged verbatim.
     private var loggedObservationInstances: Set<String> = []
     let freshnessPolicy = QuotaFreshnessPolicy()
@@ -108,28 +183,39 @@ final class QuotaStore: ObservableObject {
 
     func subjectId(for instanceId: String) -> QuotaSubjectID? {
         ensureLoaded()
-        return instanceSubjects[instanceId]
+        guard let sid = instanceSubjects[instanceId] else { return nil }
+        if sid.vendor.isTransientNativeBalance, !credentialIsValidated(instanceId) { return nil }
+        return sid
     }
 
-    func subject(_ id: QuotaSubjectID) -> QuotaSubject? { subjects[id] }
+    func subject(_ id: QuotaSubjectID) -> QuotaSubject? {
+        guard nativeSubjectIsReadable(id) else { return nil }
+        return subjects[id]
+    }
+
+    private func nativeSubjectIsReadable(_ id: QuotaSubjectID) -> Bool {
+        !id.vendor.isTransientNativeBalance || subjects[id]?.instanceIds.contains(where: credentialIsValidated) == true
+    }
 
     /// Each canonical pool of a subject exactly once, stable order.
     func pools(of subject: QuotaSubjectID) -> [QuotaPool] {
-        pools.values.filter { $0.subjectId == subject }.sorted { a, b in
+        guard nativeSubjectIsReadable(subject) else { return [] }
+        return pools.values.filter { $0.subjectId == subject }.sorted { a, b in
             if a.kind != b.kind { return Self.kindOrder(a.kind) < Self.kindOrder(b.kind) }
             return a.id.rawValue < b.id.rawValue
         }
     }
 
     func bindings(of subject: QuotaSubjectID) -> [QuotaPoolBinding] {
-        bindings.filter { pools[$0.poolKey]?.subjectId == subject }
+        guard nativeSubjectIsReadable(subject) else { return [] }
+        return bindings.filter { pools[$0.poolKey]?.subjectId == subject }
     }
 
     func isRefreshing(_ instanceId: String) -> Bool { refreshingInstanceIds.contains(instanceId) }
 
     /// Other instances resolving to the same account (for the "don't add them up" note).
     func sharingInstanceIds(for instanceId: String) -> [String] {
-        guard let sid = instanceSubjects[instanceId], let s = subjects[sid] else { return [] }
+        guard let sid = subjectId(for: instanceId), let s = subject(sid) else { return [] }
         return s.instanceIds.filter { $0 != instanceId }.sorted()
     }
 
@@ -137,6 +223,11 @@ final class QuotaStore: ObservableObject {
         ensureLoaded()
         let d = Self.descriptor(for: instance)
         let cap = QuotaAdapterRegistry.adapter(for: d).capability(for: d)
+        if QuotaVendorDetector.vendor(for: d).isTransientNativeBalance {
+            guard instance.isEnabled, credentialIsValidated(instance.id),
+                  let sid = instanceSubjects[instance.id], !pools(of: sid).isEmpty else { return .hidden }
+            return .pools(sid)
+        }
         guard cap.active else { return .unsupported(cap.unsupportedReason ?? .providerTypeUnsupported) }
         if !instance.isEnabled { return .hidden }
         if instanceNotes[instance.id] != nil { return .hidden }
@@ -178,6 +269,10 @@ final class QuotaStore: ObservableObject {
     /// manual mapping was removed from the product (2026-09-27).
     func modelView(instanceId: String, modelId: String, now: Date = Date()) -> ModelQuotaView {
         ensureLoaded()
+        guard credentialIsValidated(instanceId),
+              ProviderConfigStore.shared.instance(for: instanceId)?.isEnabled == true else {
+            return .empty(instanceId: instanceId, modelKey: modelId)
+        }
         return QuotaModelResolver.view(instanceId: instanceId, modelId: modelId, subjectId: instanceSubjects[instanceId],
                                        pools: pools, bindings: bindings, manualBindings: [], now: now,
                                        freshness: freshnessPolicy, thresholds: thresholds)
@@ -187,14 +282,60 @@ final class QuotaStore: ObservableObject {
     /// header tag (yellow = low, red = nothing left).
     func subjectLevel(instanceId: String, now: Date = Date()) -> QuotaLevel {
         ensureLoaded()
-        guard let sid = instanceSubjects[instanceId] else { return .normal }
+        guard let sid = subjectId(for: instanceId) else { return .normal }
         return QuotaLevelRules.level(pools(of: sid).map { (poolStatus($0, now: now), $0) })
+    }
+
+    /// Earliest local boundary at which a currently applicable figure can disappear.
+    /// Use the freshness policy itself: amounts include the <= six-hour boundary,
+    /// windows include reset (exclusive) and the <= one-hour boundary.
+    func nextModelViewExpiry(instanceId: String, modelId: String, now: Date = Date()) -> Date? {
+        let view = modelView(instanceId: instanceId, modelId: modelId, now: now)
+        return Self.nextExpiry(in: view.bound.compactMap { pools[$0.poolKey] }, now: now,
+                               freshness: freshnessPolicy)
+    }
+
+    static func nextExpiry(in pools: [QuotaPool], now: Date,
+                           freshness: QuotaFreshnessPolicy) -> Date? {
+        let epsilon: TimeInterval = 0.01
+        var deadlines: [Date] = []
+        for pool in pools {
+            if (pool.amounts != nil || pool.windows.isEmpty),
+               freshness.freshness(ofAmountsIn: pool, now: now) != .expired {
+                let ageExpiry = pool.observedAt.addingTimeInterval(freshness.activeAmountsStale + epsilon)
+                deadlines.append(pool.validBefore.map { min($0, ageExpiry) } ?? ageExpiry)
+            }
+            for window in pool.windows where freshness.freshness(of: window, now: now) != .expired {
+                let ageExpiry = window.observedAt.addingTimeInterval(freshness.activeWindowStale)
+                deadlines.append(min(window.resetsAt ?? ageExpiry, ageExpiry).addingTimeInterval(epsilon))
+            }
+        }
+        return deadlines.filter { $0 > now }.min()
+    }
+
+    private func credentialIsValidated(_ instanceId: String) -> Bool {
+        guard let current = ProviderConfigStore.shared.instance(for: instanceId),
+              validatedDescriptors[instanceId] == Self.descriptor(for: current) else { return false }
+        if instanceSubjects[instanceId]?.vendor.isTransientNativeBalance == true {
+            guard let ticket = nativeObservations[instanceId], nativeObservationIsCurrent(ticket) else { return false }
+        }
+        return QuotaCredentialFence.accepts(validated: validatedStamps[instanceId],
+            current: ProviderCredentialCache.shared.cheapCredentialStamp(for: instanceId))
+    }
+
+    /// Invalidate only this instance; a different instance sharing an API key
+    /// keeps its canonical pools and refresh gate. No Keychain read here.
+    private func discardChangedIdentity(_ instanceId: String) {
+        if validatedStamps[instanceId] != nil, !credentialIsValidated(instanceId) {
+            detach(instanceId: instanceId)
+            instanceNotes[instanceId] = nil
+        }
     }
 
     /// The pool that best represents the instance's account in one short line.
     func headline(instanceId: String, now: Date = Date()) -> (pool: QuotaPool, status: PoolStatus)? {
         ensureLoaded()
-        guard let sid = instanceSubjects[instanceId] else { return nil }
+        guard let sid = subjectId(for: instanceId) else { return nil }
         return QuotaHeadline.pick(pools(of: sid), now: now, freshness: freshnessPolicy, thresholds: thresholds)
     }
 
@@ -227,10 +368,18 @@ final class QuotaStore: ObservableObject {
     func refreshIfDue(instanceId: String, reason: String) {
         ensureLoaded()
         noteViewed(instanceId: instanceId)
+        discardChangedIdentity(instanceId)
         guard let instance = ProviderConfigStore.shared.instance(for: instanceId), instance.isEnabled else { return }
         let d = Self.descriptor(for: instance)
+        // Native balances keep observation-only adapters. Route their read-only
+        // transport BEFORE the generic capability guard; otherwise picker
+        // watchers silently stop without ever requesting a fresh balance.
+        if QuotaVendorDetector.vendor(for: d).isTransientNativeBalance {
+            NativeBalanceRefreshCoordinator.shared.refreshIfDue(instanceId: instanceId, reason: reason)
+            return
+        }
         guard QuotaAdapterRegistry.adapter(for: d).capability(for: d).active else { return }
-        if let sid = instanceSubjects[instanceId],
+        if credentialIsValidated(instanceId), let sid = instanceSubjects[instanceId],
            !QuotaRefreshGate.decide(subjects[sid]?.lastRefresh, now: Date(), forced: false,
                                     policy: Self.policy(for: sid.vendor)).isAllowed {
             return
@@ -253,23 +402,30 @@ final class QuotaStore: ObservableObject {
             return .notConfigured(.instanceDisabled)
         }
         let d = Self.descriptor(for: instance)
+        if QuotaVendorDetector.vendor(for: d).isTransientNativeBalance {
+            guard instance.isEnabled else { return note(instanceId, .instanceDisabled) }
+            discardChangedIdentity(instanceId)
+            return await NativeBalanceRefreshCoordinator.shared.refresh(instanceId: instanceId,
+                                                                         forced: forced, reason: reason)
+        }
         let adapter = QuotaAdapterRegistry.adapter(for: d)
         guard adapter.capability(for: d).active else { return .unsupported }
         guard instance.isEnabled else { return note(instanceId, .instanceDisabled) }
+        discardChangedIdentity(instanceId)
+        let initialStamp = ProviderCredentialCache.shared.cheapCredentialStamp(for: instanceId)
 
         // [T-quota-claude-subscription] An OAuth subscription is keyed by its
         // instance: the access token rotates on every refresh, so hashing it
         // would move the data to a new subject each time. Its token is only
         // fetched (possibly refreshed) once the gates below allow a request.
         let subjectId: QuotaSubjectID
+        var maskedKey = "OAuth"
         let credentialSource: @MainActor () async -> String?
         if adapter.vendor == .claudeSubscription {
             subjectId = Self.subscriptionSubject(vendor: adapter.vendor, instanceId: instanceId)
-            attach(instanceId: instanceId, to: subjectId, maskedKey: "OAuth")
             credentialSource = { try? await ClaudeOAuthManager.shared.validAccessToken(instanceId: instanceId) }
         } else if adapter.vendor == .codexSubscription {
             subjectId = Self.subscriptionSubject(vendor: adapter.vendor, instanceId: instanceId)
-            attach(instanceId: instanceId, to: subjectId, maskedKey: "OAuth")
             credentialSource = { try? await CodexOAuthManager.shared.validAccessToken(instanceId: instanceId) }
         } else if adapter.vendor == .kimiCode, d.isOAuth {
             // [ISS-031] Same token the Kimi Code chat requests use
@@ -277,7 +433,6 @@ final class QuotaStore: ObservableObject {
             // first, else the device-flow token (refreshed when due). Keyed by
             // instance: the device-flow token rotates.
             subjectId = Self.subscriptionSubject(vendor: adapter.vendor, instanceId: instanceId)
-            attach(instanceId: instanceId, to: subjectId, maskedKey: "OAuth")
             credentialSource = {
                 if let manual = ProviderKeychainHelper.loadOAuthString(instanceId: instanceId, account: "manual-oauth-token")?
                     .trimmingCharacters(in: .whitespacesAndNewlines), !manual.isEmpty {
@@ -288,8 +443,19 @@ final class QuotaStore: ObservableObject {
         } else {
             guard let credential = Self.credential(for: instance) else { return note(instanceId, .missingCredential) }
             subjectId = QuotaSubjectID(vendor: adapter.vendor, accountKey: QuotaAccountKey.derive(from: credential))
-            attach(instanceId: instanceId, to: subjectId, maskedKey: QuotaAccountKey.mask(credential))
+            maskedKey = QuotaAccountKey.mask(credential)
             credentialSource = { credential }
+            // Local validation is independent of permission to fetch. A persisted
+            // or shared API-key subject is safe only after deriving its current
+            // content-addressed identity, even while its network gate is closed.
+            guard ProviderCredentialCache.shared.cheapCredentialStamp(for: instanceId) == initialStamp
+                else { return .superseded }
+            attach(instanceId: instanceId, to: subjectId, maskedKey: maskedKey, stamp: initialStamp)
+        }
+        // An unvalidated persisted OAuth subject may belong to another account.
+        // API-key subjects are content-addressed and retain their canonical cache.
+        if maskedKey == "OAuth", validatedStamps[instanceId] == nil, instanceSubjects[instanceId] != nil {
+            detach(instanceId: instanceId)
         }
         if instanceNotes.removeValue(forKey: instanceId) != nil { changed(persist: false) }
         let policy = Self.policy(for: subjectId.vendor)
@@ -301,27 +467,59 @@ final class QuotaStore: ObservableObject {
             logger.info("[Quota] skip \(subjectId) — capability \(capKey) failed at \(rec.probedAt) (\(rec.detail ?? "-")), next probe after 24h or a user re-check")
             return .capabilityFailed
         }
-        if singleFlight.isRunning(subjectId) {
-            logger.info("[Quota] join in-flight fetch \(subjectId) reason=\(reason)")
-        } else {
+        let pendingKey = FlightKey(subjectId: subjectId, epoch: subjectEpochs[subjectId, default: 0])
+        if !singleFlight.isRunning(pendingKey) {
             let decision = QuotaRefreshGate.decide(subjects[subjectId]?.lastRefresh, now: now, forced: forced,
                                                    policy: policy, attended: attended)
             guard decision.isAllowed else { return .blocked(decision) }
         }
-        return await singleFlight.run(subjectId) { [weak self] in
-            guard let self else { return .unsupported }
-            guard let credential = await credentialSource() else {
-                logger.warning("[Quota] \(subjectId): no usable credential (OAuth signed out or refresh failed)")
-                return self.note(instanceId, .missingCredential)
-            }
-            return await self.performFetch(adapter: adapter, descriptor: d, subjectId: subjectId,
-                                           credential: credential, forced: forced, reason: reason)
+
+        // validAccessToken can itself save a rotated token and bump the stamp.
+        // Read at most twice; bind only a stable post-await identity. API keys
+        // captured above cannot be retried as OAuth credentials.
+        var stamp = initialStamp
+        var credential = await credentialSource()
+        if ProviderCredentialCache.shared.cheapCredentialStamp(for: instanceId) != stamp {
+            guard maskedKey == "OAuth" else { return .superseded }
+            stamp = ProviderCredentialCache.shared.cheapCredentialStamp(for: instanceId)
+            credential = await credentialSource()
         }
+        guard ProviderCredentialCache.shared.cheapCredentialStamp(for: instanceId) == stamp,
+              let current = ProviderConfigStore.shared.instance(for: instanceId), current.isEnabled,
+              Self.descriptor(for: current) == d else { return .superseded }
+        discardChangedIdentity(instanceId)
+        guard let credential else { return note(instanceId, .missingCredential) }
+        attach(instanceId: instanceId, to: subjectId, maskedKey: maskedKey, stamp: stamp)
+        let flightKey = FlightKey(subjectId: subjectId, epoch: subjectEpochs[subjectId, default: 0])
+        let result = await singleFlight.run(flightKey) { [weak self] in
+            guard let self else { return .unsupported }
+            guard self.fetchIsCurrent(instanceId: instanceId, stamp: stamp, flightKey: flightKey, descriptor: d)
+                else { return .superseded }
+            return await self.performFetch(adapter: adapter, descriptor: d, subjectId: subjectId,
+                                           credential: credential, stamp: stamp, flightKey: flightKey,
+                                           forced: forced, reason: reason)
+        }
+        // A joining instance may have changed while awaiting someone else's task.
+        guard fetchIsCurrent(instanceId: instanceId, stamp: stamp, flightKey: flightKey, descriptor: d)
+            else { return .superseded }
+        return result
+    }
+
+    private func fetchIsCurrent(instanceId: String, stamp: UInt64, flightKey: FlightKey,
+                                descriptor: QuotaInstanceDescriptor) -> Bool {
+        guard QuotaCredentialFence.accepts(validated: stamp,
+                current: ProviderCredentialCache.shared.cheapCredentialStamp(for: instanceId)),
+              validatedStamps[instanceId] == stamp,
+              instanceSubjects[instanceId] == flightKey.subjectId,
+              subjectEpochs[flightKey.subjectId, default: 0] == flightKey.epoch,
+              let current = ProviderConfigStore.shared.instance(for: instanceId), current.isEnabled
+            else { return false }
+        return Self.descriptor(for: current) == descriptor
     }
 
     private func performFetch(adapter: any ProviderQuotaAdapter, descriptor d: QuotaInstanceDescriptor,
-                              subjectId: QuotaSubjectID, credential: String, forced: Bool,
-                              reason: String) async -> QuotaRefreshResult {
+                              subjectId: QuotaSubjectID, credential: String, stamp: UInt64, flightKey: FlightKey,
+                              forced: Bool, reason: String) async -> QuotaRefreshResult {
         let instanceIds = subjects[subjectId]?.instanceIds ?? [d.instanceId]
         refreshingInstanceIds.formUnion(instanceIds)
         defer { refreshingInstanceIds.subtract(instanceIds) }
@@ -367,12 +565,16 @@ final class QuotaStore: ObservableObject {
                 try await adapter.fetch(ctx)
             }
         } catch {
+            guard fetchIsCurrent(instanceId: d.instanceId, stamp: stamp, flightKey: flightKey, descriptor: d)
+                else { return .superseded }
             let fe = (error as? QuotaFetchError)
                 ?? QuotaFetchError(kind: .network, detail: "\((error as NSError).domain) \((error as NSError).code)")
             return recordFailure(fe, adapterId: adapter.adapterId, subjectId: subjectId,
                                  capKey: d.capabilityKey, forced: forced)
         }
 
+        guard fetchIsCurrent(instanceId: d.instanceId, stamp: stamp, flightKey: flightKey, descriptor: d)
+            else { return .superseded }
         let now = Date()
         QuotaMerge.ingest(outcome.snapshot, authoritative: outcome.isComplete, pools: &pools, bindings: &bindings)
         var subject = subjects[subjectId] ?? Self.newSubject(subjectId)
@@ -450,8 +652,12 @@ final class QuotaStore: ObservableObject {
 
     /// Point the instance at `subjectId`; when its key changed, leave the old
     /// subject and drop it (with its pools) once no instance uses it.
-    private func attach(instanceId: String, to subjectId: QuotaSubjectID, maskedKey: String) {
-        var changedAny = false
+    private func attach(instanceId: String, to subjectId: QuotaSubjectID, maskedKey: String, stamp: UInt64) {
+        guard let current = ProviderConfigStore.shared.instance(for: instanceId) else { return }
+        let descriptor = Self.descriptor(for: current)
+        var changedAny = validatedStamps[instanceId] != stamp || validatedDescriptors[instanceId] != descriptor
+        validatedStamps[instanceId] = stamp
+        validatedDescriptors[instanceId] = descriptor
         if let old = instanceSubjects[instanceId], old != subjectId {
             removeInstance(instanceId, from: old)
             changedAny = true
@@ -471,6 +677,8 @@ final class QuotaStore: ObservableObject {
     }
 
     private func detach(instanceId: String) {
+        validatedStamps[instanceId] = nil
+        validatedDescriptors[instanceId] = nil
         guard let old = instanceSubjects.removeValue(forKey: instanceId) else { return }
         removeInstance(instanceId, from: old)
         changed()
@@ -480,6 +688,8 @@ final class QuotaStore: ObservableObject {
         guard var s = subjects[sid] else { return }
         s.instanceIds.remove(instanceId)
         if s.instanceIds.isEmpty {
+            // Never reuse an old task when a stable OAuth subject is reattached.
+            subjectEpochs[sid, default: 0] &+= 1
             subjects[sid] = nil
             let gone = Set(pools.values.filter { $0.subjectId == sid }.map(\.id))
             for k in gone { pools[k] = nil }
@@ -495,6 +705,55 @@ final class QuotaStore: ObservableObject {
     private func pruneDeletedInstances() {
         let live = Set(ProviderConfigStore.shared.instances.map(\.id))
         for id in instanceSubjects.keys where !live.contains(id) { detach(instanceId: id) }
+    }
+
+    // MARK: - Passive native remaining balances
+
+    /// Call at the actual existing balance send boundary, AFTER token acquisition
+    /// and native identity validation. Never stamp an old record at response time.
+    func beginNativeBalanceObservation(instanceId: String,
+                                       fence: NativeBalanceCredentialFence) -> NativeBalanceObservation? {
+        ensureLoaded()
+        invalidateNativeBalance(instanceId: instanceId)
+        guard let instance = ProviderConfigStore.shared.instance(for: instanceId), instance.isEnabled,
+              instance.credentialType == .oauth, fence.isCurrent(instanceId: instanceId) else { return nil }
+        let descriptor = Self.descriptor(for: instance)
+        guard QuotaVendorDetector.vendor(for: descriptor) == fence.vendor else { return nil }
+        let ticket = NativeBalanceObservation(descriptor: descriptor,
+            credentialStamp: ProviderCredentialCache.shared.cheapCredentialStamp(for: instanceId),
+            configuration: NativeBalanceConfigurationGate.generation(instanceId), nativeFence: fence)
+        nativeObservations[instanceId] = ticket
+        return ticket
+    }
+
+    private func nativeObservationIsCurrent(_ ticket: NativeBalanceObservation) -> Bool {
+        let id = ticket.descriptor.instanceId
+        guard nativeObservations[id]?.id == ticket.id,
+              NativeBalanceConfigurationGate.generation(id) == ticket.configuration,
+              ProviderCredentialCache.shared.cheapCredentialStamp(for: id) == ticket.credentialStamp,
+              let current = ProviderConfigStore.shared.instance(for: id), current.isEnabled,
+              Self.descriptor(for: current) == ticket.descriptor else { return false }
+        return ticket.nativeFence.isCurrent(instanceId: id)
+    }
+
+    /// Invalid input/HTTP/native failure leaves no previous success visible.
+    /// Superseded replies cannot erase a newer flight's observation.
+    func observeNativeBalance(_ ticket: NativeBalanceObservation, remaining: Double?, validBefore: Date? = nil) {
+        let id = ticket.descriptor.instanceId
+        guard nativeObservationIsCurrent(ticket) else { return }
+        guard let snapshot = NativeRemainingQuotaSnapshot.make(vendor: ticket.nativeFence.vendor,
+            instanceId: id, remaining: remaining, now: Date(), validBefore: validBefore) else {
+            invalidateNativeBalance(instanceId: id)
+            return
+        }
+        attach(instanceId: id, to: snapshot.subjectId, maskedKey: "OAuth", stamp: ticket.credentialStamp)
+        QuotaMerge.ingest(snapshot, authoritative: true, pools: &pools, bindings: &bindings)
+        changed(persist: false)
+    }
+
+    func invalidateNativeBalance(instanceId: String) {
+        nativeObservations[instanceId] = nil
+        if instanceSubjects[instanceId]?.vendor.isTransientNativeBalance == true { detach(instanceId: instanceId) }
     }
 
     // MARK: - Passive observation (response headers)
@@ -517,9 +776,11 @@ final class QuotaStore: ObservableObject {
     /// again within the 5-minute window.
     /// Also used for Codex replies ([T-quota-codex-subscription]): `vendor`
     /// says which parser applies.
-    func observeSubscriptionHeaders(instanceId: String, vendor: QuotaVendor, headers: [String: String]) {
+    func observeSubscriptionHeaders(instanceId: String, vendor: QuotaVendor, headers: [String: String],
+                                    credentialStamp: UInt64) {
         ensureLoaded()
-        guard let instance = ProviderConfigStore.shared.instance(for: instanceId), instance.isEnabled,
+        guard ProviderCredentialCache.shared.cheapCredentialStamp(for: instanceId) == credentialStamp,
+              let instance = ProviderConfigStore.shared.instance(for: instanceId), instance.isEnabled,
               QuotaVendorDetector.vendor(for: Self.descriptor(for: instance)) == vendor else { return }
         if loggedObservationInstances.insert(instanceId).inserted {
             // Header names and values only (usage fractions, reset times, status);
@@ -527,6 +788,7 @@ final class QuotaStore: ObservableObject {
             let line = headers.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
             logger.info("[Quota][SubscriptionHeaders] first observation vendor=\(vendor.rawValue) instance=\(instanceId.prefix(8)) \(line)")
         }
+        let stamp = credentialStamp
         let subjectId = Self.subscriptionSubject(vendor: vendor, instanceId: instanceId)
         let now = Date()
         let parsed: UpstreamQuotaSnapshot?
@@ -539,7 +801,13 @@ final class QuotaStore: ObservableObject {
             parsed = nil
         }
         guard let snapshot = parsed else { return }
-        attach(instanceId: instanceId, to: subjectId, maskedKey: "OAuth")
+        discardChangedIdentity(instanceId)
+        // Matching headers may initialize this launch's epoch, but must not
+        // merge into an unvalidated persisted account's partial window cache.
+        if !credentialIsValidated(instanceId), instanceSubjects[instanceId] != nil {
+            detach(instanceId: instanceId)
+        }
+        attach(instanceId: instanceId, to: subjectId, maskedKey: "OAuth", stamp: stamp)
         QuotaMerge.ingest(snapshot, authoritative: false, pools: &pools, bindings: &bindings)
         var subject = subjects[subjectId] ?? Self.newSubject(subjectId)
         subject.lastRefresh = QuotaRefreshGate.recordObservation(subject.lastRefresh, now: now,
@@ -581,6 +849,7 @@ final class QuotaStore: ObservableObject {
     }
 
     private func becameActive() {
+        NativeBalanceRefreshCoordinator.shared.becameActive()
         foregroundTask?.cancel()
         foregroundTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(Self.postForegroundSettle * 1_000_000_000))
@@ -595,6 +864,10 @@ final class QuotaStore: ObservableObject {
     }
 
     private func credentialsChanged() {
+        // $authRevision is willSet; this method is called in a MainActor task.
+        // A token refreshed by credentialSource may already be validated: do not
+        // detach that new identity or trigger a second fetch for the same stamp.
+        for id in Array(instanceSubjects.keys) { discardChangedIdentity(id) }
         instanceNotes.removeAll()
         changed(persist: false)
         let now = Date()
@@ -608,6 +881,7 @@ final class QuotaStore: ObservableObject {
     }
 
     private func resignedActive() {
+        NativeBalanceRefreshCoordinator.shared.resignedActive()
         foregroundTask?.cancel()
         foregroundTask = nil
         flushPersist()
@@ -620,14 +894,23 @@ final class QuotaStore: ObservableObject {
     private func refreshDue(reason: String) async {
         let now = Date()
         let candidates = ProviderConfigStore.shared.instances.filter { instance in
+            discardChangedIdentity(instance.id)
             guard instance.isEnabled else { return false }
             // Known to have no credential: nothing to send until a key is added
             // (credentialsChanged clears the note).
             guard instanceNotes[instance.id] == nil else { return false }
             let d = Self.descriptor(for: instance)
+            if QuotaVendorDetector.vendor(for: d).isTransientNativeBalance {
+                // Do not wake every native account on every foreground tick.
+                // Only a visible watcher or an instance recently viewed is
+                // selected; chat consumption has its own fenced dirty trigger.
+                let recent = lastViewed[instance.id].map { now.timeIntervalSince($0) < Self.recentUseWindow } ?? false
+                return NativeBalanceRequestContext.make(instance: instance) != nil
+                    && (isWatched(instance.id) || recent)
+            }
             guard QuotaAdapterRegistry.adapter(for: d).capability(for: d).active else { return false }
             // Skip without a Keychain read when the known subject is not due.
-            if let sid = instanceSubjects[instance.id],
+            if credentialIsValidated(instance.id), let sid = instanceSubjects[instance.id],
                !QuotaRefreshGate.decide(subjects[sid]?.lastRefresh, now: now, forced: false,
                                         policy: Self.policy(for: sid.vendor),
                                         attended: isWatched(instance.id)).isAllowed {
@@ -793,8 +1076,25 @@ final class QuotaStore: ObservableObject {
 /// calling thread and allocates nothing unless the response carries unified
 /// rate-limit headers; only then hops to the main actor.
 enum QuotaObservationSink {
-    static func recordAnthropicResponse(instanceId: String?, response: HTTPURLResponse) {
-        guard let instanceId else { return }
+    /// Bracket credential acquisition, not response delivery. Token rotation can
+    /// change the epoch inside the provider: re-read once under the new epoch.
+    /// If identity keeps changing, keep chat working but omit that observation;
+    /// never relabel a possibly old token with the latest response-time epoch.
+    static func credentialForRequest(instanceId: String?, provider: () async throws -> String)
+        async throws -> (token: String, stamp: UInt64?) {
+        guard let instanceId else { return (try await provider(), nil) }
+        let cache = ProviderCredentialCache.shared
+        var stamp = cache.cheapCredentialStamp(for: instanceId)
+        var token = try await provider()
+        if cache.cheapCredentialStamp(for: instanceId) != stamp {
+            stamp = cache.cheapCredentialStamp(for: instanceId)
+            token = try await provider()
+        }
+        return (token, cache.cheapCredentialStamp(for: instanceId) == stamp ? stamp : nil)
+    }
+
+    static func recordAnthropicResponse(instanceId: String?, credentialStamp: UInt64?, response: HTTPURLResponse) {
+        guard let instanceId, let credentialStamp else { return }
         var found: [String: String]?
         for (k, v) in response.allHeaderFields {
             guard let key = (k as? String)?.lowercased(), key.hasPrefix("anthropic-ratelimit-") else { continue }
@@ -805,13 +1105,13 @@ enum QuotaObservationSink {
               headers.keys.contains(where: { $0.hasPrefix(ClaudeSubscriptionQuotaAdapter.headerPrefix) }) else { return }
         Task { @MainActor in
             QuotaStore.shared.observeSubscriptionHeaders(instanceId: instanceId, vendor: .claudeSubscription,
-                                                         headers: headers)
+                                                         headers: headers, credentialStamp: credentialStamp)
         }
     }
 
     /// [T-quota-codex-subscription] Codex replies (OpenAIProvider.streamRaw).
-    static func recordCodexResponse(instanceId: String?, response: HTTPURLResponse) {
-        guard let instanceId else { return }
+    static func recordCodexResponse(instanceId: String?, credentialStamp: UInt64?, response: HTTPURLResponse) {
+        guard let instanceId, let credentialStamp else { return }
         var found: [String: String]?
         for (k, v) in response.allHeaderFields {
             guard let key = (k as? String)?.lowercased(), key.hasPrefix(CodexSubscriptionQuotaAdapter.headerPrefix) else { continue }
@@ -821,7 +1121,7 @@ enum QuotaObservationSink {
         guard let headers = found, headers.keys.contains(where: { $0.hasSuffix("-used-percent") }) else { return }
         Task { @MainActor in
             QuotaStore.shared.observeSubscriptionHeaders(instanceId: instanceId, vendor: .codexSubscription,
-                                                         headers: headers)
+                                                         headers: headers, credentialStamp: credentialStamp)
         }
     }
 }

@@ -458,6 +458,7 @@
 		E5QTA03B /* QuotaAdapters.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5QTA03F /* QuotaAdapters.swift */; };
 		E5QTA04B /* QuotaPersistence.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5QTA04F /* QuotaPersistence.swift */; };
 		E5QTA05B /* QuotaStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5QTA05F /* QuotaStore.swift */; };
+		E5QTA09B /* NativeBalanceRefreshCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5QTA09F /* NativeBalanceRefreshCoordinator.swift */; };
 		E5QTA06B /* ProviderQuotaSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5QTA06F /* ProviderQuotaSection.swift */; };
 		E5QTA07B /* QuotaPickerHints.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5QTA07F /* QuotaPickerHints.swift */; };
 		E5QTA08B /* QuotaDetailSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5QTA08F /* QuotaDetailSheet.swift */; };
@@ -670,6 +671,39 @@
 		RCL000119 /* BackupHistoryDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = RCL000219 /* BackupHistoryDetailView.swift */; };
 		RCL000120 /* BackupCategoryIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = RCL000220 /* BackupCategoryIcon.swift */; };
 		RCL000121 /* BackupHUD.swift in Sources */ = {isa = PBXBuildFile; fileRef = RCL000221 /* BackupHUD.swift */; };
+		D0A0B0C0D0E0F00100000001 /* WorkBuddyChinaOAuthFlow.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A0B0C0D0E0F00100000002 /* WorkBuddyChinaOAuthFlow.swift */; };
+		D0A0B0C0D0E0F00200000001 /* WorkBuddyChinaOAuthManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A0B0C0D0E0F00200000002 /* WorkBuddyChinaOAuthManager.swift */; };
+		D0A0B0C0D0E0F00300000001 /* RaccoonOAuthFlow.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A0B0C0D0E0F00300000002 /* RaccoonOAuthFlow.swift */; };
+		D0A0B0C0D0E0F00400000001 /* RaccoonOAuthManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A0B0C0D0E0F00400000002 /* RaccoonOAuthManager.swift */; };
+		D0A0B0C0D0E0F00300000031 /* RaccoonDeviceBinding.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A0B0C0D0E0F00300000032 /* RaccoonDeviceBinding.swift */; };
+		D0A0B0C0D0E0F00300000021 /* RaccoonAccountGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A0B0C0D0E0F00300000022 /* RaccoonAccountGate.swift */; };
+		D0A0B0C0D0E0F00300000011 /* RaccoonDeviceIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A0B0C0D0E0F00300000012 /* RaccoonDeviceIdentity.swift */; };
+		D0A0B0C0D0E0F00500000001 /* AutoClawAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A0B0C0D0E0F00500000002 /* AutoClawAPI.swift */; };
+		D0A0B0C0D0E0F00600000001 /* AutoClawAccountManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A0B0C0D0E0F00600000002 /* AutoClawAccountManager.swift */; };
+		D0A0B0C0D0E0F00700000001 /* AutoClawLoginSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A0B0C0D0E0F00700000002 /* AutoClawLoginSheet.swift */; };
+		D0A0B0C0D0E0F01000000001 /* TraeAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A0B0C0D0E0F01000000002 /* TraeAPI.swift */; };
+		D0A0B0C0D0E0F01100000001 /* TraeSignIn.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A0B0C0D0E0F01100000002 /* TraeSignIn.swift */; };
+		D0A0B0C0D0E0F01200000001 /* TraeAccountManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A0B0C0D0E0F01200000002 /* TraeAccountManager.swift */; };
+		D0A0B0C0D0E0F01300000001 /* TraeStreamDialect.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A0B0C0D0E0F01300000002 /* TraeStreamDialect.swift */; };
+		D0A0B0C0D0E0F01600000001 /* TraeRemoteWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A0B0C0D0E0F01600000002 /* TraeRemoteWire.swift */; };
+		D0A0B0C0D0E0F01700000001 /* TraeRemoteAgentProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A0B0C0D0E0F01700000002 /* TraeRemoteAgentProvider.swift */; };
+		D0A0B0C0D0E0F01800000001 /* TraeRemoteProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A0B0C0D0E0F01800000002 /* TraeRemoteProvider.swift */; };
+		D0A0B0C0D0E0F01400000001 /* WorkBuddyRegion.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A0B0C0D0E0F01400000002 /* WorkBuddyRegion.swift */; };
+		D0A0B0C0D0E0F02000000001 /* WorkBuddyCheckInEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A0B0C0D0E0F02000000002 /* WorkBuddyCheckInEngine.swift */; };
+		D0A0B0C0D0E0F02600000001 /* WorkBuddyCreditSummary.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A0B0C0D0E0F02600000002 /* WorkBuddyCreditSummary.swift */; };
+		D0A0B0C0D0E0F02500000001 /* WorkBuddyCheckInAccountCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A0B0C0D0E0F02500000002 /* WorkBuddyCheckInAccountCache.swift */; };
+		D0A0B0C0D0E0F02100000001 /* WorkBuddyCheckInStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A0B0C0D0E0F02100000002 /* WorkBuddyCheckInStore.swift */; };
+		D0A0B0C0D0E0F02200000001 /* WorkBuddyCheckInSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A0B0C0D0E0F02200000002 /* WorkBuddyCheckInSection.swift */; };
+		D0A0B0C0D0E0F02400000001 /* WorkBuddyCheckInOAuthError.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A0B0C0D0E0F02400000002 /* WorkBuddyCheckInOAuthError.swift */; };
+		D0A0B0C0D0E0F02300000001 /* WorkBuddyOAuthCredentialGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A0B0C0D0E0F02300000002 /* WorkBuddyOAuthCredentialGate.swift */; };
+		D0A0B0C0D0E0F03000000001 /* TraeCheckInProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A0B0C0D0E0F03000000002 /* TraeCheckInProtocol.swift */; };
+		D0A0B0C0D0E0F03100000001 /* TraeCheckInEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A0B0C0D0E0F03100000002 /* TraeCheckInEngine.swift */; };
+		D0A0B0C0D0E0F03200000001 /* TraeCheckInCredentialGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A0B0C0D0E0F03200000002 /* TraeCheckInCredentialGate.swift */; };
+		D0A0B0C0D0E0F03300000001 /* TraeCheckInStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A0B0C0D0E0F03300000002 /* TraeCheckInStore.swift */; };
+		D0A0B0C0D0E0F03500000001 /* TraeCheckInConfigurationGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A0B0C0D0E0F03500000002 /* TraeCheckInConfigurationGate.swift */; };
+		D0A0B0C0D0E0F03400000001 /* TraeCheckInSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A0B0C0D0E0F03400000002 /* TraeCheckInSection.swift */; };
+		D0A0B0C0D0E0F03600000001 /* TraeCreditSummary.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A0B0C0D0E0F03600000002 /* TraeCreditSummary.swift */; };
+		D0A0B0C0D0E0F03700000001 /* TraeCreditRefreshEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A0B0C0D0E0F03700000002 /* TraeCreditRefreshEngine.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -1339,6 +1373,7 @@
 		E5QTA03F /* QuotaAdapters.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuotaAdapters.swift; sourceTree = "<group>"; };
 		E5QTA04F /* QuotaPersistence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuotaPersistence.swift; sourceTree = "<group>"; };
 		E5QTA05F /* QuotaStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuotaStore.swift; sourceTree = "<group>"; };
+		E5QTA09F /* NativeBalanceRefreshCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeBalanceRefreshCoordinator.swift; sourceTree = "<group>"; };
 		E5QTA06F /* ProviderQuotaSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderQuotaSection.swift; sourceTree = "<group>"; };
 		E5QTA07F /* QuotaPickerHints.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuotaPickerHints.swift; sourceTree = "<group>"; };
 		E5QTA08F /* QuotaDetailSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuotaDetailSheet.swift; sourceTree = "<group>"; };
@@ -1550,6 +1585,39 @@
 		RCL000219 /* BackupHistoryDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupHistoryDetailView.swift; sourceTree = "<group>"; };
 		RCL000220 /* BackupCategoryIcon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupCategoryIcon.swift; sourceTree = "<group>"; };
 		RCL000221 /* BackupHUD.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupHUD.swift; sourceTree = "<group>"; };
+		D0A0B0C0D0E0F00100000002 /* WorkBuddyChinaOAuthFlow.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = WorkBuddyChinaOAuthFlow.swift; sourceTree = "<group>"; };
+		D0A0B0C0D0E0F00200000002 /* WorkBuddyChinaOAuthManager.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = WorkBuddyChinaOAuthManager.swift; sourceTree = "<group>"; };
+		D0A0B0C0D0E0F00300000002 /* RaccoonOAuthFlow.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = RaccoonOAuthFlow.swift; sourceTree = "<group>"; };
+		D0A0B0C0D0E0F00400000002 /* RaccoonOAuthManager.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = RaccoonOAuthManager.swift; sourceTree = "<group>"; };
+		D0A0B0C0D0E0F00300000032 /* RaccoonDeviceBinding.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = RaccoonDeviceBinding.swift; sourceTree = "<group>"; };
+		D0A0B0C0D0E0F00300000022 /* RaccoonAccountGate.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = RaccoonAccountGate.swift; sourceTree = "<group>"; };
+		D0A0B0C0D0E0F00300000012 /* RaccoonDeviceIdentity.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = RaccoonDeviceIdentity.swift; sourceTree = "<group>"; };
+		D0A0B0C0D0E0F00500000002 /* AutoClawAPI.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AutoClawAPI.swift; sourceTree = "<group>"; };
+		D0A0B0C0D0E0F00600000002 /* AutoClawAccountManager.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AutoClawAccountManager.swift; sourceTree = "<group>"; };
+		D0A0B0C0D0E0F00700000002 /* AutoClawLoginSheet.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AutoClawLoginSheet.swift; sourceTree = "<group>"; };
+		D0A0B0C0D0E0F01000000002 /* TraeAPI.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TraeAPI.swift; sourceTree = "<group>"; };
+		D0A0B0C0D0E0F01100000002 /* TraeSignIn.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TraeSignIn.swift; sourceTree = "<group>"; };
+		D0A0B0C0D0E0F01200000002 /* TraeAccountManager.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TraeAccountManager.swift; sourceTree = "<group>"; };
+		D0A0B0C0D0E0F01300000002 /* TraeStreamDialect.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TraeStreamDialect.swift; sourceTree = "<group>"; };
+		D0A0B0C0D0E0F01600000002 /* TraeRemoteWire.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TraeRemoteWire.swift; sourceTree = "<group>"; };
+		D0A0B0C0D0E0F01700000002 /* TraeRemoteAgentProvider.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TraeRemoteAgentProvider.swift; sourceTree = "<group>"; };
+		D0A0B0C0D0E0F01800000002 /* TraeRemoteProvider.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TraeRemoteProvider.swift; sourceTree = "<group>"; };
+		D0A0B0C0D0E0F01400000002 /* WorkBuddyRegion.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = WorkBuddyRegion.swift; sourceTree = "<group>"; };
+		D0A0B0C0D0E0F02000000002 /* WorkBuddyCheckInEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkBuddyCheckInEngine.swift; sourceTree = "<group>"; };
+		D0A0B0C0D0E0F02600000002 /* WorkBuddyCreditSummary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkBuddyCreditSummary.swift; sourceTree = "<group>"; };
+		D0A0B0C0D0E0F02500000002 /* WorkBuddyCheckInAccountCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkBuddyCheckInAccountCache.swift; sourceTree = "<group>"; };
+		D0A0B0C0D0E0F02100000002 /* WorkBuddyCheckInStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkBuddyCheckInStore.swift; sourceTree = "<group>"; };
+		D0A0B0C0D0E0F02200000002 /* WorkBuddyCheckInSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkBuddyCheckInSection.swift; sourceTree = "<group>"; };
+		D0A0B0C0D0E0F02400000002 /* WorkBuddyCheckInOAuthError.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkBuddyCheckInOAuthError.swift; sourceTree = "<group>"; };
+		D0A0B0C0D0E0F02300000002 /* WorkBuddyOAuthCredentialGate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkBuddyOAuthCredentialGate.swift; sourceTree = "<group>"; };
+		D0A0B0C0D0E0F03000000002 /* TraeCheckInProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TraeCheckInProtocol.swift; sourceTree = "<group>"; };
+		D0A0B0C0D0E0F03100000002 /* TraeCheckInEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TraeCheckInEngine.swift; sourceTree = "<group>"; };
+		D0A0B0C0D0E0F03200000002 /* TraeCheckInCredentialGate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TraeCheckInCredentialGate.swift; sourceTree = "<group>"; };
+		D0A0B0C0D0E0F03300000002 /* TraeCheckInStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TraeCheckInStore.swift; sourceTree = "<group>"; };
+		D0A0B0C0D0E0F03500000002 /* TraeCheckInConfigurationGate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TraeCheckInConfigurationGate.swift; sourceTree = "<group>"; };
+		D0A0B0C0D0E0F03400000002 /* TraeCheckInSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TraeCheckInSection.swift; sourceTree = "<group>"; };
+		D0A0B0C0D0E0F03600000002 /* TraeCreditSummary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TraeCreditSummary.swift; sourceTree = "<group>"; };
+		D0A0B0C0D0E0F03700000002 /* TraeCreditRefreshEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TraeCreditRefreshEngine.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -1902,6 +1970,10 @@
 				E7A000030 /* OpenRouter */,
 				EXA000030 /* xAI */,
 				42A3821DABA8773E8A5BA57E /* Voice */,
+				D0A0B0C0D0E0F00100000003 /* WorkBuddy */,
+				D0A0B0C0D0E0F00300000003 /* Raccoon */,
+				D0A0B0C0D0E0F00500000003 /* AutoClaw */,
+				D0A0B0C0D0E0F01300000003 /* Trae */,
 				4D414606B55E06F1B13787D7 /* ProviderRowCredentialCache.swift */,
 			);
 			path = Providers;
@@ -2346,6 +2418,7 @@
 				E5QTA03F /* QuotaAdapters.swift */,
 				E5QTA04F /* QuotaPersistence.swift */,
 				E5QTA05F /* QuotaStore.swift */,
+				E5QTA09F /* NativeBalanceRefreshCoordinator.swift */,
 			);
 			path = Quota;
 			sourceTree = "<group>";
@@ -2802,6 +2875,7 @@
 			children = (
 				E5D00032 /* AddProviderView.swift */,
 				E5KIMIUI2 /* KimiDeviceLoginSheet.swift */,
+				D0A0B0C0D0E0F00700000002 /* AutoClawLoginSheet.swift */,
 				E5D00038 /* AgentLoopModelsView.swift */,
 				E5D00034 /* ModelGroupDetailView.swift */,
 				E5D00033 /* ModelGroupsView.swift */,
@@ -2873,6 +2947,66 @@
 				F1VMCP04 /* SessionMCPsView.swift */,
 			);
 			path = MCP;
+			sourceTree = "<group>";
+		};
+		D0A0B0C0D0E0F00100000003 /* WorkBuddy */ = {
+			isa = PBXGroup;
+			children = (
+				D0A0B0C0D0E0F00100000002 /* WorkBuddyChinaOAuthFlow.swift */,
+				D0A0B0C0D0E0F00200000002 /* WorkBuddyChinaOAuthManager.swift */,
+				D0A0B0C0D0E0F01400000002 /* WorkBuddyRegion.swift */,
+				D0A0B0C0D0E0F02200000002 /* WorkBuddyCheckInSection.swift */,
+				D0A0B0C0D0E0F02400000002 /* WorkBuddyCheckInOAuthError.swift */,
+				D0A0B0C0D0E0F02300000002 /* WorkBuddyOAuthCredentialGate.swift */,
+				D0A0B0C0D0E0F02100000002 /* WorkBuddyCheckInStore.swift */,
+				D0A0B0C0D0E0F02000000002 /* WorkBuddyCheckInEngine.swift */,
+				D0A0B0C0D0E0F02600000002 /* WorkBuddyCreditSummary.swift */,
+				D0A0B0C0D0E0F02500000002 /* WorkBuddyCheckInAccountCache.swift */,
+			);
+			path = WorkBuddy;
+			sourceTree = "<group>";
+		};
+		D0A0B0C0D0E0F00300000003 /* Raccoon */ = {
+			isa = PBXGroup;
+			children = (
+				D0A0B0C0D0E0F00300000002 /* RaccoonOAuthFlow.swift */,
+				D0A0B0C0D0E0F00400000002 /* RaccoonOAuthManager.swift */,
+				D0A0B0C0D0E0F00300000032 /* RaccoonDeviceBinding.swift */,
+				D0A0B0C0D0E0F00300000022 /* RaccoonAccountGate.swift */,
+				D0A0B0C0D0E0F00300000012 /* RaccoonDeviceIdentity.swift */,
+			);
+			path = Raccoon;
+			sourceTree = "<group>";
+		};
+		D0A0B0C0D0E0F01300000003 /* Trae */ = {
+			isa = PBXGroup;
+			children = (
+				D0A0B0C0D0E0F01000000002 /* TraeAPI.swift */,
+				D0A0B0C0D0E0F03500000002 /* TraeCheckInConfigurationGate.swift */,
+				D0A0B0C0D0E0F03400000002 /* TraeCheckInSection.swift */,
+				D0A0B0C0D0E0F03300000002 /* TraeCheckInStore.swift */,
+				D0A0B0C0D0E0F03200000002 /* TraeCheckInCredentialGate.swift */,
+				D0A0B0C0D0E0F03100000002 /* TraeCheckInEngine.swift */,
+				D0A0B0C0D0E0F03000000002 /* TraeCheckInProtocol.swift */,
+				D0A0B0C0D0E0F03600000002 /* TraeCreditSummary.swift */,
+				D0A0B0C0D0E0F03700000002 /* TraeCreditRefreshEngine.swift */,
+				D0A0B0C0D0E0F01100000002 /* TraeSignIn.swift */,
+				D0A0B0C0D0E0F01200000002 /* TraeAccountManager.swift */,
+				D0A0B0C0D0E0F01300000002 /* TraeStreamDialect.swift */,
+				D0A0B0C0D0E0F01600000002 /* TraeRemoteWire.swift */,
+				D0A0B0C0D0E0F01700000002 /* TraeRemoteAgentProvider.swift */,
+				D0A0B0C0D0E0F01800000002 /* TraeRemoteProvider.swift */,
+			);
+			path = Trae;
+			sourceTree = "<group>";
+		};
+		D0A0B0C0D0E0F00500000003 /* AutoClaw */ = {
+			isa = PBXGroup;
+			children = (
+				D0A0B0C0D0E0F00500000002 /* AutoClawAPI.swift */,
+				D0A0B0C0D0E0F00600000002 /* AutoClawAccountManager.swift */,
+			);
+			path = AutoClaw;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -3263,6 +3397,39 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				D0A0B0C0D0E0F00200000001 /* WorkBuddyChinaOAuthManager.swift in Sources */,
+				D0A0B0C0D0E0F01400000001 /* WorkBuddyRegion.swift in Sources */,
+				D0A0B0C0D0E0F02200000001 /* WorkBuddyCheckInSection.swift in Sources */,
+				D0A0B0C0D0E0F02400000001 /* WorkBuddyCheckInOAuthError.swift in Sources */,
+				D0A0B0C0D0E0F02300000001 /* WorkBuddyOAuthCredentialGate.swift in Sources */,
+				D0A0B0C0D0E0F02100000001 /* WorkBuddyCheckInStore.swift in Sources */,
+				D0A0B0C0D0E0F02000000001 /* WorkBuddyCheckInEngine.swift in Sources */,
+				D0A0B0C0D0E0F02600000001 /* WorkBuddyCreditSummary.swift in Sources */,
+				D0A0B0C0D0E0F02500000001 /* WorkBuddyCheckInAccountCache.swift in Sources */,
+				D0A0B0C0D0E0F00100000001 /* WorkBuddyChinaOAuthFlow.swift in Sources */,
+				D0A0B0C0D0E0F00300000001 /* RaccoonOAuthFlow.swift in Sources */,
+				D0A0B0C0D0E0F00400000001 /* RaccoonOAuthManager.swift in Sources */,
+				D0A0B0C0D0E0F00300000031 /* RaccoonDeviceBinding.swift in Sources */,
+				D0A0B0C0D0E0F00300000021 /* RaccoonAccountGate.swift in Sources */,
+				D0A0B0C0D0E0F00300000011 /* RaccoonDeviceIdentity.swift in Sources */,
+				D0A0B0C0D0E0F00500000001 /* AutoClawAPI.swift in Sources */,
+				D0A0B0C0D0E0F00600000001 /* AutoClawAccountManager.swift in Sources */,
+				D0A0B0C0D0E0F00700000001 /* AutoClawLoginSheet.swift in Sources */,
+				D0A0B0C0D0E0F01000000001 /* TraeAPI.swift in Sources */,
+				D0A0B0C0D0E0F03500000001 /* TraeCheckInConfigurationGate.swift in Sources */,
+				D0A0B0C0D0E0F03400000001 /* TraeCheckInSection.swift in Sources */,
+				D0A0B0C0D0E0F03300000001 /* TraeCheckInStore.swift in Sources */,
+				D0A0B0C0D0E0F03200000001 /* TraeCheckInCredentialGate.swift in Sources */,
+				D0A0B0C0D0E0F03100000001 /* TraeCheckInEngine.swift in Sources */,
+				D0A0B0C0D0E0F03000000001 /* TraeCheckInProtocol.swift in Sources */,
+				D0A0B0C0D0E0F03600000001 /* TraeCreditSummary.swift in Sources */,
+				D0A0B0C0D0E0F03700000001 /* TraeCreditRefreshEngine.swift in Sources */,
+				D0A0B0C0D0E0F01100000001 /* TraeSignIn.swift in Sources */,
+				D0A0B0C0D0E0F01200000001 /* TraeAccountManager.swift in Sources */,
+				D0A0B0C0D0E0F01300000001 /* TraeStreamDialect.swift in Sources */,
+				D0A0B0C0D0E0F01600000001 /* TraeRemoteWire.swift in Sources */,
+				D0A0B0C0D0E0F01700000001 /* TraeRemoteAgentProvider.swift in Sources */,
+				D0A0B0C0D0E0F01800000001 /* TraeRemoteProvider.swift in Sources */,
 				AC0000202 /* ProviderCustomizationGenerated.swift in Sources */,
 				E54000AC1 /* DebugSkillGenerated.swift in Sources */,
 				E5FP00100 /* AppGroupChangeWatcher.swift in Sources */,
@@ -3616,6 +3783,7 @@
 				E5QTA03B /* QuotaAdapters.swift in Sources */,
 				E5QTA04B /* QuotaPersistence.swift in Sources */,
 				E5QTA05B /* QuotaStore.swift in Sources */,
+				E5QTA09B /* NativeBalanceRefreshCoordinator.swift in Sources */,
 				E5QTA06B /* ProviderQuotaSection.swift in Sources */,
 				E5QTA07B /* QuotaPickerHints.swift in Sources */,
 				E5QTA08B /* QuotaDetailSheet.swift in Sources */,
@@ -4024,6 +4192,11 @@
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				SDKROOT = iphoneos;
+				"MINIS_SDK_COMPAT[sdk=iphoneos26*]" = MINIS_SDK_26;
+				"MINIS_SDK_COMPAT[sdk=iphonesimulator26*]" = MINIS_SDK_26;
+				"MINIS_SDK_COMPAT[sdk=iphoneos27.0*]" = MINIS_SDK_27_0;
+				"MINIS_SDK_COMPAT[sdk=iphonesimulator27.0*]" = MINIS_SDK_27_0;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) $(MINIS_SDK_COMPAT)";
 				SWIFT_COMPILATION_MODE = wholemodule;
 				VALIDATE_PRODUCT = YES;
 			};
@@ -4054,7 +4227,7 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = FileProvider/FileProvider.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 25;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = FileProvider/Info.plist;
@@ -4085,7 +4258,7 @@
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CODE_SIGN_ENTITLEMENTS = Minis.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 25;
 				DEVELOPMENT_ASSET_PATHS = "\"Preview Content\"";
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
@@ -4210,7 +4383,7 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = AgentWidget/AgentWidget.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 25;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = AgentWidget/Info.plist;
@@ -4237,7 +4410,7 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = ShareExtension/ShareExtension.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 25;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = ShareExtension/Info.plist;
@@ -4456,7 +4629,11 @@
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
 				SDKROOT = iphoneos;
-				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				"MINIS_SDK_COMPAT[sdk=iphoneos26*]" = MINIS_SDK_26;
+				"MINIS_SDK_COMPAT[sdk=iphonesimulator26*]" = MINIS_SDK_26;
+				"MINIS_SDK_COMPAT[sdk=iphoneos27.0*]" = MINIS_SDK_27_0;
+				"MINIS_SDK_COMPAT[sdk=iphonesimulator27.0*]" = MINIS_SDK_27_0;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited) $(MINIS_SDK_COMPAT)";
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 			};
 			name = Debug;
@@ -4518,6 +4695,11 @@
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				SDKROOT = iphoneos;
+				"MINIS_SDK_COMPAT[sdk=iphoneos26*]" = MINIS_SDK_26;
+				"MINIS_SDK_COMPAT[sdk=iphonesimulator26*]" = MINIS_SDK_26;
+				"MINIS_SDK_COMPAT[sdk=iphoneos27.0*]" = MINIS_SDK_27_0;
+				"MINIS_SDK_COMPAT[sdk=iphonesimulator27.0*]" = MINIS_SDK_27_0;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) $(MINIS_SDK_COMPAT)";
 				SWIFT_COMPILATION_MODE = wholemodule;
 				VALIDATE_PRODUCT = YES;
 			};
@@ -4532,7 +4714,7 @@
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CODE_SIGN_ENTITLEMENTS = Minis.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 25;
 				DEVELOPMENT_ASSET_PATHS = "\"Preview Content\"";
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
@@ -4591,7 +4773,7 @@
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CODE_SIGN_ENTITLEMENTS = Minis.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 25;
 				DEVELOPMENT_ASSET_PATHS = "\"Preview Content\"";
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
@@ -4647,7 +4829,7 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = ShareExtension/ShareExtension.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 25;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = ShareExtension/Info.plist;
@@ -4674,7 +4856,7 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = ShareExtension/ShareExtension.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 25;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = ShareExtension/Info.plist;
@@ -4701,7 +4883,7 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = FileProvider/FileProvider.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 25;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = FileProvider/Info.plist;
@@ -4728,7 +4910,7 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = FileProvider/FileProvider.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 25;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = FileProvider/Info.plist;
@@ -4755,7 +4937,7 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = AgentWidget/AgentWidget.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 25;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = AgentWidget/Info.plist;
@@ -4782,7 +4964,7 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = AgentWidget/AgentWidget.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 25;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = AgentWidget/Info.plist;

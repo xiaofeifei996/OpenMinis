@@ -127,6 +127,8 @@ struct ChatToolbarKey: Equatable {
     let isForcePulling: Bool
     let iCloudSyncEnabled: Bool
     let memoryEnabled: Bool
+    let autoCompactBefore100TurnsEnabled: Bool
+    let customCompactRoundLimit: Int
     let speakEnabled: Bool
     let showEnhancedCacheToggle: Bool
     let enhancedCacheEnabled: Bool
@@ -206,6 +208,8 @@ struct ChatToolbarHost<Title: View, Trailing: View>: View, Equatable {
             if lhs.key.isForcePulling != rhs.key.isForcePulling { diffs.append("isForcePulling") }
             if lhs.key.iCloudSyncEnabled != rhs.key.iCloudSyncEnabled { diffs.append("iCloudSyncEnabled") }
             if lhs.key.memoryEnabled != rhs.key.memoryEnabled { diffs.append("memoryEnabled") }
+            if lhs.key.autoCompactBefore100TurnsEnabled != rhs.key.autoCompactBefore100TurnsEnabled { diffs.append("autoCompactBefore100TurnsEnabled") }
+            if lhs.key.customCompactRoundLimit != rhs.key.customCompactRoundLimit { diffs.append("customCompactRoundLimit") }
             if lhs.key.speakEnabled != rhs.key.speakEnabled { diffs.append("speakEnabled") }
             if lhs.key.showEnhancedCacheToggle != rhs.key.showEnhancedCacheToggle { diffs.append("showEnhancedCacheToggle") }
             if lhs.key.enhancedCacheEnabled != rhs.key.enhancedCacheEnabled { diffs.append("enhancedCacheEnabled") }
@@ -303,6 +307,8 @@ private struct ChatTrailingMenu: View, Equatable {
     let isForcePulling: Bool
     let iCloudSyncEnabled: Bool
     let memoryEnabled: Bool
+    let autoCompactBefore100TurnsEnabled: Bool
+    let customCompactRoundLimit: Int
     let speakEnabled: Bool
     let showEnhancedCacheToggle: Bool
     let enhancedCacheEnabled: Bool
@@ -320,6 +326,7 @@ private struct ChatTrailingMenu: View, Equatable {
 
     let onNewChat: () -> Void
     let onCompact: () -> Void
+    let onCustomCompactRounds: () -> Void
     let onClearChat: () -> Void
     let onForceSync: () -> Void
     let onForcePull: () -> Void
@@ -344,6 +351,8 @@ private struct ChatTrailingMenu: View, Equatable {
             && lhs.isForcePulling == rhs.isForcePulling
             && lhs.iCloudSyncEnabled == rhs.iCloudSyncEnabled
             && lhs.memoryEnabled == rhs.memoryEnabled
+            && lhs.autoCompactBefore100TurnsEnabled == rhs.autoCompactBefore100TurnsEnabled
+            && lhs.customCompactRoundLimit == rhs.customCompactRoundLimit
             && lhs.speakEnabled == rhs.speakEnabled
             && lhs.showEnhancedCacheToggle == rhs.showEnhancedCacheToggle
             && lhs.enhancedCacheEnabled == rhs.enhancedCacheEnabled
@@ -373,6 +382,13 @@ private struct ChatTrailingMenu: View, Equatable {
                 Label(AppLocalized("Compact Messages"), systemImage: "arrow.down.right.and.arrow.up.left")
             }
             .disabled(messagesEmpty)
+
+            // [T-chat-menu-auto-compact-sheet] One row, one settings page.
+            // Do not label the row "Off" when rounds are off: the independent
+            // before-100-turn guard may still be on.
+            Button { onCustomCompactRounds() } label: {
+                Label(AppLocalized("Auto-Compact"), systemImage: "slider.horizontal.3")
+            }
 
             Button(role: .destructive) { onClearChat() } label: {
                 Label(AppLocalized("Clear Chat"), systemImage: "trash")
@@ -546,6 +562,8 @@ struct ChatTrailingMenuButton: UIViewRepresentable {
     let isForcePulling: Bool
     let iCloudSyncEnabled: Bool
     let memoryEnabled: Bool
+    let autoCompactBefore100TurnsEnabled: Bool
+    let customCompactRoundLimit: Int
     let speakEnabled: Bool
     let showEnhancedCacheToggle: Bool
     let enhancedCacheEnabled: Bool
@@ -564,6 +582,7 @@ struct ChatTrailingMenuButton: UIViewRepresentable {
 
     let onNewChat: () -> Void
     let onCompact: () -> Void
+    let onCustomCompactRounds: () -> Void
     let onClearChat: () -> Void
     let onForceSync: () -> Void
     let onForcePull: () -> Void
@@ -594,6 +613,8 @@ struct ChatTrailingMenuButton: UIViewRepresentable {
         let isForcePulling: Bool
         let iCloudSyncEnabled: Bool
         let memoryEnabled: Bool
+        let autoCompactBefore100TurnsEnabled: Bool
+        let customCompactRoundLimit: Int
         let speakEnabled: Bool
         let showEnhancedCacheToggle: Bool
         let enhancedCacheEnabled: Bool
@@ -607,7 +628,9 @@ struct ChatTrailingMenuButton: UIViewRepresentable {
     fileprivate var key: Key {
         Key(messagesEmpty: messagesEmpty, hasSession: hasSession,
             isForcePulling: isForcePulling, iCloudSyncEnabled: iCloudSyncEnabled,
-            memoryEnabled: memoryEnabled, speakEnabled: speakEnabled,
+            memoryEnabled: memoryEnabled, autoCompactBefore100TurnsEnabled: autoCompactBefore100TurnsEnabled,
+            customCompactRoundLimit: customCompactRoundLimit,
+            speakEnabled: speakEnabled,
             showEnhancedCacheToggle: showEnhancedCacheToggle,
             enhancedCacheEnabled: enhancedCacheEnabled,
             showFastModeToggle: showFastModeToggle,
@@ -713,6 +736,15 @@ struct ChatTrailingMenuButton: UIViewRepresentable {
             UIAction(title: AppLocalized("Compact Messages"),
                      image: UIImage(systemName: "arrow.down.right.and.arrow.up.left"),
                      attributes: key.messagesEmpty ? [.disabled] : []) { _ in coordinator.parent.onCompact() },
+            // [T-chat-menu-auto-compact-sheet] Same single-row model as the
+            // SwiftUI path: one action opens the Auto-Compact page that holds
+            // both independent controls. Title stays "Auto-Compact" even when
+            // rounds are off, because the 100-turn guard is separate.
+            UIAction(title: AppLocalized("Auto-Compact"),
+                     image: UIImage(systemName: "slider.horizontal.3")) { _ in
+                // Read through the live parent, not an old limit.
+                coordinator.parent.onCustomCompactRounds()
+            },
             UIAction(title: AppLocalized("Clear Chat"),
                      image: UIImage(systemName: "trash"),
                      attributes: key.messagesEmpty ? [.destructive, .disabled] : [.destructive]) { _ in coordinator.parent.onClearChat() },
@@ -1054,7 +1086,9 @@ struct ChatNavMenuBarItemInstaller: UIViewRepresentable {
             // iPhone Duo's outer screen with the toolbar in its side strip);
             // and the page's main menu stays in the bar before anything else.
             item.title = AppLocalized("More options")
+            #if !MINIS_SDK_26
             if #available(iOS 27.0, *) { item.visibilityPriority = .high }
+            #endif
             item.menu = ChatTrailingMenuButton.buildMenu(key: menu.key, coordinator: inner)
             inner.lastKey = menu.key
 
@@ -1077,11 +1111,13 @@ struct ChatNavMenuBarItemInstaller: UIViewRepresentable {
             }
             // When the column runs out of room, Share goes to the system
             // overflow first, then Search; "..." stays in the bar above both.
+            #if !MINIS_SDK_26
             if #available(iOS 27.0, *) {
                 searchItem.visibilityPriority = .high
                 shareItem.visibilityPriority = .standard
                 item.visibilityPriority = UIBarButtonItemVisibilityPriority(higherThan: .high)
             }
+            #endif
         }
 
         /// [UI-261025-01] The items this installer owns, outermost first: on a
@@ -1096,9 +1132,11 @@ struct ChatNavMenuBarItemInstaller: UIViewRepresentable {
         /// rebuilds the menu (with or without the two actions) and the bar.
         func refreshVerticalBar(from view: UIView) {
             var vertical = false
+            #if !MINIS_SDK_26 && !MINIS_SDK_27_0
             if #available(iOS 27.1, *) {
                 vertical = view.traitCollection.verticalBarEdge != .unspecified
             }
+            #endif
             guard vertical != usesVerticalBar else { return }
             usesVerticalBar = vertical
             installGate.reset()
@@ -1320,12 +1358,14 @@ struct ChatNavMenuBarItemInstaller: UIViewRepresentable {
         view.onWindowChange = { [weak coordinator] anchor in coordinator?.attach(from: anchor) }
         // [UI-261025-01] Folding / unfolding iPhone Duo, rotating: the
         // vertical bar comes and goes, and with it Search / Share as buttons.
+        #if !MINIS_SDK_26 && !MINIS_SDK_27_0
         if #available(iOS 27.1, *) {
             view.registerForTraitChanges(UITraitCollection.systemTraitsAffectingVerticalBarEdge) {
                 [weak coordinator] (anchor: AnchorView, _: UITraitCollection) in
                 coordinator?.refreshVerticalBar(from: anchor)
             }
         }
+        #endif
         return view
     }
 

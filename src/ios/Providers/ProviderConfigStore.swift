@@ -203,7 +203,27 @@ final class ProviderConfigStore: ObservableObject {
 
     @Published private(set) var config: ProviderConfig {
         // [T-composer-typing-lag] Any change to the config drops the entry index.
-        didSet { entryIndex = nil }
+        didSet {
+            entryIndex = nil
+            // Also covers backup/applyConfig, sync removals and bulk delete-all.
+            // Model-entry-only edits keep the existing hot-path cache behavior.
+            if oldValue.instances != config.instances {
+                NativeBalanceConfigurationGate.apply(previous: oldValue.instances, current: config.instances)
+                TraeCheckInConfigurationGate.shared.apply(
+                    previous: oldValue.instances.map(\.traeCheckInConfiguration),
+                    current: config.instances.map(\.traeCheckInConfiguration)
+                ) { id in
+                    TraeCheckInStore.shared.clear(id)
+                }
+                for previous in oldValue.instances where previous.providerType == .workBuddyChina || previous.providerType == .workBuddyAI {
+                    let current = config.instances.first { $0.id == previous.id }
+                    if current == nil || current?.providerType != previous.providerType
+                        || current?.credentialType != previous.credentialType || current?.isEnabled != previous.isEnabled {
+                        WorkBuddyOAuthCredentialGate.shared.invalidate(instanceId: previous.id)
+                    }
+                }
+            }
+        }
     }
 
     /// [T-composer-typing-lag] Positions in `config.modelEntries` by each
@@ -441,12 +461,11 @@ final class ProviderConfigStore: ObservableObject {
             CFNotificationCenterGetDarwinNotifyCenter(),
             Unmanaged.passUnretained(self).toOpaque(),
             { _, _, _, _, _ in
-                ProviderCredentialCache.shared.invalidateAll()
-                // [T-ios-provider-row-keychain-in-body] The Providers-list row cache
-                // keys on `authRevision`, which a Keychain sync does NOT bump — clear
-                // it here too or the row would show stale credential state until its
-                // own TTL lapses.
+                // Revoke request/result identities on this notification thread,
+                // before the MainActor publication (the event has no instance ID).
+                ProviderCredentialCache.shared.markAllCredentialsChanged()
                 ProviderRowCredentialCache.shared.invalidateAll()
+                Task { @MainActor in ProviderConfigStore.shared.authRevision &+= 1 }
             },
             "com.apple.security.view-change" as CFString,
             nil,
@@ -1839,6 +1858,38 @@ final class ProviderConfigStore: ObservableObject {
         Task { await ChatStore.shared.markDirty(recordType: "ProviderModelEntryV3", recordId: entryId, operation: "delete") }
     }
 
+    // BEGIN AuthoritativeRefreshReferences
+    /// Read references without rewriting their spelling or order. Both halves of
+    /// a direct binding matter while legacy UUID/composite-key migration is in flight.
+    static func protectedEntryReferencesForRefresh(
+        _ config: ProviderConfig, legacyUuidToCompositeKey: [String: String]
+    ) -> Set<String> {
+        var references = Set(config.modelGroups.flatMap(\.memberEntryIds))
+        references.formUnion(config.agentLoopModelEntryIds)
+        func include(_ source: SessionModelSource) {
+            switch source {
+            case .directEntry(let modelEntryId, let compositeKey):
+                references.insert(modelEntryId)
+                if let compositeKey { references.insert(compositeKey) }
+            case .group(_, let resolvedEntryId):
+                references.insert(resolvedEntryId)
+            }
+        }
+        for binding in config.sessionBindings.values {
+            include(binding.primarySource)
+            if let sub = binding.subModelSource { include(sub) }
+        }
+        // A peer can reference a different legacy UUID for the same composite
+        // entry. Preserve it even when that UUID is not this device's entry.uuid.
+        for reference in Array(references) {
+            if let mapped = legacyUuidToCompositeKey[reference] {
+                references.insert(mapped)
+            }
+        }
+        return references
+    }
+    // END AuthoritativeRefreshReferences
+
     /// Merge a fetched model list into an instance's entries.
     ///
     /// [FIX-261103-02] A listed model is added or has its `baseModel` replaced;
@@ -1847,7 +1898,8 @@ final class ProviderConfigStore: ObservableObject {
     /// `authority` (see `ModelListReconcile`): with `.complete` it is deleted,
     /// overrides included, with a V3 tombstone, and references to it are
     /// cleared; with `.partial` it is left alone. User-added models and voice
-    /// template seeds are never deleted.
+    /// template seeds are never deleted. A complete Trae picker also keeps
+    /// edited and referenced models: it governs automatic entries only.
     ///
     /// A listed user-added model stays `isCustom`. It used to turn into a
     /// catalog entry here, which is harmless while nothing is deleted but would
@@ -1933,11 +1985,26 @@ final class ProviderConfigStore: ObservableObject {
         // /v1/chat/completions and never expose those models via /v1/models, so
         // voice-template seeds are kept. Only members of this instance's
         // template count, not stray audio entries.
-        let deletedModelIds = ModelListReconcile.modelIdsToDelete(
+        var deletedModelIds = ModelListReconcile.modelIdsToDelete(
             stored: existing.map { ModelListReconcile.Stored(modelId: $0.baseModel.id, isCustom: $0.isCustom) },
             listed: afterSet,
             seeds: Set(templateModalityById.keys),
             authority: authority)
+        // Trae only marks a validated account picker (including Auto) complete.
+        // Protect every spelling of a reference before changing the store.
+        let authoritativeCatalog = authority == .complete
+            && (instance.providerType == .trae || instance.providerType == .traeInternational)
+        if authoritativeCatalog {
+            let protectedReferences = Self.protectedEntryReferencesForRefresh(
+                config, legacyUuidToCompositeKey: legacyUuidToCompositeKey)
+            for entry in existing {
+                let isProtected = entry.isUserModified
+                    || protectedReferences.contains(entry.compositeKey)
+                    || protectedReferences.contains(entry.uuid)
+                    || protectedReferences.contains(entry.legacyColonCompositeKey)
+                if isProtected { deletedModelIds.remove(entry.baseModel.id) }
+            }
+        }
         let unnamed = existing.filter { !afterSet.contains($0.baseModel.id) && !deletedModelIds.contains($0.baseModel.id) }
         let keptEntries = unnamed.map { entry -> ModelEntry in
             guard entry.isCustom else { return entry }
@@ -1968,7 +2035,7 @@ final class ProviderConfigStore: ObservableObject {
         // user's groups intact: an entry's id is the same when it returns. The
         // list itself still follows the provider. Per device: sync never calls
         // this, and a reference skipped here simply stays as it was.
-        if !prunedEntryIds.isEmpty {
+        if !authoritativeCatalog && !prunedEntryIds.isEmpty {
             if ModelListReconcile.isSuspiciousShrink(existingCount: existing.count, listedCount: models.count) {
                 logger.warning("[ModelList] replaceEntries caller=\(caller) instance=\(instanceLabel)(\(instanceId.prefix(8))) SUSPICIOUS SHRINK before=\(existing.count) after=\(models.count) — entries removed, group/agent-loop references PRESERVED as stale")
             } else {
@@ -3266,6 +3333,76 @@ final class ProviderConfigStore: ObservableObject {
             let kimiBase = customBase ?? "https://api.kimi.com/coding"
             let kimiAppendV1 = customBase == nil ? true : appendV1  // default base …/coding needs /v1 appended
             return try await OpenAIModelsAPI.fetchModels(apiKey: token, baseURL: kimiBase, appendV1Suffix: kimiAppendV1, forceRefresh: forceRefresh, userAgent: nil)
+        case (.workBuddyChina, _), (.workBuddyAI, _):
+            // Use WorkBuddy's account-scoped model catalog; /v2/models may only return `auto`.
+            let token = try await WorkBuddyChinaOAuthManager.shared.validAccessToken(
+                instanceId: instance.id
+            )
+            let models = try await WorkBuddyChinaOAuthFlow.fetchModels(
+                accessToken: token,
+                userID: ProviderKeychainHelper.loadOAuthString(instanceId: instance.id, account: "workbuddy-user-id"),
+                domain: ProviderKeychainHelper.loadOAuthString(instanceId: instance.id, account: "workbuddy-domain"),
+                enterpriseID: ProviderKeychainHelper.loadOAuthString(instanceId: instance.id, account: "workbuddy-enterprise-id"),
+                region: Self.workBuddyRegion(for: instance)
+            )
+            guard !models.isEmpty else { throw ModelRefreshError.noCredential }
+            return FetchedModelList(models: models)
+        case (.raccoon, _):
+            let token = try await RaccoonOAuthManager.shared.validAccessToken(instanceId: instance.id)
+            return FetchedModelList(models: try await RaccoonOAuthFlow.fetchModels(accessToken: token))
+        case (.trae, _), (.traeInternational, _):
+            // Read the validated Remote picker catalog, not the IDE roster.
+            // Keep the actual listed entries, including access-blocked models;
+            // the official picker shows those as locked rather than hiding them.
+            let token = try await TraeAccountManager.shared.validAccessToken(
+                    instanceId: instance.id,
+                    expectedSite: instance.providerType == .traeInternational ? .international : .china)
+            let origin = TraeAccountManager.resolvedOrigin(instance: instance)
+            let ids = TraeAccountManager.extraHeaderValues(instanceId: instance.id)
+            var headers = TraeAPI.clientHeaders()
+            headers.merge(TraeAPI.accountHeaders(
+                token: token, userID: ids.userID,
+                machineID: ids.machineID, deviceID: ids.deviceID
+            )) { _, new in new }
+            // Only a validated Remote picker directory (including a legal
+            // empty list) succeeds. Transport/auth/schema errors must throw so
+            // refreshModels keeps the previous entries instead of replacing them.
+            let roster = try await TraeAPI.pickerRoster(origin: origin, headers: headers)
+            var models = roster.map { entry in
+                var model = LLMModel(
+                    id: entry.id,
+                    displayName: entry.displayName,
+                    provider: instance.providerType.displayName,
+                    modalityOverride: .textOnly,
+                    contextWindow: entry.contextWindow,
+                    maxOutputTokens: entry.maxTokens,
+                    supportsReasoning: entry.reasoning,
+                    interleavedReasoningField: "reasoning_content"
+                )
+                model.limitsReportedByEndpoint = true
+                return model
+            }
+            // Auto is a picker choice, not an explicit named-model catalog
+            // entry. Supply it even when the validated Remote directory is
+            // empty; requests use the Remote session's auto strategy.
+            if !models.contains(where: { TraeAPI.isAuto($0.id) }) {
+                models.insert(LLMModel(
+                    id: TraeAPI.defaultModel,
+                    displayName: "Auto",
+                    provider: instance.providerType.displayName,
+                    modalityOverride: .textOnly,
+                    contextWindow: 200_000,
+                    maxOutputTokens: 64_000,
+                    supportsReasoning: nil,
+                    interleavedReasoningField: "reasoning_content"
+                ), at: 0)
+            }
+            return FetchedModelList(models: models)
+
+        case (.autoClaw, _):
+            let token = try await AutoClawAccountManager.shared.validAccessToken(instanceId: instance.id)
+            return FetchedModelList(models: try await AutoClawAPI.fetchModels(
+                accessToken: token, root: nil))
         case (.githubCopilot, _):
             // [T-copilot-provider] Always the OAuth path — there is no API-key
             // form of Copilot. The session token is minted on demand, so a
@@ -3276,6 +3413,12 @@ final class ProviderConfigStore: ObservableObject {
             // Synced from a newer build — can't fetch; keep whatever's stored.
             return FetchedModelList(models: [])
         }
+    }
+
+    /// Which WorkBuddy build an instance belongs to. The two share one login
+    /// flow and one catalog shape, differing only in `WorkBuddyRegion`.
+    private static func workBuddyRegion(for instance: ProviderInstance) -> WorkBuddyRegion {
+        instance.providerType == .workBuddyAI ? .international : .china
     }
 
     /// Result of a model fetch with fallback — includes diagnostic warnings for each step.
@@ -3388,6 +3531,7 @@ final class ProviderConfigStore: ObservableObject {
                                         localEntryCount: Int) async throws -> ModelFetchResult {
         var warnings: [String] = []
         let isThirdParty = isThirdPartyOpenAICompat(instance)
+        let isTraeCatalog = instance.providerType == .trae || instance.providerType == .traeInternational
         // [T-ios-model-refresh-visible] Why the provider's own list is not
         // being used, in words the Refresh row can show.
         var vendorError: String?
@@ -3398,6 +3542,9 @@ final class ProviderConfigStore: ObservableObject {
             let list = try await fetchModelsForInstance(instance, forceRefresh: forceRefresh)
             switch list.kind {
             case .vendor(let complete):
+                // Even a valid empty Trae directory includes the Auto picker
+                // entry. Never seed an account directory from a public list.
+                if isTraeCatalog && list.models.isEmpty { throw TraeAPI.DirectoryError.unavailable }
                 if !list.models.isEmpty {
                     return ModelFetchResult(models: list.models, source: "api", warnings: [],
                                             authority: complete ? .complete : .partial)
@@ -3421,6 +3568,7 @@ final class ProviderConfigStore: ObservableObject {
         } catch let error as ModelRefreshError {
             throw error  // No credential — don't attempt fallback
         } catch {
+            if isTraeCatalog { throw error }  // A failed account directory must keep the old list.
             vendorThrew = true
             vendorError = vendorErrorReason(error)
             let msg = "API fetch failed: \(error.localizedDescription)"
@@ -3494,6 +3642,12 @@ final class ProviderConfigStore: ObservableObject {
         case .xAI: return "https://api.x.ai"
         case .kimiCode: return "https://api.kimi.com/coding"
         case .githubCopilot: return CopilotConstants.apiBaseURL
+        case .workBuddyChina: return "https://copilot.tencent.com/v2"
+        case .workBuddyAI: return "https://www.workbuddy.ai/v2"
+        case .raccoon: return RaccoonOAuthFlow.llmBase
+        case .autoClaw: return AutoClawAPI.defaultBase
+        case .trae: return TraeAPI.Site.china.apiOrigin
+        case .traeInternational: return TraeAPI.Site.international.apiOrigin
         case .gemini: return "https://generativelanguage.googleapis.com"
         case .openRouter: return "https://openrouter.ai/api"
         case .antigravity: return nil // No public base URL
@@ -3740,7 +3894,8 @@ enum ProviderKeychainHelper {
     /// L2 credential cache entry so the next `hasAnyCredential` re-reads Keychain.
     /// [T-new-session-hang-credential-cache]
     private static func notifyAuthChanged(instanceId: String) {
-        ProviderCredentialCache.shared.invalidate(instanceId)
+        // Publish identity synchronously, before the MainActor authRevision hop.
+        ProviderCredentialCache.shared.markCredentialChanged(instanceId)
         Task { @MainActor in ProviderConfigStore.shared.authRevision &+= 1 }
     }
 
@@ -3773,6 +3928,7 @@ enum ProviderKeychainHelper {
             AppLogger(category: "Keychain").warning("write rawOAuthToken instanceId=\(instanceId.prefix(8)) status=\(status)")
         }
         clearOAuthNeedsReauth(instanceId: instanceId)
+        notifyAuthChanged(instanceId: instanceId)
     }
 
     static func loadRawOAuthToken(instanceId: String) -> Data? {
@@ -3972,7 +4128,57 @@ enum ProviderKeychainHelper {
 
     // MARK: - OAuth Strings (per-instance, e.g. email, project ID)
 
-    static func saveOAuthString(_ value: String, instanceId: String, account: String, caller: String = #function) {
+    static func saveOAuthString(_ value: String, instanceId: String, account: String,
+                                preservesWorkBuddyCheckIn: Bool = false, caller: String = #function) {
+        // These entry points are also called off MainActor (backup/share/RPC).
+        // Advance the generation AND write under one synchronous fence. Posting
+        // the UI reset task alone cannot revoke an in-flight OAuth refresh.
+        let write = {
+            let replacesCheckInAccount = (account == "manual-oauth-token" || account == "workbuddy-user-id")
+                && !preservesWorkBuddyCheckIn
+                && loadOAuthString(instanceId: instanceId, account: account) != value
+            if replacesCheckInAccount && account == "manual-oauth-token" {
+                // A static token must not retain a previous account's refresh
+                // token/UID/expiry. Browser login writes its new metadata after
+                // this access field. Other providers do not use these accounts.
+                clearWorkBuddyOAuthMetadataRaw(instanceId: instanceId, caller: caller)
+            }
+            writeOAuthStringRaw(value, instanceId: instanceId, account: account, caller: caller)
+            return replacesCheckInAccount
+        }
+        let replacesCheckInAccount: Bool
+        let fencedWrite = {
+            if account == "manual-oauth-token" || account.hasPrefix("workbuddy-") {
+                return WorkBuddyOAuthCredentialGate.shared.mutate(instanceId: instanceId, write: write)
+            }
+            return write()
+        }
+        if account.hasPrefix("trae-") || account == "manual-oauth-token" {
+            replacesCheckInAccount = TraeCheckInCredentialGate.shared.mutate(instanceId, write: fencedWrite)
+            Task { @MainActor in TraeCheckInStore.shared.credentialsReplaced(instanceId: instanceId) }
+        } else {
+            replacesCheckInAccount = fencedWrite()
+        }
+        if replacesCheckInAccount {
+            Task { @MainActor in WorkBuddyCheckInStore.shared.credentialsReplaced(instanceId: instanceId) }
+        }
+        notifyAuthChanged(instanceId: instanceId)
+    }
+
+    /// Internal rotation sink. Caller MUST hold the gate's commit fence, after
+    /// checking the original credential snapshot and live instance. Do not call
+    /// saveOAuthString here: it would recursively acquire the nonrecursive lock.
+    /// Implicit refresh preserves check-in day/opt-in and does not advance epoch.
+    static func writeWorkBuddyOAuthRotation(_ values: [String: String], instanceId: String,
+                                            preservesWorkBuddyCheckIn: Bool) {
+        precondition(preservesWorkBuddyCheckIn)
+        for (account, value) in values {
+            writeOAuthStringRaw(value, instanceId: instanceId, account: account, caller: #function)
+        }
+        notifyAuthChanged(instanceId: instanceId)
+    }
+
+    private static func writeOAuthStringRaw(_ value: String, instanceId: String, account: String, caller: String) {
         let service = "com.openminis.app.provider.\(instanceId)"
         let deleteQuery: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -3989,7 +4195,6 @@ enum ProviderKeychainHelper {
         addQuery[kSecAttrSynchronizable as String] = true
         let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
         AppLogger(category: "Keychain").info("write oauthString instanceId=\(instanceId.prefix(8)) acct=\(account) valLen=\(value.count) addStatus=\(addStatus) caller=\(caller)")
-        notifyAuthChanged(instanceId: instanceId)
     }
 
     static func loadOAuthString(instanceId: String, account: String, caller: String = #function) -> String? {
@@ -4036,6 +4241,49 @@ enum ProviderKeychainHelper {
     }
 
     static func deleteOAuthString(instanceId: String, account: String, caller: String = #function) {
+        let remove = {
+            if account == "manual-oauth-token" || account.hasPrefix("workbuddy-") {
+                WorkBuddyOAuthCredentialGate.shared.mutate(instanceId: instanceId) {
+                    if account == "manual-oauth-token" {
+                        clearWorkBuddyOAuthMetadataRaw(instanceId: instanceId, caller: caller)
+                    }
+                    deleteOAuthStringRaw(instanceId: instanceId, account: account, caller: caller)
+                }
+            } else {
+                deleteOAuthStringRaw(instanceId: instanceId, account: account, caller: caller)
+            }
+        }
+        if account.hasPrefix("trae-") || account == "manual-oauth-token" {
+            TraeCheckInCredentialGate.shared.mutate(instanceId, write: remove)
+            Task { @MainActor in TraeCheckInStore.shared.credentialsReplaced(instanceId: instanceId) }
+        } else { remove() }
+        if account == "manual-oauth-token" || account == "workbuddy-user-id" {
+            Task { @MainActor in WorkBuddyCheckInStore.shared.credentialsReplaced(instanceId: instanceId) }
+        }
+        notifyAuthChanged(instanceId: instanceId)
+    }
+
+    /// Attribute-only scan: never reads credential values, and does not issue
+    /// seven pointless Keychain deletes for every unrelated provider's manual
+    /// token. Called only while the synchronous mutation fence is held.
+    private static func clearWorkBuddyOAuthMetadataRaw(instanceId: String, caller: String) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "com.openminis.app.provider.\(instanceId)",
+            kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll,
+        ]
+        var result: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let entries = result as? [[String: Any]] else { return }
+        let accounts = Set(entries.compactMap { $0[kSecAttrAccount as String] as? String })
+        for account in accounts where account.hasPrefix("workbuddy-") {
+            deleteOAuthStringRaw(instanceId: instanceId, account: account, caller: caller)
+        }
+    }
+
+    private static func deleteOAuthStringRaw(instanceId: String, account: String, caller: String) {
         let service = "com.openminis.app.provider.\(instanceId)"
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -4047,7 +4295,6 @@ enum ProviderKeychainHelper {
         syncQuery[kSecAttrSynchronizable as String] = true
         let s2 = SecItemDelete(syncQuery as CFDictionary)
         AppLogger(category: "Keychain").info("delete oauthString instanceId=\(instanceId.prefix(8)) acct=\(account) legacyStatus=\(s1) syncStatus=\(s2) caller=\(caller)")
-        notifyAuthChanged(instanceId: instanceId)
     }
 }
 

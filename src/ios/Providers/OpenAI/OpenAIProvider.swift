@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 import os.log
 
 private let logger = AppLogger(category: "OpenAIProvider")
@@ -123,6 +124,13 @@ final class OpenAIProvider: LLMProvider {
     }
 
     let name = "OpenAI"
+    /// Explicit provider route, set only by makeRaccoonProvider, never inferred
+    /// from a model name, host, or custom base URL.
+    var isRaccoonProvider = false
+    /// [T-raccoon-risk-control] Provider instance backing a Raccoon route, so
+    /// the account-level restriction gate can be consulted before a request is
+    /// built. Set only by makeRaccoonProvider.
+    var raccoonInstanceId: String?
     var model: LLMModel
 
     enum AuthMode {
@@ -136,6 +144,9 @@ final class OpenAIProvider: LLMProvider {
     /// [T-quota-codex-subscription] Provider instance of a Codex OAuth provider,
     /// so a reply's `x-codex-*` usage headers update that instance's quota.
     var quotaInstanceId: String?
+    /// Immutable factory identity for native read-only balance refreshes. Never
+    /// derive request ownership from whichever model is selected at completion.
+    var nativeBalanceContext: NativeBalanceRequestContext?
     /// Optional custom API base URL for proxy services (e.g. "https://my-proxy.com").
     var customBaseURL: String?
     /// When false, customBaseURL is used verbatim without appending "/v1".
@@ -161,6 +172,47 @@ final class OpenAIProvider: LLMProvider {
     /// Kept as a closure rather than a subclass hook so the shared OpenAI
     /// request builders stay free of provider-specific branching.
     var perRequestHeaders: (@Sendable ([String: Any]) -> [String: String])?
+
+    /// Header carrying the bearer credential.
+    ///
+    /// Defaults to `Authorization`, which every OpenAI-compatible gateway reads.
+    /// AutoClaw's desktop gateway fingerprints a different header
+    /// (`X-Authorization`), so the name is a per-instance fact rather than
+    /// something a caller patches by adding a second header.
+    var authHeaderName: String = "Authorization"
+
+    /// Prefix the credential gets inside `authHeaderName`. `Bearer ` for every
+    /// gateway but Trae, which wants `Cloud-IDE-JWT `.
+    var authHeaderPrefix: String = "Bearer "
+
+    /// Extra headers carrying the SAME credential under other names.
+    ///
+    /// Trae reads one token in three headers (`Authorization`, `X-Ide-Token`,
+    /// `X-Cloudide-Token`) and refuses the request when any is missing. Doing
+    /// it here rather than in `perRequestHeaders` keeps the credential out of a
+    /// closure that never receives it.
+    /// Awaited before bodyTransform, so account roster preparation completes
+    /// before the request chooses its model function. The token is fetched once.
+    var extraAuthHeaders: (@Sendable (String) async throws -> [String: String])?
+
+    /// Optional provider-specific refresh, invoked once after a streaming 401
+    /// and before any response content is consumed. Nil means no retry.
+    var oauthRefreshOnUnauthorized: (@Sendable () async throws -> Void)?
+
+    /// Trae dialect marker. Both stream entry points allocate their own mutable
+    /// TraeStreamState; concurrent requests never share tool or finish state.
+    var streamTranslator: (any TraeStreamTranslator)?
+
+    /// Last chance to rewrite a Chat Completions body before it is serialized.
+    ///
+    /// Some gateways validate the body server-side in ways no client flag can
+    /// express — AutoClaw answers an empty 406 to a `max_tokens` below 10000 and
+    /// to any system prompt that does not open with its client identity
+    /// sentence. A transform here keeps that quirk out of the agent loop, the
+    /// same way `perRequestHeaders` keeps per-request header rules out of it.
+    ///
+    /// Chat Completions only: the Responses API body is never passed through it.
+    var bodyTransform: (@Sendable ([String: Any]) -> [String: Any])?
 
     /// [T-model-use-image-passthrough GH#62] Arbitrary extra fields merged into the
     /// /images/generations JSON body, so `minis-model-use` can pass provider-specific
@@ -422,6 +474,14 @@ final class OpenAIProvider: LLMProvider {
     /// Apply auth to a non-OAuth request. Azure uses the `api-key` header; every
     /// other OpenAI-compatible endpoint uses `Authorization: Bearer`. Centralized
     /// so the Azure branch can never accidentally set the wrong header.
+    /// Serialize a Chat Completions body, giving a provider-specific transform
+    /// the last word. Key ordering stays sorted so identical requests stay
+    /// byte-identical (DeepSeek's prefix cache).
+    private func serializedChatBody(_ body: [String: Any]) throws -> Data {
+        let final = bodyTransform?(body) ?? body
+        return try JSONSerialization.data(withJSONObject: final, options: [.sortedKeys])
+    }
+
     private func applyKeyAuth(_ request: inout URLRequest, token: String) {
         // [T-empty-key-compat-endpoints] A keyless third-party endpoint
         // (ollama, LM Studio, LiteLLM, private relays) is a supported
@@ -432,7 +492,7 @@ final class OpenAIProvider: LLMProvider {
         if isAzure {
             request.setValue(token, forHTTPHeaderField: "api-key")
         } else {
-            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            request.setValue(authHeaderPrefix + token, forHTTPHeaderField: authHeaderName)
         }
     }
 
@@ -631,7 +691,8 @@ final class OpenAIProvider: LLMProvider {
         // exact prose stream the same as a streamMessage caller would
         // see.
         let isCodexOAuthBackend = !useChat && !forceResponsesAPI && isOAuth && customBaseURL == nil
-        if isCodexOAuthBackend {
+        // Trae's llm_utils_chat also requires stream=true for every call.
+        if isCodexOAuthBackend || streamTranslator != nil {
             return try await sendMessageViaStream(
                 messages: messages,
                 systemPrompt: systemPrompt,
@@ -641,7 +702,7 @@ final class OpenAIProvider: LLMProvider {
         }
 
         let serialized = messages.map { useChat ? Self.openAIMessageDict($0) : Self.responsesAPIMessageDict($0) }
-        let request = try await buildRequest(
+        let prepared = try await buildRequest(
             systemPrompt: systemPrompt,
             messages: serialized,
             tools: nil,
@@ -649,7 +710,17 @@ final class OpenAIProvider: LLMProvider {
             stream: false
         )
 
-        let (data, response) = try await NetworkSessionFactory.plain(tag: networkTag).data(for: request)
+        let consumption = try await Self.captureNativeBalanceRequest(
+            context: prepared.nativeContext, credentialStamp: prepared.credentialStamp)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await NetworkSessionFactory.plain(tag: networkTag).data(for: prepared.request)
+        } catch {
+            await Self.finishNativeBalanceRequest(consumption)
+            throw error
+        }
+        await Self.finishNativeBalanceRequest(consumption)
         let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
 
         guard (200..<300).contains(statusCode) else {
@@ -703,9 +774,21 @@ final class OpenAIProvider: LLMProvider {
         maxTokens: Int,
         temperature: Double?
     ) async throws -> AsyncThrowingStream<LLMStreamChunk, Error> {
+        try await streamMessage(messages: messages, systemPrompt: systemPrompt,
+                                maxTokens: maxTokens, temperature: temperature,
+                                retryUnauthorized: true)
+    }
+
+    private func streamMessage(
+        messages: [LLMMessage],
+        systemPrompt: String?,
+        maxTokens: Int,
+        temperature: Double?,
+        retryUnauthorized: Bool
+    ) async throws -> AsyncThrowingStream<LLMStreamChunk, Error> {
         let useChat = usesChatCompletionsAPI
         let serialized = messages.map { useChat ? Self.openAIMessageDict($0) : Self.responsesAPIMessageDict($0) }
-        let request = try await buildRequest(
+        let prepared = try await buildRequest(
             systemPrompt: systemPrompt,
             messages: serialized,
             tools: nil,
@@ -715,19 +798,44 @@ final class OpenAIProvider: LLMProvider {
 
         // [T-ios-stream-connection-reuse] Own session for this stream; see
         // `makeStreamingSession()`. Invalidated on every exit path below.
-        let (session, byteStream, response, trace) = try await openStream(request)
+        let request = prepared.request
+        let consumption = try await Self.captureNativeBalanceRequest(
+            context: prepared.nativeContext, credentialStamp: prepared.credentialStamp)
+        let session: URLSession
+        let byteStream: URLSession.AsyncBytes
+        let response: URLResponse
+        let trace: LLMRequestTrace
+        do {
+            (session, byteStream, response, trace) = try await openStream(request)
+        } catch {
+            await Self.finishNativeBalanceRequest(consumption)
+            throw error
+        }
         let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
 
+        // [T-raccoon-risk-control] A 2xx proves the restriction lifted early, so
+        // drop the local cooldown rather than keep refusing a healthy account.
+        if (200..<300).contains(statusCode), isRaccoonProvider, let instanceId = raccoonInstanceId {
+            RaccoonAccountGate.shared.clear(instanceId: instanceId)
+        }
         if !(200..<300).contains(statusCode) {
-            var body = ""
+            var errorBody = ""
             do {
-                for try await line in byteStream.lines { body += line }
+                for try await line in byteStream.lines { errorBody += line }
             } catch {
                 LLMCancelGate.shared.finishAndInvalidate(session, source: "openai.stream.http-error")   // [FIX-261103-11]
+                await Self.finishNativeBalanceRequest(consumption)
                 throw error
             }
             LLMCancelGate.shared.finishAndInvalidate(session, source: "openai.stream.http-error")   // [FIX-261103-11]
-            throw mapHTTPError(statusCode: statusCode, body: body, response: response)
+            await Self.finishNativeBalanceRequest(consumption)
+            if statusCode == 401, retryUnauthorized, let refresh = oauthRefreshOnUnauthorized {
+                try await refresh()
+                return try await streamMessage(messages: messages, systemPrompt: systemPrompt,
+                                               maxTokens: maxTokens, temperature: temperature,
+                                               retryUnauthorized: false)
+            }
+            throw mapHTTPError(statusCode: statusCode, body: errorBody, response: response)
         }
 
         let streamTrace = trace.streamTrace   // [FEAT-261031-01] record only
@@ -736,10 +844,15 @@ final class OpenAIProvider: LLMProvider {
             Task {
                 do {
                     continuation.yield(.started)
-                    var sawFirstLine = false
-                    for try await line in byteStream.lines {
-                        streamTrace?.bytes(line)   // [FEAT-261031-01] record only
-                        if !sawFirstLine { sawFirstLine = true; trace.markFirstLine() }   // [FEAT-261027-20]
+                    let isTrae = self.streamTranslator != nil
+                    let lines = AsyncThrowingStream<String, Error> { sink in
+                        Self.responseLines(byteStream, translateTrae: isTrae,
+                                           nativeConsumption: consumption, continuation: sink) { line, first in
+                            streamTrace?.bytes(line)
+                            if first { trace.markFirstLine() }
+                        }
+                    }
+                    for try await line in lines {
                         // Tolerate `data:` with or without the optional space
                         // — see OpenAIAgentProvider.ssePayload for context
                         // (China Telecom's deepseek-v4-oc endpoint omits it).
@@ -747,27 +860,99 @@ final class OpenAIProvider: LLMProvider {
                         let after = line.dropFirst(5)
                         let payload = after.first == " " ? String(after.dropFirst()) : String(after)
                         if payload == "[DONE]" {
-                            continuation.yield(.finished(stopReason: nil))
+                            // Trae's state already emitted its one finish reason.
+                            if !isTrae { continuation.yield(.finished(stopReason: nil)) }
+                            // Business success must not wait for HTTP EOF. The
+                            // independently owned pump finishes balance only
+                            // after its bytes.lines iterator ends or throws.
                             break
                         }
-                        guard let eventData = payload.data(using: .utf8),
-                              let event = try? JSONSerialization.jsonObject(with: eventData) as? [String: Any] else { continue }
 
-                        if self.usesChatCompletionsAPI {
-                            if let choices = event["choices"] as? [[String: Any]],
-                               let delta = choices.first?["delta"] as? [String: Any],
-                               let text = delta["content"] as? String {
-                                continuation.yield(.text(text))
+                        for one in [payload] {
+                            guard let eventData = one.data(using: .utf8),
+                                  let event = try? JSONSerialization.jsonObject(with: eventData) as? [String: Any] else { continue }
+
+                            // A translated error frame must surface as a thrown
+                            // error: a 200 carrying an error would otherwise read
+                            // as an empty reply and never trigger the caller's
+                            // retry.
+                            if let err = event["error"] as? [String: Any],
+                               let message = err["message"] as? String {
+                                // [T-raccoon-risk-control] The restriction can
+                                // also arrive as an error frame inside a 200
+                                // stream. Classify it here too, or the ban is
+                                // reported as a generic provider error and the
+                                // account keeps being retried.
+                                if self.isRaccoonProvider,
+                                   let code = Self.raccoonRestrictionCode(
+                                       from: (try? JSONSerialization.data(withJSONObject: event))
+                                           .flatMap { String(data: $0, encoding: .utf8) } ?? message) {
+                                    if let instanceId = self.raccoonInstanceId {
+                                        RaccoonAccountGate.shared.block(
+                                            instanceId: instanceId, code: code, retryAfter: nil)
+                                        throw LLMError.accountRestricted(
+                                            code: code,
+                                            retryAfter: RaccoonAccountGate.shared
+                                                .remaining(instanceId: instanceId))
+                                    }
+                                    throw LLMError.accountRestricted(
+                                        code: code,
+                                        retryAfter: code == 200108
+                                            ? RaccoonAccountGate.suspiciousFloor
+                                            : RaccoonAccountGate.restrictedFloor)
+                                }
+                                throw LLMError.providerError(message: message)
                             }
-                            if let usage = event["usage"] as? [String: Any] {
-                                continuation.yield(.usage(self.parseChatCompletionsUsage(usage)))
-                            }
-                        } else {
-                            if let text = self.parseResponsesAPITextDelta(event) {
-                                continuation.yield(.text(text))
-                            }
-                            if let usage = self.parseResponsesAPIUsage(event) {
-                                continuation.yield(.usage(usage))
+
+                            if self.usesChatCompletionsAPI {
+                                if let choices = event["choices"] as? [[String: Any]],
+                                   let delta = choices.first?["delta"] as? [String: Any],
+                                   let text = delta["content"] as? String {
+                                    continuation.yield(.text(text))
+                                }
+                                if let usage = event["usage"] as? [String: Any] {
+                                    continuation.yield(.usage(self.parseChatCompletionsUsage(usage)))
+                                }
+                                if isTrae,
+                                   let choices = event["choices"] as? [[String: Any]],
+                                   let reason = choices.first?["finish_reason"] as? String {
+                                    continuation.yield(.finished(stopReason: reason))
+                                }
+                            } else {
+                                if let text = self.parseResponsesAPITextDelta(event) {
+                                    continuation.yield(.text(text))
+                                }
+                                if let usage = self.parseResponsesAPIUsage(event) {
+                                    continuation.yield(.usage(usage))
+                                }
+                                switch event["type"] as? String {
+                                case "response.completed":
+                                    // Usage above must precede finish. Responses
+                                    // can keep SSE open after its terminal event;
+                                    // do not wait for EOF or a Chat-style [DONE].
+                                    continuation.yield(.finished(stopReason: "completed"))
+                                    continuation.finish()
+                                    return
+                                case "response.failed":
+                                    let response = event["response"] as? [String: Any]
+                                    let err = response?["error"] as? [String: Any]
+                                    let code = (err?["code"] as? String) ?? "unknown"
+                                    let message = (err?["message"] as? String) ?? "response.failed with no error detail"
+                                    if code == "server_error" || code == "rate_limit_exceeded" {
+                                        throw LLMError.transientError(message: "[\(code)] \(message)")
+                                    }
+                                    throw LLMError.providerError(message: "[\(code)] \(message)")
+                                case "response.incomplete":
+                                    let response = event["response"] as? [String: Any]
+                                    let reason = ((response?["incomplete_details"] as? [String: Any])?["reason"] as? String) ?? "unknown"
+                                    throw LLMError.providerError(
+                                        message: "Response ended incomplete (reason: \(reason))"
+                                            + (reason == "max_output_tokens"
+                                               ? " — output hit max_output_tokens; raise the model's Max Output Tokens or shorten the request."
+                                               : ""))
+                                default:
+                                    break
+                                }
                             }
                         }
                     }
@@ -978,15 +1163,32 @@ final class OpenAIProvider: LLMProvider {
         body: [String: Any],
         isResponsesAPI: Bool
     ) async throws -> (AsyncThrowingStream<String, Error>, Int) {
+        try await streamRaw(body: body, isResponsesAPI: isResponsesAPI, retryUnauthorized: true)
+    }
+
+    private func streamRaw(
+        body: [String: Any],
+        isResponsesAPI: Bool,
+        retryUnauthorized: Bool
+    ) async throws -> (AsyncThrowingStream<String, Error>, Int) {
         let url: URL
         var request: URLRequest
 
         let isCodexOAuth = isResponsesAPI && !forceResponsesAPI && isOAuth && customBaseURL == nil
+        let observationInstanceId = quotaInstanceId
+        let nativeContext = nativeBalanceContext
+        var quotaCredentialStamp: UInt64?
+        let token: String
 
         if isResponsesAPI && isCodexOAuth {
             url = URL(string: "https://chatgpt.com/backend-api/codex/responses")!
             request = URLRequest(url: url)
-            let token = try await getToken()
+            let acquired = try await QuotaObservationSink.credentialForRequest(
+                instanceId: nativeContext?.instanceId ?? observationInstanceId) {
+                try await self.getToken()
+            }
+            token = acquired.token
+            quotaCredentialStamp = acquired.stamp
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             request.setValue(Self.codexClientVersion, forHTTPHeaderField: "Version")
             request.setValue("responses=experimental", forHTTPHeaderField: "Openai-Beta")
@@ -1020,30 +1222,38 @@ final class OpenAIProvider: LLMProvider {
             if isAzure, let azure = azureURL(path: "/responses") {
                 url = azure
             } else {
-                let base = resolvedAPIBase(customBaseURL ?? "https://api.openai.com", appendV1: appendV1Suffix)
-                let v1Path = appendV1Suffix ? "/v1" : ""
-                url = try requireURL(URLBuilding.join(base, v1Path, "/responses"))
+                url = try requireEndpointURL(defaultPath: "/responses")
             }
             request = URLRequest(url: url)
-            let token = try await getToken()
+            let acquired = try await QuotaObservationSink.credentialForRequest(instanceId: nativeContext?.instanceId) {
+                try await self.getToken()
+            }
+            token = acquired.token
+            quotaCredentialStamp = acquired.stamp
             applyKeyAuth(&request, token: token)
         } else {
             // [T-ios-azure-openai] Azure chat-completions variant.
             if isAzure, let azure = azureURL(path: "/chat/completions") {
                 url = azure
             } else {
-                let base = resolvedAPIBase(customBaseURL ?? "https://api.openai.com", appendV1: appendV1Suffix)
-                let v1Path = appendV1Suffix ? "/v1" : ""
-                url = try requireURL(URLBuilding.join(base, v1Path, "/chat/completions"))
+                url = try requireEndpointURL(defaultPath: "/chat/completions")
             }
             request = URLRequest(url: url)
-            let token = try await getToken()
+            let acquired = try await QuotaObservationSink.credentialForRequest(instanceId: nativeContext?.instanceId) {
+                try await self.getToken()
+            }
+            token = acquired.token
+            quotaCredentialStamp = acquired.stamp
             applyKeyAuth(&request, token: token)
         }
 
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        // Reuse the branch's token for every credential header.
         for (key, value) in extraHeaders {
+            request.setValue(value, forHTTPHeaderField: key)
+        }
+        for (key, value) in try await extraAuthHeaders?(token) ?? [:] {
             request.setValue(value, forHTTPHeaderField: key)
         }
         // [T-copilot-per-request-headers] The agent loop's own request path —
@@ -1061,7 +1271,7 @@ final class OpenAIProvider: LLMProvider {
         // Without this, Swift's dictionary iteration order randomizes top-level /
         // nested key order across calls and the cache misses on every request.
         if isCodexOAuth { Self.applyCodexRoutingHint(to: &request, body: body) }
-        request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
+        request.httpBody = try serializedChatBody(body)
 
         #if DEBUG
         // Capture the actual on-wire body bytes for debug.llmRequests, so parity
@@ -1075,7 +1285,7 @@ final class OpenAIProvider: LLMProvider {
             LastAPIRequestBody.shared.set(data: onWireBody, provider: "OpenAI")
         }
         let maskedHeaders: [String: String] = (request.allHTTPHeaderFields ?? [:]).reduce(into: [:]) { acc, pair in
-            acc[pair.key] = pair.key == "Authorization" ? "Bearer ***" : pair.value
+            acc[pair.key] = debugHeaderValue(pair.value, for: pair.key)
         }
         LastAPIRequestBody.shared.setRequestMeta(
             url: url.absoluteString,
@@ -1097,41 +1307,56 @@ final class OpenAIProvider: LLMProvider {
         // `makeStreamingSession()`. This is the agent loop's request path —
         // the one the 22:11 stall (e42a32d37) happened on. Invalidated on
         // every exit path below.
-        let (session, byteStream, response, trace) = try await openStream(request)
+        let consumption = try await Self.captureNativeBalanceRequest(
+            context: nativeContext, credentialStamp: quotaCredentialStamp)
+        let session: URLSession
+        let byteStream: URLSession.AsyncBytes
+        let response: URLResponse
+        let trace: LLMRequestTrace
+        do {
+            (session, byteStream, response, trace) = try await openStream(request)
+        } catch {
+            await Self.finishNativeBalanceRequest(consumption)
+            throw error
+        }
         let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
         // [T-quota-codex-subscription] Passive usage: the Codex backend reports the
         // subscription's windows on every reply, errors (429) included.
         if isCodexOAuth, let http = response as? HTTPURLResponse {
-            QuotaObservationSink.recordCodexResponse(instanceId: quotaInstanceId, response: http)
+            QuotaObservationSink.recordCodexResponse(instanceId: observationInstanceId,
+                                                     credentialStamp: quotaCredentialStamp, response: http)
         }
 
+        // [T-raccoon-risk-control] A 2xx proves the restriction lifted early.
+        if (200..<300).contains(statusCode), isRaccoonProvider, let instanceId = raccoonInstanceId {
+            RaccoonAccountGate.shared.clear(instanceId: instanceId)
+        }
         if !(200..<300).contains(statusCode) {
-            var body = ""
+            var errorBody = ""
             do {
-                for try await line in byteStream.lines { body += line }
+                for try await line in byteStream.lines { errorBody += line }
             } catch {
                 LLMCancelGate.shared.finishAndInvalidate(session, source: "openai.raw.http-error")   // [FIX-261103-11]
+                await Self.finishNativeBalanceRequest(consumption)
                 throw error
             }
             LLMCancelGate.shared.finishAndInvalidate(session, source: "openai.raw.http-error")   // [FIX-261103-11]
-            throw mapHTTPError(statusCode: statusCode, body: body, response: response)
+            await Self.finishNativeBalanceRequest(consumption)
+            if statusCode == 401, retryUnauthorized, let refresh = oauthRefreshOnUnauthorized {
+                try await refresh()
+                return try await streamRaw(body: body, isResponsesAPI: isResponsesAPI,
+                                           retryUnauthorized: false)
+            }
+            throw mapHTTPError(statusCode: statusCode, body: errorBody, response: response)
         }
 
         let streamTrace = trace.streamTrace   // [FEAT-261031-01] record only
         let dataTask = byteStream.task
         let lineStream = AsyncThrowingStream<String, Error> { continuation in
-            Task {
-                do {
-                    var sawFirstLine = false
-                    for try await line in byteStream.lines {
-                        streamTrace?.bytes(line)   // [FEAT-261031-01] record only
-                        if !sawFirstLine { sawFirstLine = true; trace.markFirstLine() }   // [FEAT-261027-20]
-                        continuation.yield(line)
-                    }
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
-                }
+            Self.responseLines(byteStream, translateTrae: streamTranslator != nil && !isResponsesAPI,
+                               nativeConsumption: consumption, continuation: continuation) { line, first in
+                streamTrace?.bytes(line)
+                if first { trace.markFirstLine() }
             }
             // [T-ios-stream-connection-reuse] Cancel the pump AND tear down
             // this stream's session. Fires on normal finish, thrown error, and
@@ -1156,8 +1381,59 @@ final class OpenAIProvider: LLMProvider {
                 }
             }
         }
-
         return (lineStream, statusCode)
+    }
+
+    /// A single network pump owns the iterator and the balance finish. The
+    /// consumer owns teardown: do not cancel the Swift task racing next().
+    private static func responseLines(
+        _ bytes: URLSession.AsyncBytes,
+        translateTrae: Bool,
+        nativeConsumption: NativeBalanceConsumption?,
+        continuation: AsyncThrowingStream<String, Error>.Continuation,
+        observe: @escaping @Sendable (String, Bool) -> Void
+    ) {
+        Task {
+            var translationError: Error?
+            var first = true
+            do {
+                var state = TraeStreamState()
+                for try await line in bytes.lines {
+                    observe(line, first)
+                    first = false
+                    // Never use Task.checkCancellation() here: buffered
+                    // lines are not evidence that URLSession has stopped.
+                    // onTermination cancels bytes.task; keep reading until
+                    // its iterator actually ends or throws.
+                    guard translationError == nil else { continue }
+                    if translateTrae {
+                        do {
+                            for normalized in try state.consume(line) { continuation.yield(normalized) }
+                            // [DONE] stops normalization, not the HTTP body.
+                            // TraeStreamState ignores later frames itself.
+                        } catch {
+                            translationError = error
+                            // Signal the consumer so its gated teardown stops
+                            // the data task; keep draining to transport EOF.
+                            continuation.finish(throwing: error)
+                        }
+                    } else {
+                        continuation.yield(line)
+                    }
+                }
+                if let translationError { throw translationError }
+                if translateTrae {
+                    for normalized in try state.finish() { continuation.yield(normalized) }
+                }
+                continuation.finish()
+            } catch {
+                continuation.finish(throwing: translationError ?? error)
+            }
+            // Both streaming callers transfer their sole finish ownership
+            // to the network pump, after iterator EOF/error, not after a
+            // business marker, cancel request, or parser termination.
+            await Self.finishNativeBalanceRequest(nativeConsumption)
+        }
     }
 
     // MARK: - Request Building
@@ -1173,13 +1449,45 @@ final class OpenAIProvider: LLMProvider {
         return false
     }
 
+    /// A request and the identity sampled around the SAME token acquisition.
+    /// Keep these together across async extraAuthHeaders/body construction;
+    /// never sample a new stamp for an already-built Authorization header.
+    private struct PreparedChatRequest {
+        let request: URLRequest
+        let nativeContext: NativeBalanceRequestContext?
+        let credentialStamp: UInt64?
+    }
+
+    private static func captureNativeBalanceRequest(
+        context: NativeBalanceRequestContext?, credentialStamp: UInt64?
+    ) async throws -> NativeBalanceConsumption? {
+        guard let context else { return nil }
+        try Task.checkCancellation()
+        let consumption = await MainActor.run {
+            NativeBalanceRefreshCoordinator.shared.captureRequest(
+                context: context, credentialStamp: credentialStamp)
+        }
+        // A cancelled preflight is NOT a send and must not manufacture finish.
+        try Task.checkCancellation()
+        return consumption
+    }
+
+    private static func finishNativeBalanceRequest(_ consumption: NativeBalanceConsumption?) async {
+        guard let consumption else { return }
+        // MainActor.run is nonthrowing and still executes when the transport /
+        // producer task has been cancelled. Do not spawn cancellable cleanup.
+        await MainActor.run {
+            NativeBalanceRefreshCoordinator.shared.requestFinished(consumption)
+        }
+    }
+
     private func buildRequest(
         systemPrompt: String?,
         messages: [[String: Any]],
         tools: [[String: Any]]?,
         maxTokens: Int,
         stream: Bool
-    ) async throws -> URLRequest {
+    ) async throws -> PreparedChatRequest {
         if usesChatCompletionsAPI {
             return try await buildChatCompletionsRequest(
                 systemPrompt: systemPrompt,
@@ -1205,7 +1513,7 @@ final class OpenAIProvider: LLMProvider {
         tools: [[String: Any]]?,
         maxTokens: Int,
         stream: Bool
-    ) async throws -> URLRequest {
+    ) async throws -> PreparedChatRequest {
         let url: URL
         if isAzure, let azure = azureURL(path: "/chat/completions") {
             url = azure
@@ -1217,9 +1525,16 @@ final class OpenAIProvider: LLMProvider {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
 
-        let token = try await getToken()
+        let nativeContext = nativeBalanceContext
+        let acquired = try await QuotaObservationSink.credentialForRequest(instanceId: nativeContext?.instanceId) {
+            try await self.getToken()
+        }
+        let token = acquired.token
         applyKeyAuth(&request, token: token)
         for (key, value) in extraHeaders {
+            request.setValue(value, forHTTPHeaderField: key)
+        }
+        for (key, value) in try await extraAuthHeaders?(token) ?? [:] {
             request.setValue(value, forHTTPHeaderField: key)
         }
         // [T-copilot-per-request-headers] This builder takes `messages` rather
@@ -1278,7 +1593,7 @@ final class OpenAIProvider: LLMProvider {
         // [T-ios-openai-body-oom] See streamRaw — carries the conversation too.
         try guardRequestBodySize(body, context: "chatCompletions")
 
-        request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
+        request.httpBody = try serializedChatBody(body)
 
         #if DEBUG
         logOutgoingRequest(url: url, headers: request.allHTTPHeaderFields, body: body)
@@ -1291,7 +1606,7 @@ final class OpenAIProvider: LLMProvider {
             LastAPIRequestBody.shared.set(bodyStr, provider: "OpenAI")
         }
         let maskedHeaders: [String: String] = (request.allHTTPHeaderFields ?? [:]).reduce(into: [:]) { acc, pair in
-            acc[pair.key] = pair.key == "Authorization" ? "Bearer ***" : pair.value
+            acc[pair.key] = debugHeaderValue(pair.value, for: pair.key)
         }
         LastAPIRequestBody.shared.setRequestMeta(
             url: url.absoluteString,
@@ -1300,7 +1615,8 @@ final class OpenAIProvider: LLMProvider {
         )
         #endif
 
-        return request
+        return PreparedChatRequest(request: request, nativeContext: nativeContext,
+                                   credentialStamp: acquired.stamp)
     }
 
     private func buildResponsesAPIRequest(
@@ -1309,7 +1625,7 @@ final class OpenAIProvider: LLMProvider {
         tools: [[String: Any]]?,
         maxTokens: Int,
         stream: Bool
-    ) async throws -> URLRequest {
+    ) async throws -> PreparedChatRequest {
         let url: URL
         let isCodexOAuth = !forceResponsesAPI && isOAuth && customBaseURL == nil
 
@@ -1329,7 +1645,11 @@ final class OpenAIProvider: LLMProvider {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
 
-        let token = try await getToken()
+        let nativeContext = nativeBalanceContext
+        let acquired = try await QuotaObservationSink.credentialForRequest(instanceId: nativeContext?.instanceId) {
+            try await self.getToken()
+        }
+        let token = acquired.token
         applyKeyAuth(&request, token: token)
 
         if isCodexOAuth {
@@ -1343,6 +1663,9 @@ final class OpenAIProvider: LLMProvider {
         }
 
         for (key, value) in extraHeaders {
+            request.setValue(value, forHTTPHeaderField: key)
+        }
+        for (key, value) in try await extraAuthHeaders?(token) ?? [:] {
             request.setValue(value, forHTTPHeaderField: key)
         }
         // [T-copilot-per-request-headers] Responses-API shape: the message list
@@ -1426,12 +1749,22 @@ final class OpenAIProvider: LLMProvider {
         logOutgoingRequest(url: url, headers: request.allHTTPHeaderFields, body: body)
         #endif
 
-        return request
+        return PreparedChatRequest(request: request, nativeContext: nativeContext,
+                                   credentialStamp: acquired.stamp)
     }
 
     // MARK: - Debug Logging
 
     #if DEBUG
+    private func debugHeaderValue(_ value: String, for key: String) -> String {
+        let name = key.lowercased()
+        if name == authHeaderName.lowercased()
+            || ["authorization", "api-key", "x-authorization", "x-ide-token", "x-cloudide-token"].contains(name) {
+            return "***"
+        }
+        return value
+    }
+
     private func logOutgoingRequest(url: URL, headers: [String: String]?, body: [String: Any]) {
         var parts: [String] = []
         parts.append("📤 OpenAI Request")
@@ -1454,7 +1787,7 @@ final class OpenAIProvider: LLMProvider {
         // Headers (mask Authorization)
         if let headers {
             for (key, val) in headers.sorted(by: { $0.key < $1.key }) {
-                let display = key == "Authorization" ? "Bearer ***" : val
+                let display = debugHeaderValue(val, for: key)
                 parts.append("  header: \(key): \(display)")
             }
         }
@@ -1558,6 +1891,13 @@ final class OpenAIProvider: LLMProvider {
     // MARK: - Token
 
     private func getToken() async throws -> String {
+        // [T-raccoon-risk-control] Refuse locally while the account is flagged.
+        // The request is never built and nothing goes on the wire: the vendor
+        // counts requests made during a ban as new suspicious traffic.
+        if isRaccoonProvider, let instanceId = raccoonInstanceId,
+           let remaining = RaccoonAccountGate.shared.remaining(instanceId: instanceId) {
+            throw LLMError.accountRestricted(code: nil, retryAfter: remaining)
+        }
         switch authMode {
         case .apiKey(let key):
             return key
@@ -1765,7 +2105,7 @@ final class OpenAIProvider: LLMProvider {
                 LastAPIRequestBody.shared.set(s, provider: "OpenAI")
             }
             let masked: [String: String] = (request.allHTTPHeaderFields ?? [:]).reduce(into: [:]) { acc, p in
-                acc[p.key] = p.key.lowercased() == "authorization" ? "Bearer ***" : p.value
+                acc[p.key] = debugHeaderValue(p.value, for: p.key)
             }
             LastAPIRequestBody.shared.setRequestMeta(url: url.absoluteString, method: method, headers: masked)
         }
@@ -1823,6 +2163,9 @@ final class OpenAIProvider: LLMProvider {
         for (key, value) in extraHeaders {
             request.setValue(value, forHTTPHeaderField: key)
         }
+        for (key, value) in try await extraAuthHeaders?(token) ?? [:] {
+            request.setValue(value, forHTTPHeaderField: key)
+        }
         // [T-opencode-every-entry] Per-request headers (OpenCode session,
         // Copilot) apply here too, not only on the conversation builders.
         for (key, value) in perRequestHeaders?([:]) ?? [:] {
@@ -1872,7 +2215,7 @@ final class OpenAIProvider: LLMProvider {
                 LastAPIRequestBody.shared.set(bodyStr, provider: "OpenAI")
             }
             let maskedHeaders: [String: String] = (request.allHTTPHeaderFields ?? [:]).reduce(into: [:]) { acc, pair in
-                acc[pair.key] = pair.key == "Authorization" ? "Bearer ***" : pair.value
+                acc[pair.key] = debugHeaderValue(pair.value, for: pair.key)
             }
             LastAPIRequestBody.shared.setRequestMeta(
                 url: url.absoluteString,
@@ -1919,7 +2262,7 @@ final class OpenAIProvider: LLMProvider {
 
             guard (200..<300).contains(statusCode) else {
                 let responseBody = String(data: data, encoding: .utf8) ?? ""
-                throw mapHTTPError(statusCode: statusCode, body: responseBody)
+                throw mapHTTPError(statusCode: statusCode, body: responseBody, response: response)
             }
 
             let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
@@ -2020,6 +2363,9 @@ final class OpenAIProvider: LLMProvider {
         for (key, value) in extraHeaders {
             request.setValue(value, forHTTPHeaderField: key)
         }
+        for (key, value) in try await extraAuthHeaders?(token) ?? [:] {
+            request.setValue(value, forHTTPHeaderField: key)
+        }
         // [T-opencode-every-entry] Per-request headers (OpenCode session,
         // Copilot) apply here too, not only on the conversation builders.
         for (key, value) in perRequestHeaders?([:]) ?? [:] {
@@ -2078,7 +2424,7 @@ final class OpenAIProvider: LLMProvider {
             LastAPIRequestBody.shared.set(summaryStr, provider: "OpenAI")
         }
         let editHeaders: [String: String] = (request.allHTTPHeaderFields ?? [:]).reduce(into: [:]) { acc, pair in
-            acc[pair.key] = pair.key == "Authorization" ? "Bearer ***" : pair.value
+            acc[pair.key] = debugHeaderValue(pair.value, for: pair.key)
         }
         LastAPIRequestBody.shared.setRequestMeta(
             url: url.absoluteString,
@@ -2296,7 +2642,11 @@ final class OpenAIProvider: LLMProvider {
     /// for a reply without image data; login, rate-limit, 5xx and network
     /// failures are thrown as is.
     private func generateImageViaCodexImagesEndpoint(prompt: String, imageModel: String) async throws -> LLMResponse {
-        let token = try await getToken()
+        let observationInstanceId = quotaInstanceId
+        let acquired = try await QuotaObservationSink.credentialForRequest(instanceId: observationInstanceId) {
+            try await self.getToken()
+        }
+        let token = acquired.token
         var request = URLRequest(url: Self.codexImagesEndpointURL)
         request.httpMethod = "POST"
         // [T-image-gen-timeout] Renders routinely take 70-120 s.
@@ -2329,7 +2679,8 @@ final class OpenAIProvider: LLMProvider {
         }
         let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
         if let http = response as? HTTPURLResponse {
-            QuotaObservationSink.recordCodexResponse(instanceId: quotaInstanceId, response: http)
+            QuotaObservationSink.recordCodexResponse(instanceId: observationInstanceId,
+                                                     credentialStamp: acquired.stamp, response: http)
         }
         logger.info("[ModelUseRoute] codex images endpoint status=\(statusCode) bodyLen=\(data.count)")
         #if DEBUG
@@ -2558,9 +2909,82 @@ final class OpenAIProvider: LLMProvider {
         return .providerError(message: error.localizedDescription)
     }
 
+    /// Only code / error.code are inspected. No body, message, or headers escape.
+    /// Bound JSON input to 16 KiB and output to 1...9 ASCII digits (0...999999999).
+    private static func raccoonRateLimitCode(from body: String) -> Int? {
+        guard let code = Self.raccoonBusinessCode(from: body) else { return nil }
+        return code
+    }
+
+    /// Bounded business-code reader shared by the 429 diagnostics and the
+    /// account-restriction classifier. Same contract as before: only `code` /
+    /// `error.code`, ≤ 16 KiB, 1...9 ASCII digits.
+    static func raccoonBusinessCode(from body: String) -> Int? {
+        guard body.utf8.count <= 16_384,
+              let data = body.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return nil }
+        let raw = json["code"] ?? (json["error"] as? [String: Any])?["code"]
+        let digits: String
+        if let string = raw as? String {
+            digits = string
+        } else if let number = raw as? NSNumber,
+                  CFGetTypeID(number) != CFBooleanGetTypeID() {
+            digits = number.stringValue
+        } else {
+            return nil
+        }
+        guard (1...9).contains(digits.utf8.count),
+              digits.utf8.allSatisfy({ (48...57).contains($0) })
+        else { return nil }
+        return Int(digits)
+    }
+
+    /// [T-raccoon-risk-control] A 429 whose business code is `200108` / `200109`
+    /// is an ACCOUNT-LEVEL restriction, not a throttle: the vendor says it lifts
+    /// on its own after a few hours and cannot be lifted early. Treating it as
+    /// `.rateLimited` retries the flagged account, and every retry is fresh
+    /// evidence for the ban.
+    ///
+    /// The body text is also checked, because the vendor sometimes ships the
+    /// sentence with the code nested differently. Only the two exact phrases are
+    /// matched — a broad "异常调用" match would turn any echoed user content into
+    /// a fake account ban.
+    static func raccoonRestrictionCode(from body: String) -> Int? {
+        if let code = Self.raccoonBusinessCode(from: body),
+           RaccoonAccountGate.riskControlCodes.contains(code) {
+            return code
+        }
+        guard body.utf8.count <= 16_384 else { return nil }
+        if body.contains("非官方客户端") { return 200109 }
+        if body.contains("检测到异常调用") || body.contains("存在异常调用") { return 200108 }
+        return nil
+    }
+
     /// `response` supplies the Retry-After header of a 429 (FIX-261029-08).
     func mapHTTPError(statusCode: Int, body: String, response: URLResponse? = nil) -> LLMError {
         if statusCode == 401 || statusCode == 403 { return .invalidAPIKey(detail: "HTTP \(statusCode): \(String(body.prefix(200)))") }
+        if statusCode == 429, isRaccoonProvider {
+            // [T-raccoon-risk-control] Classify BEFORE treating this as a
+            // throttle. `200108`/`200109` arrive as 429 with
+            // `"type":"rate_limit_error"`, but they mean the whole account
+            // is flagged — retrying is what extends the ban.
+            if let code = Self.raccoonRestrictionCode(from: body) {
+                if let instanceId = raccoonInstanceId {
+                    RaccoonAccountGate.shared.block(
+                        instanceId: instanceId, code: code, retryAfter: nil)
+                    return .accountRestricted(
+                        code: code,
+                        retryAfter: RaccoonAccountGate.shared.remaining(instanceId: instanceId))
+                }
+                return .accountRestricted(
+                    code: code,
+                    retryAfter: code == 200108
+                        ? RaccoonAccountGate.suspiciousFloor
+                        : RaccoonAccountGate.restrictedFloor)
+            }
+            return .raccoonRateLimited(code: Self.raccoonRateLimitCode(from: body))
+        }
         if statusCode == 429 { return .rateLimited(.from(response: response, body: body)) }
 
         // Transient server errors: retry same model, do not trigger group fallback.

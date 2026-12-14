@@ -206,12 +206,14 @@ struct AddProviderView: View {
     @State private var errorMessage: String?
     @State private var pendingInstanceId = UUID().uuidString
     @State private var pendingOAuthDone = false
+    @State private var loginInFlight = false
     @State private var oauthMaskedToken: String?
     // [T-kimi-oauth] Present the device-code login sheet (user code +
     // verification URL + polling) for Kimi's RFC 8628 flow.
     @State private var showKimiLogin = false
     /// [T-copilot-provider] Same device-code shape as Kimi's.
     @State private var showCopilotLogin = false
+    @State private var showAutoClawLogin = false
     @State private var oauthAuthTime: Date?
     @State private var showDataSharingConsent = false
     @State private var showImportFile = false
@@ -381,11 +383,22 @@ struct AddProviderView: View {
             KimiDeviceLoginSheet(instanceId: pendingInstanceId) { success in
                 if success {
                     oauthAuthTime = Date()
-                    oauthMaskedToken = loadMaskedToken(type: .kimiCode)
+                    oauthMaskedToken = loadMaskedToken(type: .kimiCode, instanceId: pendingInstanceId)
                     pendingOAuthDone = true
                 }
             }
             .macSheetFrame(minHeight: 420, idealHeight: 520)
+        }
+        .sheet(isPresented: $showAutoClawLogin) {
+            // 手机验证码登录。成功时与 startOAuth() 的收尾保持一致：标记 OAuth
+            // 完成并显示掩码 token，之后由 saveOAuthInstance() 落实例。
+            AutoClawLoginSheet(instanceId: pendingInstanceId) { success in
+                if success {
+                    oauthAuthTime = Date()
+                    oauthMaskedToken = loadMaskedToken(type: .autoClaw, instanceId: pendingInstanceId)
+                    pendingOAuthDone = true
+                }
+            }
         }
         .sheet(isPresented: $showCopilotLogin) {
             // [T-copilot-provider] Device-code login, gated behind the risk
@@ -393,7 +406,7 @@ struct AddProviderView: View {
             CopilotDeviceLoginSheet(instanceId: pendingInstanceId) { success in
                 if success {
                     oauthAuthTime = Date()
-                    oauthMaskedToken = loadMaskedToken(type: .githubCopilot)
+                    oauthMaskedToken = loadMaskedToken(type: .githubCopilot, instanceId: pendingInstanceId)
                     pendingOAuthDone = true
                 }
             }
@@ -598,7 +611,7 @@ struct AddProviderView: View {
         ForEach(ProviderTemplate.Group.allCases, id: \.self) { group in
             let rows = ProviderTemplate.all.filter { $0.group == group }
             if !rows.isEmpty {
-                Section {
+            Section {
                     ForEach(rows) { template in
                         let kind: ProviderTemplate.Kind = template.kinds.contains(.chat) ? .chat : .voice
                         templateRow(template, kind: kind, subtitle: templateSubtitle(template))
@@ -752,7 +765,7 @@ struct AddProviderView: View {
             let endpoint = template.endpoint(for: sel)
             if kinds.count > 1 || regions.count > 1 || plans.count > 1 || types.count > 1
                 || template.note != nil || endpoint?.note != nil {
-                Section {
+            Section {
                     if kinds.count > 1 {
                         Picker(AppLocalized("Use", comment: "Provider template picker"), selection: Binding(
                             get: { sel.kind },
@@ -929,7 +942,7 @@ struct AddProviderView: View {
             }
 
             if let error = errorMessage {
-                Section {
+            Section {
                     Text(error)
                         .font(.caption)
                         .foregroundStyle(.red)
@@ -989,7 +1002,7 @@ struct AddProviderView: View {
 
             // API Format picker for OpenAI provider (hidden for voice-only templates)
             if !enteredViaVoiceTemplate, selectedType == .openAI || selectedType == .openAIResponses {
-                Section {
+            Section {
                     Picker("API Format", selection: $useResponsesAPI) {
                         Text("Chat Completions").tag(false)
                         Text("Responses API").tag(true)
@@ -1033,7 +1046,7 @@ struct AddProviderView: View {
                         .font(.body.weight(.medium))
                 }
 
-                if let masked = oauthMaskedToken {
+                if selectedType?.requiresAccountSignIn != true, let masked = oauthMaskedToken {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Token")
                             .font(.caption)
@@ -1066,17 +1079,21 @@ struct AddProviderView: View {
                         showKimiLogin = true
                     } else if selectedType == .githubCopilot {
                         showCopilotLogin = true
+                    } else if selectedType == .autoClaw {
+                        showAutoClawLogin = true
                     } else {
                         Task { await startOAuth() }
                     }
                 } label: {
                     HStack {
                         Spacer()
+                        if loginInFlight { ProgressView() }
                         Text(oauthSignInLabel)
                             .font(.body.weight(.semibold))
                         Spacer()
                     }
                 }
+                .disabled(loginInFlight)
             }
         } header: {
             Text("OAuth")
@@ -1092,7 +1109,7 @@ struct AddProviderView: View {
         // stored, shown as a configured credential, and then ignored on every
         // request. There is also no token a user could paste: the credential is
         // minted from a GitHub OAuth token and lives ~25 minutes.
-        if selectedType != .antigravity && selectedType != .githubCopilot && !pendingOAuthDone {
+        if selectedType != .antigravity && selectedType != .githubCopilot && selectedType?.requiresAccountSignIn != true && !pendingOAuthDone {
             Section {
                 TextField(defaultBaseURL, text: $customBaseURLInput)
                     .monospacedInput(customBaseURLInput)
@@ -1181,6 +1198,12 @@ struct AddProviderView: View {
         case .xAI: return "https://api.x.ai/v1"
         case .kimiCode: return "https://api.kimi.com/coding"
         case .githubCopilot: return CopilotConstants.apiBaseURL
+        case .workBuddyChina: return "https://copilot.tencent.com/v2"
+        case .workBuddyAI: return "https://www.workbuddy.ai/v2"
+        case .raccoon: return RaccoonOAuthFlow.llmBase
+        case .autoClaw: return AutoClawAPI.defaultBase
+        case .trae: return TraeAPI.Site.china.apiOrigin
+        case .traeInternational: return TraeAPI.Site.international.apiOrigin
         default: return "https://api.example.com"
         }
     }
@@ -1254,56 +1277,101 @@ struct AddProviderView: View {
 
     @MainActor
     private func startOAuth() async {
-        guard let type = selectedType else { return }
+        guard let type = selectedType, !loginInFlight else { return }
+        let requestID = pendingInstanceId
+        loginInFlight = true
+        defer { loginInFlight = false }
         errorMessage = nil
         do {
             switch type {
-            case .anthropic: try await ClaudeOAuthManager.shared.login(instanceId: pendingInstanceId)
-            case .gemini: try await GeminiOAuthManager.shared.login(instanceId: pendingInstanceId)
-            case .openAI: try await CodexOAuthManager.shared.login(instanceId: pendingInstanceId)
-            case .antigravity: try await AntigravityOAuthManager.shared.login(instanceId: pendingInstanceId)
-            case .openRouter: try await OpenRouterOAuthManager.shared.login(instanceId: pendingInstanceId)
+            case .anthropic: try await ClaudeOAuthManager.shared.login(instanceId: requestID)
+            case .gemini: try await GeminiOAuthManager.shared.login(instanceId: requestID)
+            case .openAI: try await CodexOAuthManager.shared.login(instanceId: requestID)
+            case .antigravity: try await AntigravityOAuthManager.shared.login(instanceId: requestID)
+            case .openRouter: try await OpenRouterOAuthManager.shared.login(instanceId: requestID)
             case .openAIResponses: break // API key only, no OAuth
-            case .xAI: try await XAIOAuthManager.shared.login(instanceId: pendingInstanceId)
+            case .xAI: try await XAIOAuthManager.shared.login(instanceId: requestID)
             case .kimiCode: break // device-code flow runs in KimiDeviceLoginSheet, not here
             // [T-copilot-provider] Same shape — the device flow lives in
             // CopilotDeviceLoginSheet so the risk notice is shown before it starts.
             case .githubCopilot: break
+            case .raccoon:
+                // Browser sign-in → authorization code → tokens. The manager
+                // persists the credential under the same Keychain accounts the
+                // request path and the model catalog read.
+                try await RaccoonOAuthManager.shared.login(instanceId: requestID)
+            case .autoClaw:
+                // The phone + SMS flow needs input, so it runs in
+                // AutoClawLoginSheet rather than inline here.
+                break
+            case .trae:
+                // Browser sign-in: the sheet presents a Safari page and the
+                // loopback server in TraeSignIn answers it.
+                try await TraeAccountManager.shared.signIn(instanceId: requestID, site: .china)
+            case .traeInternational:
+                try await TraeAccountManager.shared.signIn(instanceId: requestID, site: .international)
+            case .workBuddyChina, .workBuddyAI:
+                try await WorkBuddyInteractiveSignIn.run(
+                    instanceId: requestID, region: type == .workBuddyAI ? .international : .china,
+                    stillCurrent: { selectedType == type && pendingInstanceId == requestID })
             case .unsupported: break // free / unsupported — no OAuth
             }
+            try Task.checkCancellation()
+            guard selectedType == type, requestID == pendingInstanceId else {
+                discardAccount(type, id: requestID)
+                return
+            }
             oauthAuthTime = Date()
-            oauthMaskedToken = loadMaskedToken(type: type)
+            oauthMaskedToken = loadMaskedToken(type: type, instanceId: requestID)
             pendingOAuthDone = true
+        } catch is CancellationError {
+            // A cancelled login is not a credential to display. Its late
+            // completion, if any, must not use the new draft's instance id.
+            discardAccount(type, id: requestID)
+            if selectedType == type, pendingInstanceId == requestID { errorMessage = nil }
         } catch {
-            errorMessage = error.localizedDescription
+            if selectedType == type, pendingInstanceId == requestID {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 
     /// Loads the access token from Keychain and masks the middle third.
-    private func loadMaskedToken(type: ProviderType) -> String? {
+    private func loadMaskedToken(type: ProviderType, instanceId: String) -> String? {
         let token: String?
         switch type {
         case .anthropic:
-            token = ProviderKeychainHelper.loadOAuthToken(instanceId: pendingInstanceId, as: ClaudeTokenStorage.self)?.accessToken
+            token = ProviderKeychainHelper.loadOAuthToken(instanceId: instanceId, as: ClaudeTokenStorage.self)?.accessToken
         case .gemini:
-            token = ProviderKeychainHelper.loadOAuthToken(instanceId: pendingInstanceId, as: GeminiTokenStorage.self)?.accessToken
+            token = ProviderKeychainHelper.loadOAuthToken(instanceId: instanceId, as: GeminiTokenStorage.self)?.accessToken
         case .openAI:
-            token = ProviderKeychainHelper.loadOAuthToken(instanceId: pendingInstanceId, as: CodexTokenStorage.self)?.accessToken
+            token = ProviderKeychainHelper.loadOAuthToken(instanceId: instanceId, as: CodexTokenStorage.self)?.accessToken
         case .antigravity:
-            token = ProviderKeychainHelper.loadOAuthToken(instanceId: pendingInstanceId, as: AntigravityTokenStorage.self)?.accessToken
+            token = ProviderKeychainHelper.loadOAuthToken(instanceId: instanceId, as: AntigravityTokenStorage.self)?.accessToken
         case .openRouter:
             // OpenRouter OAuth produces a permanent API key, not an OAuth token
-            token = ProviderKeychainHelper.loadAPIKey(instanceId: pendingInstanceId)
+            token = ProviderKeychainHelper.loadAPIKey(instanceId: instanceId)
         case .openAIResponses:
             token = nil // API key only, no OAuth
         case .xAI:
-            token = ProviderKeychainHelper.loadOAuthToken(instanceId: pendingInstanceId, as: XAITokenStorage.self)?.accessToken
+            token = ProviderKeychainHelper.loadOAuthToken(instanceId: instanceId, as: XAITokenStorage.self)?.accessToken
         case .kimiCode:
-            token = ProviderKeychainHelper.loadOAuthToken(instanceId: pendingInstanceId, as: KimiTokenStorage.self)?.accessToken
+            token = ProviderKeychainHelper.loadOAuthToken(instanceId: instanceId, as: KimiTokenStorage.self)?.accessToken
+        case .workBuddyChina, .workBuddyAI:
+            token = ProviderKeychainHelper.loadOAuthString(instanceId: instanceId, account: "manual-oauth-token")
+        case .raccoon:
+            token = ProviderKeychainHelper.loadOAuthString(
+                instanceId: instanceId, account: RaccoonKeychain.access)
+        case .autoClaw:
+            token = ProviderKeychainHelper.loadOAuthString(
+                instanceId: instanceId, account: AutoClawKeychain.access)
+        case .trae, .traeInternational:
+            token = ProviderKeychainHelper.loadOAuthString(
+                instanceId: instanceId, account: TraeKeychain.access)
         case .githubCopilot:
             // The GitHub token is the credential worth showing; the session
             // token is derived and rotates every ~25 minutes.
-            token = ProviderKeychainHelper.loadOAuthToken(instanceId: pendingInstanceId, as: CopilotTokenStorage.self)?.githubToken
+            token = ProviderKeychainHelper.loadOAuthToken(instanceId: instanceId, as: CopilotTokenStorage.self)?.githubToken
         case .unsupported:
             token = nil // free / unsupported — no token
         }
@@ -1312,6 +1380,7 @@ struct AddProviderView: View {
     }
 
     private func goBack() {
+        if loginInFlight && selectedType?.requiresAccountSignIn == true { pendingInstanceId = UUID().uuidString }
         // Voice-template entry skipped the credential step, so Back returns
         // all the way to the type list (and clears the prefilled fields) rather
         // than dropping the user onto a credential picker they never saw.
@@ -1338,6 +1407,7 @@ struct AddProviderView: View {
                 ProviderKeychainHelper.deleteOAuthString(instanceId: pendingInstanceId, account: "oauth-email")
                 ProviderKeychainHelper.deleteOAuthString(instanceId: pendingInstanceId, account: "oauth-gcp-project")
                 ProviderKeychainHelper.deleteOAuthString(instanceId: pendingInstanceId, account: "manual-oauth-token")
+                if let type = selectedType { discardAccount(type, id: pendingInstanceId) }
                 // OpenRouter OAuth stores a permanent API key, not an OAuth token
                 if selectedType == .openRouter {
                     ProviderKeychainHelper.deleteAPIKey(instanceId: pendingInstanceId)
@@ -1359,9 +1429,22 @@ struct AddProviderView: View {
         }
     }
 
+    private func discardAccount(_ type: ProviderType, id: String) {
+        switch type {
+        case .raccoon: RaccoonOAuthManager.shared.logout(instanceId: id)
+        case .autoClaw: AutoClawAccountManager.shared.logout(instanceId: id)
+        case .trae, .traeInternational: TraeAccountManager.shared.logout(instanceId: id)
+        case .workBuddyChina, .workBuddyAI:
+            ProviderKeychainHelper.deleteOAuthString(instanceId: id, account: "manual-oauth-token")
+        default: break
+        }
+    }
+
     private func cleanupAndDismiss() {
+        if loginInFlight && selectedType?.requiresAccountSignIn == true { pendingInstanceId = UUID().uuidString }
         // If we started OAuth but never saved, clean up
         if pendingOAuthDone {
+            if let type = selectedType { discardAccount(type, id: pendingInstanceId) }
             ProviderKeychainHelper.deleteOAuthToken(instanceId: pendingInstanceId)
             ProviderKeychainHelper.deleteOAuthString(instanceId: pendingInstanceId, account: "oauth-email")
             ProviderKeychainHelper.deleteOAuthString(instanceId: pendingInstanceId, account: "oauth-gcp-project")
@@ -1387,6 +1470,12 @@ struct AddProviderView: View {
         case .xAI: return AppLocalized("Sign in with xAI")
         case .kimiCode: return AppLocalized("Sign in with Kimi Code")
         case .githubCopilot: return AppLocalized("Sign in with GitHub")
+        case .workBuddyChina: return "使用 WorkBuddy 登录"
+        case .workBuddyAI: return "使用 WorkBuddy AI 登录"
+        case .raccoon: return "使用小浣熊账号登录"
+        case .autoClaw: return "使用智谱账号登录"
+        case .trae: return "使用 Trae 账号登录"
+        case .traeInternational: return "使用 Trae 国际版账号登录"
         case .unsupported: return AppLocalized("Sign In")
         }
     }
@@ -1403,6 +1492,11 @@ struct AddProviderView: View {
         case .xAI: return "xai-..."
         case .kimiCode: return "" // OAuth only
         case .githubCopilot: return "" // OAuth only
+        case .workBuddyChina: return "WorkBuddy access token"
+        case .workBuddyAI: return "WorkBuddy AI access token"
+        case .raccoon: return "xiaohuanxiong.com access token"
+        case .autoClaw: return "AutoClaw access token"
+        case .trae, .traeInternational: return ""
         case .unsupported: return ""
         }
     }
@@ -1418,6 +1512,12 @@ struct AddProviderView: View {
         case .xAI: return "xAI (Grok)"
         case .kimiCode: return "Kimi Code"
         case .githubCopilot: return "GitHub Copilot"
+        case .workBuddyChina: return "WorkBuddy 中国版"
+        case .workBuddyAI: return "WorkBuddy AI（国际版）"
+        case .raccoon: return "小浣熊（商汤）"
+        case .autoClaw: return "AutoClaw（智谱 AutoGLM）"
+        case .trae: return "Trae（字节跳动）"
+        case .traeInternational: return "Trae 国际版"
         case .unsupported: return AppLocalized("Unsupported")
         }
     }
@@ -1448,6 +1548,8 @@ struct AddProviderView: View {
         // path and fails with no explanation.
         case .githubCopilot:
             return [.oauth]
+        case .workBuddyChina, .workBuddyAI, .raccoon, .autoClaw, .trae, .traeInternational:
+            return [.oauth]
         case .openAIResponses, .gemini:
             return [.apiKey]
         default:
@@ -1461,6 +1563,14 @@ struct AddProviderView: View {
             return AppLocalized("Supports OpenAI official API and third-party services like OpenRouter, MiniMax, etc.")
         case (.openAIResponses, .apiKey):
             return AppLocalized("Use an API key for a Responses API endpoint")
+        case (.raccoon, .oauth):
+            return "使用小浣熊（商汤）账号登录。非官方接口，可能随时变更；请遵守上游条款，勿用于批量或商业用途。"
+        case (.autoClaw, .oauth):
+            return "使用智谱账号手机验证码登录（国内版）。这是非官方接口，可能随时变更；请遵守上游条款。"
+        case (.trae, .oauth):
+            return "使用 Trae 账号在应用内浏览器登录（中国版）。非官方接口，请遵守上游条款。"
+        case (.traeInternational, .oauth):
+            return "使用 Trae 国际版账号在应用内浏览器登录（国际版站点）。非官方接口，请遵守上游条款。"
         case (_, .apiKey):
             return AppLocalized("Use an API key from your \(type.displayName) account")
         case (.anthropic, .oauth):
@@ -1481,6 +1591,10 @@ struct AddProviderView: View {
             return AppLocalized("Sign in with your Kimi Code / Coding Plan subscription.")
         case (.kimiCode, .apiKey):
             return AppLocalized("Use a Kimi Coding API key.")
+        case (.workBuddyChina, .oauth):
+            return "打开WorkBuddy 登录"
+        case (.workBuddyAI, .oauth):
+            return "打开 WorkBuddy AI 登录（国际版，需对应区域账号）"
         case (.githubCopilot, _):
             // [T-copilot-provider] The risk warning belongs where the user
             // decides, not only inside the sign-in sheet.
@@ -1517,6 +1631,21 @@ struct AddProviderView: View {
         case .kimiCode:
             Image(systemName: "moon.stars")
                 .foregroundStyle(.indigo)
+        case .workBuddyChina:
+            Image(systemName: "bubble.left.and.bubble.right")
+                .foregroundStyle(.blue)
+        case .workBuddyAI:
+            Image(systemName: "bubble.left.and.bubble.right.fill")
+                .foregroundStyle(.teal)
+        case .raccoon:
+            Image(systemName: "pawprint.fill")
+                .foregroundStyle(.orange)
+        case .autoClaw:
+            Image(systemName: "wand.and.stars")
+                .foregroundStyle(.teal)
+        case .trae, .traeInternational:
+            Image(systemName: "chevron.left.forwardslash.chevron.right")
+                .foregroundStyle(.indigo)
         case .githubCopilot:
             Image(systemName: "chevron.left.forwardslash.chevron.right")
                 .foregroundStyle(.primary)
@@ -1537,6 +1666,11 @@ struct AddProviderView: View {
         case .xAI: return .gray
         case .kimiCode: return .indigo
         case .githubCopilot: return .primary
+        case .workBuddyChina: return .blue
+        case .workBuddyAI: return .teal
+        case .raccoon: return .orange
+        case .autoClaw: return .teal
+        case .trae, .traeInternational: return .indigo
         case .unsupported: return .gray
         }
     }
@@ -1736,3 +1870,73 @@ final class ProviderSecretTextField: UITextField {
     }
 }
 #endif
+
+
+/// Use the same region for every stage; persist only after the account has
+/// been approved and the view still refers to the original provider.
+@MainActor
+enum WorkBuddyInteractiveSignIn {
+    static func run(instanceId: String, region: WorkBuddyRegion,
+                    stillCurrent: () -> Bool) async throws {
+        let login = try await WorkBuddyChinaOAuthFlow.begin(region: region)
+        await WorkBuddyChinaOAuthFlow.openAuthorizationPage(login)
+        let token = try await WorkBuddyChinaOAuthFlow.pollToken(for: login, region: region)
+        let account = try await WorkBuddyChinaOAuthFlow.pollAccount(
+            for: login,
+            accessToken: token.accessToken,
+            domain: token.domain, region: region
+        )
+        try Task.checkCancellation()
+        guard stillCurrent() else { throw CancellationError() }
+        ProviderKeychainHelper.saveOAuthString(
+            token.accessToken,
+            instanceId: instanceId,
+            account: "manual-oauth-token"
+        )
+        let accessExpiry = token.expiresAt.map { Date(timeIntervalSince1970: $0) }
+            ?? Date().addingTimeInterval(TimeInterval(token.expiresIn ?? 3600))
+        ProviderKeychainHelper.saveOAuthString(
+            String(accessExpiry.timeIntervalSince1970),
+            instanceId: instanceId,
+            account: "workbuddy-access-expiry"
+        )
+        if let absoluteRefreshExpiry = token.refreshExpiresAt {
+            ProviderKeychainHelper.saveOAuthString(
+                String(absoluteRefreshExpiry),
+                instanceId: instanceId,
+                account: "workbuddy-refresh-expiry"
+            )
+        } else if let refreshExpirySeconds = token.refreshExpiresIn {
+            let refreshExpiry = Date().addingTimeInterval(TimeInterval(refreshExpirySeconds))
+            ProviderKeychainHelper.saveOAuthString(
+                String(refreshExpiry.timeIntervalSince1970),
+                instanceId: instanceId,
+                account: "workbuddy-refresh-expiry"
+            )
+        }
+        ProviderKeychainHelper.saveOAuthString(
+            account.userID,
+            instanceId: instanceId,
+            account: "workbuddy-user-id"
+        )
+        ProviderKeychainHelper.saveOAuthString(
+            account.domain ?? token.domain ?? region.domain,
+            instanceId: instanceId,
+            account: "workbuddy-domain"
+        )
+        if let enterpriseID = account.enterpriseID, !enterpriseID.isEmpty {
+            ProviderKeychainHelper.saveOAuthString(
+                enterpriseID,
+                instanceId: instanceId,
+                account: "workbuddy-enterprise-id"
+            )
+        }
+        if let refresh = token.refreshToken, !refresh.isEmpty {
+            ProviderKeychainHelper.saveOAuthString(
+                refresh,
+                instanceId: instanceId,
+                account: "workbuddy-refresh-token"
+            )
+        }
+    }
+}

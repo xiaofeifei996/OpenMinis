@@ -1308,3 +1308,221 @@ enum ContextTrimPlanner {
         return Result(state: stateOf(extent), messages: current, before: before, after: after, target: target, steps: steps)
     }
 }
+
+/// Independent of token pressure and the task's runaway-tool turn budget.
+/// Responses counts serialized model items, not user turns or UI bubbles.
+enum AutoCompactTurnPolicy {
+    static let settingsKey = "autoCompactBefore100Turns"
+    static let triggerTurns = 95
+
+    static func isEnabled(defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: settingsKey) == nil || defaults.bool(forKey: settingsKey)
+    }
+
+    static func setEnabled(_ enabled: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(enabled, forKey: settingsKey)
+    }
+
+    static func shouldCompact(assistantTurns: Int, enabled: Bool) -> Bool {
+        enabled && assistantTurns >= triggerTurns
+    }
+
+    static func madeProgress(before: Int, after: Int, markerBefore: String?, markerAfter: String?) -> Bool {
+        markerAfter != nil && markerBefore != markerAfter && after < before && after < triggerTurns
+    }
+
+    /// Called AFTER the real Responses converter's tool-pair sanitization.
+    static func countResponsesModelTurns(_ items: [[String: Any]]) -> Int {
+        items.reduce(0) { count, item in
+            let type = item["type"] as? String ?? "message"
+            let isAssistant = type == "message" && item["role"] as? String == "assistant"
+            let isModelItem = type == "reasoning" || type == "function_call"
+                || type == "computer_call" || type == "web_search_call"
+                || type == "file_search_call" || type == "code_interpreter_call"
+                || type == "image_generation_call" || type == "local_shell_call"
+                || type == "shell_call" || type == "custom_tool_call" || type == "mcp_call"
+            return count + (isAssistant || isModelItem ? 1 : 0)
+        }
+    }
+
+    /// Compatibility entry point; classification lives with LLMError so
+    /// existing standalone error fixtures do not depend on context policy.
+    static func isModelTurnLimitMessage(_ message: String) -> Bool {
+        LLMError.isModelTurnLimitMessage(message)
+    }
+}
+
+/// User-prompt cadence, deliberately unrelated to serialized provider items.
+/// This enum has no chat/provider dependencies so standalone checks can extract it.
+enum CustomCompactRoundPolicy {
+    static let settingsKey = "customCompactRoundLimit"
+    static let range: ClosedRange<Int> = 1...1000
+    static let revisionKey = "customCompactRoundLimitRevision"
+
+    static func validatedValue(_ value: Int) -> Int {
+        range.contains(value) ? value : 0
+    }
+
+    static func value(defaults: UserDefaults = .standard) -> Int {
+        // Reject strings, booleans and fractional numbers rather than silently
+        // enabling an upgraded install through UserDefaults' coercing getters.
+        guard let number = defaults.object(forKey: settingsKey) as? NSNumber,
+              String(cString: number.objCType) != "c",
+              number.doubleValue.isFinite,
+              number.doubleValue >= 1, number.doubleValue <= 1000,
+              number.doubleValue.rounded(.towardZero) == number.doubleValue else { return 0 }
+        return validatedValue(number.intValue)
+    }
+
+    static func setValue(_ value: Int, defaults: UserDefaults = .standard) {
+        let valid = validatedValue(value)
+        if self.value(defaults: defaults) != valid {
+            // A -> B -> A must re-arm cached VMs even if none sent while at B.
+            defaults.set(UUID().uuidString, forKey: revisionKey)
+        }
+        defaults.set(valid, forKey: settingsKey)
+    }
+
+    // The same remote model name may be offered by several accounts. Only
+    // the exact ModelEntry.id (instance + base model) selects an override.
+    // A missing/invalid value inherits. Explicit zero disables custom rounds
+    // for this entry but never changes token or serialized-turn protection.
+    private static func modelKey(_ entryID: String) -> String {
+        settingsKey + ".entry." + Data(entryID.utf8).base64EncodedString()
+    }
+
+    static func overrideValue(for entryID: String?, defaults: UserDefaults = .standard) -> Int? {
+        guard let entryID, !entryID.isEmpty,
+              let number = defaults.object(forKey: modelKey(entryID)) as? NSNumber,
+              String(cString: number.objCType) != "c",
+              number.doubleValue.isFinite,
+              number.doubleValue >= 0, number.doubleValue <= Double(range.upperBound),
+              number.doubleValue.rounded(.towardZero) == number.doubleValue else { return nil }
+        return number.intValue
+    }
+
+    static func setOverride(_ limit: Int?, for entryID: String, defaults: UserDefaults = .standard) {
+        guard !entryID.isEmpty else { return }
+        if let limit, limit != 0 && !range.contains(limit) { return }
+        let key = modelKey(entryID)
+        guard overrideValue(for: entryID, defaults: defaults) != limit else { return }
+        if let limit { defaults.set(limit, forKey: key) }
+        else { defaults.removeObject(forKey: key) }
+        defaults.set(UUID().uuidString, forKey: key + ".revision")
+    }
+
+    static func effectiveLimit(for entryID: String?, defaults: UserDefaults = .standard) -> Int {
+        overrideValue(for: entryID, defaults: defaults) ?? value(defaults: defaults)
+    }
+
+    static func attemptRevision(for entryID: String?, defaults: UserDefaults = .standard) -> String {
+        let global = defaults.string(forKey: revisionKey) ?? ""
+        guard let entryID, !entryID.isEmpty else { return global }
+        let key = modelKey(entryID)
+        let local = defaults.string(forKey: key + ".revision") ?? ""
+        let inherited = overrideValue(for: entryID, defaults: defaults) == nil ? global : ""
+        return key + ":" + local + ":" + inherited
+    }
+
+    static func parseLimit(_ text: String) -> Int? {
+        guard !text.isEmpty, text.utf8.allSatisfy({ $0 >= 48 && $0 <= 57 }),
+              let value = Int(text), range.contains(value) else { return nil }
+        return value
+    }
+
+    struct AttemptKey: Equatable {
+        let session: String?
+        let marker: String?
+        let limit: Int
+        let revision: String?
+    }
+
+    /// A single slot is enough: no history-sized retry set, and a failed
+    /// marker/limit remains suppressed across ordinary sends on this VM.
+    struct AttemptGate {
+        private(set) var spent: AttemptKey?
+
+        mutating func begin(_ key: AttemptKey) { spent = key }
+        mutating func reset() { spent = nil }
+
+        func permits(_ key: AttemptKey, completedRounds: Int) -> Bool {
+            CustomCompactRoundPolicy.range.contains(key.limit)
+                && completedRounds >= key.limit && spent != key
+        }
+    }
+
+    /// Persist a positive fact only at the actual no-tool terminal branch.
+    /// Inputs are intentionally provider/UI independent for standalone tests.
+    static func isSuccessfulTurnEnd(isEndTurn: Bool,
+                                    isStreamInterrupted: Bool,
+                                    hasError: Bool,
+                                    userDidCancel: Bool,
+                                    taskIsCancelled: Bool,
+                                    hasToolCalls: Bool,
+                                    hasVisibleNonBridgeText: Bool) -> Bool {
+        isEndTurn && !isStreamInterrupted && !hasError && !userDidCancel
+            && !taskIsCancelled && !hasToolCalls && hasVisibleNonBridgeText
+    }
+
+    enum Event {
+        case prompt(id: String)
+        /// A scheduled fire / callback is a distinct dispatch, not a user round.
+        /// Close the prior prompt so its answer cannot be supplied by this job.
+        case nonUserPrompt
+        case completedReply
+        case other
+    }
+
+    struct Round: Equatable {
+        let promptID: String
+        let promptIndex: Int
+        let replyIndex: Int
+    }
+
+    /// Events describe original history only, NEVER a summary/warm-up view.
+    /// Several assistant/tool/retry entries for one prompt still yield at most
+    /// one round. A prompt without a completed reply does not count.
+    static func completedRounds(in events: [Event]) -> [Round] {
+        var rounds: [Round] = []
+        var prompt: (id: String, index: Int)?
+        var reply: Int?
+        var seen: Set<String> = []
+        func finish() {
+            if let prompt, let reply, seen.insert(prompt.id).inserted {
+                rounds.append(Round(promptID: prompt.id, promptIndex: prompt.index, replyIndex: reply))
+            }
+        }
+        for (index, event) in events.enumerated() {
+            switch event {
+            case .prompt(let id):
+                finish()
+                prompt = (id, index)
+                reply = nil
+            case .nonUserPrompt:
+                finish()
+                prompt = nil
+                reply = nil
+            case .completedReply:
+                // Once answered, later internal follow-ups/retries cannot move
+                // an already-covered user round to the active side of a marker.
+                if prompt != nil && reply == nil { reply = index }
+            case .other:
+                break
+            }
+        }
+        finish()
+        return rounds
+    }
+
+    /// Inclusive covered boundary: v2 anchor; v1 first-kept index minus one.
+    /// Charge a straddling round only when its reply is after the boundary.
+    /// Warm-up replay on the covered side is therefore never charged twice.
+    static func count(_ rounds: [Round], afterCoveredIndex boundary: Int) -> Int {
+        rounds.reduce(0) { $0 + ($1.replyIndex > boundary ? 1 : 0) }
+    }
+
+    static func madeProgress(before: Int, after: Int, markerBefore: String?, markerAfter: String?,
+                             boundaryResolved: Bool) -> Bool {
+        boundaryResolved && markerAfter != nil && markerBefore != markerAfter && after < before
+    }
+}

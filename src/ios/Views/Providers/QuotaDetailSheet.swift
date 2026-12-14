@@ -33,6 +33,11 @@ struct QuotaDetailSheet: View {
     /// [T-quota-console-links] The vendor usage page, in the in-app browser.
     @State private var consoleURL: URL?
 
+    private var canRefreshQuota: Bool {
+        guard let instance = ProviderConfigStore.shared.instance(for: instanceId) else { return false }
+        return !QuotaVendorDetector.vendor(for: QuotaStore.descriptor(for: instance)).isTransientNativeBalance
+    }
+
     var body: some View {
         NavigationStack {
             List {
@@ -68,11 +73,18 @@ struct QuotaDetailSheet: View {
                             Text("The provider reported no balance or quota for this key.").foregroundStyle(.secondary)
                         }
                     case .hidden:
-                        Section { Text("Add an API key to see the balance.").foregroundStyle(.secondary) }
+                        Section {
+                            if QuotaVendorDetector.vendor(for: QuotaStore.descriptor(for: instance)).isTransientNativeBalance {
+                                Text("No recent balance is available. Refresh remaining credits in the provider details.")
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Text("Add an API key to see the balance.").foregroundStyle(.secondary)
+                            }
+                        }
                     }
                 }
             }
-            .refreshable { await refresh() }
+            .modifier(QuotaActiveRefreshModifier(enabled: canRefreshQuota) { await refresh() })
             .sheet(item: $consoleURL) { url in
                 MinisLinkPreviewView(url: url, browserPool: nil)
             }
@@ -83,15 +95,17 @@ struct QuotaDetailSheet: View {
                     Button("Done") { dismiss() }
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    if quota.isRefreshing(instanceId) {
-                        ProgressView()
-                    } else {
-                        Button {
-                            Task { await refresh() }
-                        } label: {
-                            Image(systemName: "arrow.clockwise")
+                    if canRefreshQuota {
+                        if quota.isRefreshing(instanceId) {
+                            ProgressView()
+                        } else {
+                            Button {
+                                Task { await refresh() }
+                            } label: {
+                                Image(systemName: "arrow.clockwise")
+                            }
+                            .accessibilityLabel(Text("Refresh quota"))
                         }
-                        .accessibilityLabel(Text("Refresh quota"))
                     }
                 }
             }
@@ -186,6 +200,7 @@ struct QuotaDetailSheet: View {
     // MARK: - Actions
 
     private func refresh() async {
+        guard canRefreshQuota else { return }
         let result = await quota.refresh(instanceId: instanceId, forced: true, reason: "detailSheet")
         switch result {
         case .blocked(.serverCooldown(let until)):
@@ -244,6 +259,22 @@ struct QuotaDetailSheet: View {
         case .allowance: return String(localized: "Allowance")
         case .usageWindow: return String(localized: "Usage limit")
         case .rateLimit: return String(localized: "Rate limit")
+        }
+    }
+}
+
+/// Do not advertise an active query for passive native credit observations.
+/// The original refresh action is retained unchanged for other providers.
+private struct QuotaActiveRefreshModifier: ViewModifier {
+    let enabled: Bool
+    let action: @MainActor () async -> Void
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if enabled {
+            content.refreshable { await action() }
+        } else {
+            content
         }
     }
 }

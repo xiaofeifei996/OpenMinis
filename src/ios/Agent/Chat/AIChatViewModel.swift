@@ -1335,6 +1335,23 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             UserDefaults.standard.set(autoCompactEnabled, forKey: Self.autoCompactKey)
         }
     }
+    /// [T-chat-auto-compact-100] Independent from the token-capacity opt-in.
+    /// Read live so every cached chat uses the same round-limit preference.
+    var autoCompactBefore100TurnsEnabled: Bool {
+        get { AutoCompactTurnPolicy.isEnabled() }
+        set { AutoCompactTurnPolicy.setEnabled(newValue) }
+    }
+    /// The default cadence is OFF; a model entry may override it independently of both
+    /// token pressure and the 95 serialized-model-item safety switch.
+    var customCompactRoundLimit: Int {
+        get { CustomCompactRoundPolicy.value() }
+        set { CustomCompactRoundPolicy.setValue(newValue) }
+    }
+    /// VM-local failed-attempt suppression survives sends/resumes; success is
+    /// read from canonical history's explicit isSuccessfulTurnEnd fact, never
+    /// UI errors. The loop samples this preference only at real user boundaries.
+    var customCompactRoundAttemptGate = CustomCompactRoundPolicy.AttemptGate()
+
     /// The current global setting, not this view model's copy from init.
     var autoCompactSetting: Bool { UserDefaults.standard.bool(forKey: Self.autoCompactKey) }
     /// When true, shows a prompt telling user to start a new session or clear chat.

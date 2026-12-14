@@ -510,8 +510,24 @@ extension AIChatViewModel {
     /// Everything under this path is exposed to iOS Files via the replicated
     /// FileProvider extension. Keep ONLY user-facing subdirs (shared, skills,
     /// memory) here — anything else leaks into "On My iPhone → Minis".
+    /// App-local container when a re-signed app lacks the shared entitlement.
+    /// Private storage stays usable; FileProvider sharing remains unavailable
+    /// until the installed signature grants SharedContainerStore.appGroupID.
+    nonisolated static var minisAppGroupFallbackRoot: URL {
+        let root = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+            .appendingPathComponent("Library", isDirectory: true)
+            .appendingPathComponent("Application Support", isDirectory: true)
+            .appendingPathComponent("MinisAppGroupFallback", isDirectory: true)
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        return root
+    }
+
     nonisolated static var minisAppGroupRoot: URL {
-        AppDirectories.appGroupContainer(SharedContainerStore.appGroupID)!
+        let container = AppDirectories.appGroupContainer(SharedContainerStore.appGroupID)
+        if container == nil {
+            logger.error("[AppGroup] Missing entitlement for \(SharedContainerStore.appGroupID); using app-local storage. FileProvider sharing is unavailable.")
+        }
+        return (container ?? minisAppGroupFallbackRoot)
             .appendingPathComponent("MinisFileProvider", isDirectory: true)
     }
 
@@ -519,7 +535,11 @@ extension AIChatViewModel {
     /// to iOS Files (mounted-folders.json, FileProvider extension logs, etc).
     /// Sibling of `minisAppGroupRoot` inside the same App Group container.
     nonisolated static var minisConfigRoot: URL {
-        let url = AppDirectories.appGroupContainer(SharedContainerStore.appGroupID)!
+        let container = AppDirectories.appGroupContainer(SharedContainerStore.appGroupID)
+        if container == nil {
+            logger.error("[AppGroup] Missing entitlement for \(SharedContainerStore.appGroupID); using app-local config storage.")
+        }
+        let url = (container ?? minisAppGroupFallbackRoot)
             .appendingPathComponent("MinisConfig", isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url

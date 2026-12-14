@@ -451,6 +451,14 @@ struct AIChatView: View {
     /// one; the system does not expose the item's frame.
     static let verticalBarComposerDrop: CGFloat = 22
     @AppStorage("cloudSync.v2.enabled") var iCloudSyncEnabled: Bool = false
+    /// [T-chat-auto-compact-100] Independent round-limit protection, enabled
+    /// by default. Observe the shared setting so cached chats and both menu
+    /// hosts reflect changes without changing the existing token opt-in.
+    @AppStorage(AutoCompactTurnPolicy.settingsKey, store: .standard) var autoCompactBefore100TurnsEnabled: Bool = true
+    /// Independent, globally shared real-user-round policy. Zero/absent is off.
+    /// Observe the same key the VM writes so cached chats refresh both menus.
+    @AppStorage(CustomCompactRoundPolicy.settingsKey, store: .standard) var customCompactRoundLimit: Int = 0
+    @State var showCustomCompactRounds = false
     /// [T-codex-fast-mode] Codex Fast Mode toggle ("..." menu, OpenAI OAuth
     /// only). Same key OpenAIProvider reads at request-build time; @AppStorage
     /// so the toolbar (menu checkmark + nav bolt badge) re-renders on flip.
@@ -1057,6 +1065,14 @@ struct AIChatView: View {
         // [T-ios-navbar-menu-baritem] Outside the equatable host on purpose:
         // its update pass is what refreshes the menu's action closures.
         .background(navBarMenuInstaller)
+        .modifier(CustomCompactRoundsSheetModifier(
+            isPresented: $showCustomCompactRounds,
+            currentLimit: { vm.customCompactRoundLimit },
+            currentModel: { vm.resolveCurrentEntry() },
+            currentBefore100Turns: { vm.autoCompactBefore100TurnsEnabled },
+            onSave: { vm.customCompactRoundLimit = $0 },
+            onToggleBefore100Turns: { vm.autoCompactBefore100TurnsEnabled = $0 }
+        ))
         // [UI-261025-03] iPhone Duo's vertical bar: the scroll jumps and read
         // replies as the column's bottom group (nothing outside it).
         .background(chatVerticalBarItems)

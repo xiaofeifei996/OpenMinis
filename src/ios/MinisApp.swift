@@ -437,6 +437,10 @@ struct MinisApp: App {
                     NetworkMonitor.shared.start()
                     // [T-provider-quota] Foreground-only upstream quota refresh.
                     QuotaStore.shared.start()
+                    Task { @MainActor in
+                        await Task.yield()
+                        if scenePhase == .active { await WorkBuddyCheckInStore.shared.onActive() }
+                    }
                     // Register FileProvider domain for shared files
                     Self.registerFileProviderDomain()
                     // Migrate legacy shared dir to App Group container
@@ -565,6 +569,7 @@ struct MinisApp: App {
                 MountedFoldersManager.shared.retryFailedMounts(reason: "foreground")
 
                 _ = SessionBadgeStore.shared
+                Task { await WorkBuddyCheckInStore.shared.onActive() }
                 // [T-ios-session-paused-badge-hardkill] Reconcile .paused badges
                 // against the DB's interrupted-session set. The background-expiry
                 // push only fires on a graceful task expiry; a hard kill (jetsam/
@@ -693,6 +698,7 @@ struct MinisApp: App {
             }
 
         case .inactive:
+            TraeCheckInStore.shared.suspend()
             let remaining = UIApplication.shared.backgroundTimeRemaining
             lifecycleLog.info("[Lifecycle] → Inactive (remaining: \(Self.formatTimeRemaining(remaining)))")
             CrashReporter.shared.updateMarkerPhase(phase: "inactive")
@@ -703,6 +709,7 @@ struct MinisApp: App {
             }
 
         case .background:
+            TraeCheckInStore.shared.suspend()
             backgroundEntryDate = Date()
             let remaining = UIApplication.shared.backgroundTimeRemaining
             lifecycleLog.info("[Lifecycle] → Background (remaining: \(Self.formatTimeRemaining(remaining)))")
@@ -822,6 +829,22 @@ struct MinisApp: App {
 
     private static func registerFileProviderDomain() {
         logAppUpdateMarkerForFPTrace()
+        // Re-signed builds lack the shared container: never register an
+        // extension domain that cannot see private app storage.
+        guard FileManager.default.containerURL(
+            forSecurityApplicationGroupIdentifier: "group.com.openminis.app"
+        ) != nil else {
+            let root = AIChatViewModel.minisAppGroupRoot
+            for sub in ["memory", "skills", "shared"] {
+                try? FileManager.default.createDirectory(
+                    at: root.appendingPathComponent(sub, isDirectory: true),
+                    withIntermediateDirectories: true)
+            }
+            SoulStore.ensureExists()
+            SoulStore.refreshCache()
+            lifecycleLog.warning("[FileProvider] App Group unavailable; using local storage without domain registration")
+            return
+        }
 
         // [T-ios-fp-mac-bootcrash] Circuit breaker, NOT a blanket disable.
         //
@@ -1190,10 +1213,9 @@ struct MinisApp: App {
     /// 4. Old App Group MinisShared/ → App Group MinisFileProvider/shared/
     private static func migrateSharedDirToAppGroup() {
         let fm = FileManager.default
-        let library = fm.urls(for: .libraryDirectory, in: .userDomainMask).first!
-        let container = fm.containerURL(forSecurityApplicationGroupIdentifier: "group.com.openminis.app")!
-
-        let migrations: [(source: URL, dest: URL, label: String)] = [
+        guard let library = fm.urls(for: .libraryDirectory, in: .userDomainMask).first else { return }
+        let container = fm.containerURL(forSecurityApplicationGroupIdentifier: "group.com.openminis.app")
+        var migrations: [(source: URL, dest: URL, label: String)] = [
             // Legacy Library/MinisChat/shared → new shared
             (library.appendingPathComponent("MinisChat/shared", isDirectory: true),
              AIChatViewModel.minisSharedPersistentDir, "shared"),
@@ -1203,10 +1225,11 @@ struct MinisApp: App {
             // Legacy Library/MinisChat/skills → new skills
             (library.appendingPathComponent("MinisChat/skills", isDirectory: true),
              AIChatViewModel.minisSkillsPersistentDir, "skills"),
-            // Old App Group MinisShared → new shared
-            (container.appendingPathComponent("MinisShared", isDirectory: true),
-             AIChatViewModel.minisSharedPersistentDir, "MinisShared→shared"),
         ]
+        if let container {
+            migrations.append((container.appendingPathComponent("MinisShared", isDirectory: true),
+                               AIChatViewModel.minisSharedPersistentDir, "MinisShared→shared"))
+        }
 
         for migration in migrations {
             guard fm.fileExists(atPath: migration.source.path) else { continue }

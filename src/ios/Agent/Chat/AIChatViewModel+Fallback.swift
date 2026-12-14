@@ -2,9 +2,61 @@ import Foundation
 
 private let logger = AppLogger(category: "AIChatVM")
 
+/// Cancellation must bypass both retry ladders and the group's `always` path,
+/// including providers that wrap URLSession cancellation in an LLMError.
+private func checkStreamCancellation(_ error: Error) throws {
+    try Task.checkCancellation()
+    if error is CancellationError { throw CancellationError() }
+    // This runs before BOTH typed fallback and the catch-all `always` path.
+    // Fail closed even for an error thrown while consuming an SSE stream.
+    if error is ModelTurnPreflightError { throw error }
+    if let llmError = error as? LLMError {
+        if llmError.isModelTurnLimit { throw error }
+        switch llmError {
+        case .cancelled: throw CancellationError()
+        case .networkError(let underlying), .decodingError(let underlying):
+            try checkStreamCancellation(underlying)
+        case .unknown(let underlying):
+            if let underlying { try checkStreamCancellation(underlying) }
+        default: break
+        }
+    }
+    let nsError = error as NSError
+    if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
+        throw CancellationError()
+    }
+}
+
 // MARK: - Auto-Retry + Group-Level Fallback
 
 extension AIChatViewModel {
+
+    /// Gate every dispatch, including reminders, retries and changed providers.
+    private func openAgentStream(
+        provider: any AgentProvider,
+        messages: [AgentMessage],
+        systemPrompt: String?,
+        tools: [AgentToolDefinition],
+        maxTokens: Int,
+        thinkingLevel: ThinkingLevel
+    ) async throws -> AsyncThrowingStream<AgentStreamEvent, Error> {
+        try Task.checkCancellation()
+        // Last boundary for primary, reminder, retry AND a changed fallback
+        // provider. A newly selected Responses encoder may expand history much
+        // more than the previous provider: never send it over the threshold.
+        let modelTurns = provider.modelTurnCount(messages: messages)
+        if AutoCompactTurnPolicy.shouldCompact(assistantTurns: modelTurns,
+                                               enabled: autoCompactBefore100TurnsEnabled) {
+            canResume = true
+            throw ModelTurnPreflightError(count: modelTurns)
+        }
+        let stream = try await provider.streamAgentMessage(
+            messages: messages, systemPrompt: systemPrompt, tools: tools,
+            maxTokens: maxTokens, thinkingLevel: thinkingLevel
+        )
+        try Task.checkCancellation()
+        return stream
+    }
 
     // MARK: - Auto-Retry on Network Errors
 
@@ -64,8 +116,12 @@ extension AIChatViewModel {
         // [T-provider-live-check] The entry `currentProvider` was built for,
         // so each attempt can ask whether its provider instance still exists.
         var checkedEntryId = entryId
+        // A fallback member isn't bound until it succeeds. Don't jump back
+        // to the failed account just because the countdown re-reads that binding.
+        var observedBindingId = resolveCurrentEntry()?.id
         let retryDelays = delays ?? Self.retryDelays
         for attempt in (afterAbandoned == nil ? 0 : 1)...retryDelays.count {
+            try Task.checkCancellation()
             if attempt > 0 {
                 // [T-stop-queued-cancel-error] A stopped turn must not start a
                 // countdown: the failure it would show is most likely the
@@ -106,13 +162,13 @@ extension AIChatViewModel {
                 chatMessage?.error = nil
 
                 // Re-read current model binding — user may have switched models during countdown
-                if let entry = resolveCurrentEntry() {
+                if let entry = resolveCurrentEntry(), entry.id != observedBindingId {
                     let newProvider = await makeAgentProvider(for: entry)
-                    if newProvider.model.id != currentProvider.model.id {
-                        logger.info("🔄 Retry: model changed during countdown \(currentProvider.model.id) → \(newProvider.model.id)")
-                        currentProvider = newProvider
-                        checkedEntryId = entry.id
-                    }
+                    try Task.checkCancellation()
+                    logger.info("🔄 Retry: binding changed during countdown \(currentProvider.model.id) → \(newProvider.model.id)")
+                    observedBindingId = entry.id
+                    currentProvider = newProvider
+                    checkedEntryId = entry.id
                 }
             }
             do {
@@ -139,13 +195,16 @@ extension AIChatViewModel {
                 let trace = StreamTraceRecorder.start(owner: ObjectIdentifier(self))
                 let stream = try await StreamTraceRecorder.$current.withValue(trace) {
                     do {
-                        return try await currentProvider.streamAgentMessage(
+                        let stream = try await openAgentStream(
+                            provider: currentProvider,
                             messages: messages,
                             systemPrompt: systemPrompt,
                             tools: tools,
                             maxTokens: maxTokens,
                             thinkingLevel: thinkLvl
                         )
+                        try Task.checkCancellation()
+                        return stream
                     } catch {
                         // [FEAT-261031-02] No stream to claim: end the trace.
                         trace.abandon(error: error, userStopped: userDidCancel || Task.isCancelled)
@@ -165,10 +224,12 @@ extension AIChatViewModel {
                 StreamTraceRegistry.shared.noteUserStop(fallback: "suppressed", at: "retry")
                 throw CancellationError()
             } catch let error as LLMError where error.isRetryable {
+                try checkStreamCancellation(error)
                 lastError = error
                 continue
             } catch {
                 self.autoRetryAttempt = 0
+                try checkStreamCancellation(error)
                 if attempt > 0 {
                     RetryLogStore.shared.resolvePending(key: retryLogKey, outcome: .failed, kind: .autoRetry)
                 }
@@ -311,6 +372,7 @@ extension AIChatViewModel {
         }
 
         while true {
+            try Task.checkCancellation()
             // [T-provider-live-check] Before EVERY request: is the provider
             // instance this request would go to still there, and enabled?
             //
@@ -401,13 +463,16 @@ extension AIChatViewModel {
                 let trace = StreamTraceRecorder.start(owner: ObjectIdentifier(self))
                 let stream = try await StreamTraceRecorder.$current.withValue(trace) {
                     do {
-                        return try await currentProvider.streamAgentMessage(
+                        let stream = try await openAgentStream(
+                            provider: currentProvider,
                             messages: requestMessages,
                             systemPrompt: currentSystemPrompt,
                             tools: tools,
                             maxTokens: maxTok,
                             thinkingLevel: thinkLvl
                         )
+                        try Task.checkCancellation()
+                        return stream
                     } catch {
                         // [FEAT-261031-02] No stream to claim: end the trace.
                         trace.abandon(error: error, userStopped: userDidCancel || Task.isCancelled)
@@ -461,6 +526,7 @@ extension AIChatViewModel {
                     StreamTraceRegistry.shared.noteUserStop(fallback: "suppressed", at: "route")
                     throw CancellationError()
                 }
+                try checkStreamCancellation(rawError)
                 // [FIX-261029-04] (OpenMinis#485) Refused for its byte size:
                 // the same model gets the request again with fewer image
                 // bytes. No fallback - the other members sit behind the same
@@ -536,6 +602,7 @@ extension AIChatViewModel {
                     StreamTraceRegistry.shared.noteUserStop(fallback: "suppressed", at: "route")
                     throw CancellationError()
                 }
+                try checkStreamCancellation(error)
                 // Check if group uses "always" fallback strategy — if so, treat all
                 // errors as immediately fallbackable (skip auto-retry on current model).
                 let groupFallbackStrategy = activeGroupId
@@ -642,6 +709,7 @@ extension AIChatViewModel {
                         delays: retryDelaysFor(error: error, hasGroup: hasFallbackTarget),
                         entryId: currentEntryId
                     )
+                    try Task.checkCancellation()
                     // Auto-retry succeeded
                     let prevEntryId = activeEntryId
                     if currentEntryId != activeEntryId, let currentEntryId,
@@ -664,6 +732,8 @@ extension AIChatViewModel {
                     }
                     return stream
                 } catch let rawRetryError {
+                    if userDidCancel { throw CancellationError() }
+                    try checkStreamCancellation(rawRetryError)
                     // [FIX-261029-08] The re-sends may have ended on a 429 (a
                     // server still busy with the request before): name what
                     // started them, and give that 429 its one waited retry
@@ -805,7 +875,8 @@ extension AIChatViewModel {
                 currentSystemPrompt = rebuiltPrompt
                 return next
             },
-            request: { roundProvider, _ in
+            request: { roundProvider, roundEntryId in
+                try Task.checkCancellation()
                 let fbStream = try await self.streamWithGroupFallback(
                     provider: roundProvider,
                     messages: messages,
@@ -823,10 +894,13 @@ extension AIChatViewModel {
                 pendingPriorError = nil
                 // streamWithGroupFallback may have moved on by itself after an
                 // error; the stream then comes from that member's provider.
+                try Task.checkCancellation()
                 var usedProvider = roundProvider
+                // Distinct accounts can expose the same model ID.
                 if let landed = activeEntryId, let entry = store.entry(for: landed),
-                   entry.model.id != roundProvider.model.id {
+                   landed != roundEntryId || entry.model.id != roundProvider.model.id {
                     usedProvider = await self.makeAgentProvider(for: entry)
+                    try Task.checkCancellation()
                 }
                 try resyncIndex()
                 let result = try await self.processStreamEvents(
@@ -856,11 +930,14 @@ extension AIChatViewModel {
                 // already committed+persisted by earlier rounds of this loop stay on
                 // screen — the old unbounded removeAll wiped them from the UI on a
                 // mid-stream fallback even though they were still in the DB.
+                try Task.checkCancellation()
                 let row = idx
-                await MainActor.run {
+                try await MainActor.run {
+                    try Task.checkCancellation()
                     guard row < self.messages.count else { return }
                     AIChatViewModel.clearUncommittedStreamTail(self.messages[row], committedBlockCount: self.committedBlockCount)
                 }
+                try Task.checkCancellation()
                 logger.info("🔀ROUTE-CONTENT manually advancing: \(from) → \(to)")
                 activeEntryId = to
                 // [T-ios-switch-model-fallback-clobber] A pending user switch owns
@@ -975,6 +1052,7 @@ enum EmptyResponseGroupLoop {
             return nil
         }
 
+        try Task.checkCancellation()
         if skipCurrent, let current = entryId, let all = members() {
             spent.insert(current)
             if let to = nextUnspent(from: current, members: all), let nextProvider = await makeProvider(to) {
@@ -987,6 +1065,7 @@ enum EmptyResponseGroupLoop {
         }
 
         while true {
+            try Task.checkCancellation()
             round += 1
             if let e = currentEntry { spent.insert(e) }
             onRound(round, currentProvider, currentEntry)
@@ -996,7 +1075,9 @@ enum EmptyResponseGroupLoop {
             if let e = landed { spent.insert(e) }
             guard isEmpty(result) else { return result }
 
+            try Task.checkCancellation()
             await onEmpty(landed)
+            try Task.checkCancellation()
             guard let all = members() else { return result }   // no group to move through
             guard let from = landed, all.contains(where: { !spent.contains($0) }) else { return result }
             guard let to = nextUnspent(from: from, members: all),

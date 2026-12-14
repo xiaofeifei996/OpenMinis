@@ -148,7 +148,13 @@ program = '\n'.join([support, 'extension ProviderConfigStore {', *methods, '}', 
 check('runtime extracts each shipping method and the real Auto mapping once',
       all(program.count(part) == 1 for part in [*methods, rules, picker, entries, session_types]))
 check('no unresolved placeholders or pre-migration fixture APIs', all(key not in program for key in
-      ['__PICKER__', '__TRAE_TYPES__', 'absentSince', 'authoritativeCatalog: true', '.unlisted']))
+      ['__PICKER__', '__TRAE_TYPES__', 'authoritativeCatalog: true', '.unlisted']))
+# 1.16 persists local absence on ModelEntry. Only the shipping type may use
+# the field; neither the refresh policy nor its test doubles should drive it.
+entry_type = declaration(entries, 'struct ModelEntry:', '\n}')
+check('local absence is confined to the shipping ModelEntry',
+      'var absentSince: Date?' in entry_type and 'absentSince: Date? = nil' in entry_type
+      and program.count('absentSince') == entry_type.count('absentSince'))
 print(f"{checks} static checks passed")
 compiler = shutil.which('swiftc')
 if args.static_only:

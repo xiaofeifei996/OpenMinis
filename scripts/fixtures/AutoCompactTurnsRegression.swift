@@ -11,14 +11,8 @@ import CryptoKit
 /*@@PREFLIGHT@@*/
 /*@@CANCEL_CHECK@@*/
 
-// Only dependencies of production AgentMessage/cache derivation are stubbed.
-struct ReasoningEcho: Sendable {
-    enum Item: Sendable { case openaiReasoning(id: String, encryptedContent: String?, summary: [String]) }
-    var providerKind = "openai-responses"
-    var modelId = "test-model"
-    var items: [Item]
-    var upstreamIdentity: String? = "test-upstream"
-}
+/*@@LOCALIZATION@@*/
+/*@@REASONING@@*/
 struct AppLogger {
     func info(_ text: String) {}
     func warning(_ text: String) {}
@@ -29,12 +23,7 @@ enum VisionGroupResolver {
 enum Modality: Hashable { case imageInput }
 struct Capabilities { var supportedModalities: Set<Modality> = [.imageInput] }
 struct Model { var id = "test-model"; var capabilities = Capabilities() }
-enum AgentContentPart {
-    case text(String)
-    case toolUse(id: String, name: String, input: [String: Any], isOffloadedArgument: Bool = false)
-    case toolResult(id: String, name: String, content: String, isError: Bool, imageData: Data? = nil, imageMimeType: String? = nil, pageURL: String? = nil, imageLinuxPath: String? = nil, isOffloadReadback: Bool = false)
-    case imageData(data: Data, mimeType: String, linuxPath: String? = nil)
-}
+/*@@PART@@*/
 /*@@MESSAGE@@*/
 struct OpenAIProvider {
     var customBaseURL: String? = nil
@@ -175,14 +164,18 @@ func run() {
         expect(!AutoCompactTurnPolicy.shouldCompact(assistantTurns: measured, enabled: false), "disabled wire threshold \(n)")
     }
     var multi = reply("multi", parts: [.text("part1"), .text("part2")] + (0..<3).map { .toolUse(id: "call_\($0)", name: "shell", input: [:]) })
-    multi.reasoningEcho = ReasoningEcho(items: [.openaiReasoning(id: "rs_1", encryptedContent: nil, summary: ["thought"])])
+    multi.reasoningEcho = ReasoningEcho(providerKind: ResponsesProduction.responsesAPIProviderKind,
+                                        modelId: converter.model.id, upstreamIdentity: converter.reasoningUpstreamIdentity,
+                                        items: [.openaiReasoning(id: "rs_1", encryptedContent: nil, summary: ["thought"])])
     let outputs = AgentMessage(role: .user, parts: (0..<3).map { .toolResult(id: "call_\($0)", name: "shell", content: "ok", isError: false) })
     let multiWire = converter.convertMessagesResponsesAPI([multi, outputs])
     expect(multiWire.count == 9, "one assistant expands to 6 model items plus 3 outputs")
     expect(AutoCompactTurnPolicy.countResponsesModelTurns(multiWire) == 6, "reasoning texts calls count; outputs do not")
     multi.reasoningEcho = nil
     expect(AutoCompactTurnPolicy.countResponsesModelTurns(converter.convertMessagesResponsesAPI([multi, outputs])) == 6, "synthetic reasoning head counts on actual wire")
-    multi.reasoningEcho = ReasoningEcho(items: [.openaiReasoning(id: "rs_1", encryptedContent: nil, summary: []), .openaiReasoning(id: "rs_2", encryptedContent: nil, summary: [])])
+    multi.reasoningEcho = ReasoningEcho(providerKind: ResponsesProduction.responsesAPIProviderKind,
+                                        modelId: converter.model.id, upstreamIdentity: converter.reasoningUpstreamIdentity,
+                                        items: [.openaiReasoning(id: "rs_1", encryptedContent: nil, summary: []), .openaiReasoning(id: "rs_2", encryptedContent: nil, summary: [])])
     expect(AutoCompactTurnPolicy.countResponsesModelTurns(converter.convertMessagesResponsesAPI([multi, outputs])) == 7, "multiple reasoning items counted separately")
     let orphan = AgentMessage(role: .user, parts: [.toolResult(id: "orphan", name: "shell", content: "ignored", isError: false)])
     let sanitized = converter.convertMessagesResponsesAPI([orphan])

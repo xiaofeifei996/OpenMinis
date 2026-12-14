@@ -35,6 +35,13 @@ PATHS = {
     "strings": "src/ios/Localizable.xcstrings",
 }
 TITLE = "Auto-Compact Before 100 Turns"
+
+# Standalone harnesses extract RateLimitInfo verbatim. Only the app
+# bundle is absent: mirror AppLocalized's literal overload and use its key.
+LOCALIZATION_ADAPTER = '''func AppLocalized(_ key: StaticString, comment: StaticString? = nil) -> String {
+    key.description
+}
+'''
 # Base 97bba64: cache identity is deliberately NOT reset by this feature.
 ORIGINAL_CACHE_HASH = "a7a98e346d819ef3528d7b1be5d2309833123aab090e928ba18f652f47021a1e"
 
@@ -225,6 +232,8 @@ def extract(s):
         "PROVIDER_COUNT": declaration(s["openai"], "func modelTurnCount("),
         "POLICY": declaration(s["policy"], "enum AutoCompactTurnPolicy"),
         "MESSAGE": declaration(s["message"], "struct AgentMessage:"),
+        "PART": declaration(s["message"], "enum AgentContentPart:"),
+        "REASONING": declaration(s["message"], "struct ReasoningEcho:"),
         "ACCESSOR": declaration(s["vm"], "var autoCompactBefore100TurnsEnabled:"),
         "CONVERT": declaration(s["openai"], "func convertMessagesResponsesAPI("),
         "SANITIZE": declaration(s["openai"], "static func sanitizeResponsesToolPairing("),
@@ -252,6 +261,7 @@ def key_factory(source, type_name, name):
 def build_swift(s):
     p = extract(s)
     p["FACTORIES"] = key_factory(p["TOOLBAR_KEY"], "ChatToolbarKey", "toolbarKey") + key_factory(p["NATIVE_KEY"], "NativeMenu.Key", "nativeKey")
+    p["LOCALIZATION"] = LOCALIZATION_ADAPTER
     p["ERROR_ASSERTIONS"] = error_assertions(s)
     p["RECOVERY_ASSERTIONS"] = recovery_assertions(s)
     template = (Path(__file__).parent / "fixtures/AutoCompactTurnsRegression.swift").read_text()
@@ -280,7 +290,7 @@ def contracts(s, only=None):
     def native(): return d("toolbar", "struct ChatTrailingMenuButton:")
     def fallback(): return d("toolbar", "struct ChatTrailingMenu:")
     def field(text): return bool(re.search(r"\blet\s+autoCompactBefore100TurnsEnabled\s*:\s*Bool\b", mask(text)))
-    check("extraction.complete", lambda: len(extract(s)) == 24 and all(name in extract(s)['WIRE_IDS'] for name in (
+    check("extraction.complete", lambda: len(extract(s)) == 26 and all(name in extract(s)['WIRE_IDS'] for name in (
         'struct ResponsesWireIds', 'func hashedWireToolId(', 'func isWireToolIdScalar(', 'let wireToolIdMaxLength = 40')))
     check("preference.independent-key", lambda: 'settingsKey="autoCompactBefore100Turns"' in compact(policy()))
     check("preference.default-on-nonmutating", lambda: compact(declaration(policy(), "static func isEnabled(")) == 'staticfuncisEnabled(defaults:UserDefaults=.standard)->Bool{defaults.object(forKey:settingsKey)==nil||defaults.bool(forKey:settingsKey)}')

@@ -193,7 +193,8 @@ struct Capabilities { var supportedModalities: Set<Modality> = [.imageInput] }
 struct Model { var id = "test-model"; var capabilities = Capabilities() }
 struct OpenAIProvider { var usesChatCompletionsAPI = false }
 '''
-    source = prelude + 'import CryptoKit\n' + '\n'.join(f[k] for k in ('rateLimit', 'wireIds', 'error', 'policy', 'part', 'reasoning', 'message', 'marker', 'budget'))
+    source = prelude + 'import CryptoKit\n' + old.LOCALIZATION_ADAPTER
+    source += '\n'.join(f[k] for k in ('rateLimit', 'wireIds', 'error', 'policy', 'part', 'reasoning', 'message', 'marker', 'budget'))
     source += '\nenum AIChatViewModel {\n' + f['keepTurns'] + '\n' + f['syntheticPrefixes'] + '\n'
     source += '\n'.join(f[k] for k in ('pairing', 'repair', 'realUser', 'lastUser', 'walkResult', 'walk', 'nth', 'summary', 'summaryMessage', 'helpers', 'effective')) + '\n}\n'
     source += '''struct ResponsesProduction {

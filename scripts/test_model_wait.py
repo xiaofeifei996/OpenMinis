@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 import re
 
-from test_auto_compact_turns import compact, declaration, fallback_catches, mask
+from test_auto_compact_turns import LOCALIZATION_ADAPTER, compact, declaration, fallback_catches, mask
 
 ROOT = Path(__file__).resolve().parents[1]
 CHAT = ROOT / 'src/ios/Agent/Chat'
@@ -60,7 +60,7 @@ parser.add_argument('--static-only', action='store_true')
 parser.add_argument('--emit-swift', type=Path)
 args = parser.parse_args()
 events = declaration((ROOT / 'src/ios/Providers/AgentProvider.swift').read_text(), 'enum AgentStreamEvent:')
-program = 'import Foundation\n' + gate + watchdog + errors + cancellation + r'''
+program = 'import Foundation\n' + LOCALIZATION_ADAPTER + gate + watchdog + errors + cancellation + r'''
 // Preserve the actual event enum so a new case cannot silently evade progress tests.
 enum AgentBlockStart { case text }
 struct ToolCallMetadata {}

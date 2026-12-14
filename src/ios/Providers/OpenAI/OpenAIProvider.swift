@@ -2703,7 +2703,11 @@ final class OpenAIProvider: LLMProvider {
     /// for a reply without image data; login, rate-limit, 5xx and network
     /// failures are thrown as is.
     private func generateImageViaCodexImagesEndpoint(prompt: String, imageModel: String) async throws -> LLMResponse {
-        let token = try await getToken()
+        let observationInstanceId = quotaInstanceId
+        let acquired = try await QuotaObservationSink.credentialForRequest(instanceId: observationInstanceId) {
+            try await self.getToken()
+        }
+        let token = acquired.token
         var request = URLRequest(url: Self.codexImagesEndpointURL)
         request.httpMethod = "POST"
         // [T-image-gen-timeout] Renders routinely take 70-120 s.
@@ -2736,7 +2740,8 @@ final class OpenAIProvider: LLMProvider {
         }
         let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
         if let http = response as? HTTPURLResponse {
-            QuotaObservationSink.recordCodexResponse(instanceId: quotaInstanceId, response: http)
+            QuotaObservationSink.recordCodexResponse(instanceId: observationInstanceId,
+                                                     credentialStamp: acquired.stamp, response: http)
         }
         logger.info("[ModelUseRoute] codex images endpoint status=\(statusCode) bodyLen=\(data.count)")
         #if DEBUG

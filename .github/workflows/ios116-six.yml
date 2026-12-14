@@ -1,0 +1,191 @@
+name: iOS 1.16 six provider checks and build
+
+on:
+  push:
+    branches: [feature/ios116-context-providers-20261214]
+    paths:
+      - 'src/ios/**'
+      - 'scripts/**'
+      - 'deps/**'
+      - '.github/workflows/ios116-six.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios116-six-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  swift-parse:
+    name: Swift compaction and provider checks
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Select Xcode
+        run: |
+          xcodebuild -version
+          swiftc --version
+      - name: Check modified Swift and provider fixtures with Swift
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          swiftc --version
+          export PYTHONDONTWRITEBYTECODE=1
+          mkdir -p build/ios116-six
+          swiftc -frontend -parse \
+            src/ios/Agent/Chat/ContextPolicy.swift \
+            src/ios/Agent/Chat/AIChatViewModel+Fallback.swift \
+            src/ios/Agent/Chat/AIChatViewModel+AgentLoop.swift \
+            src/ios/Providers/LLMProviderFactory.swift \
+            src/ios/Providers/ProviderConfigStore.swift \
+            src/ios/Providers/ProviderTypes.swift \
+            src/ios/Views/Providers/AddProviderView.swift \
+            src/ios/Views/Providers/ProviderInstanceDetailView.swift \
+            src/ios/Views/Chat/AIChatView/AIChatView+TrailingMenu.swift \
+            src/ios/Views/Chat/AIChatView/AIChatView.swift \
+            src/ios/MinisApp.swift
+          python3 scripts/test_six_providers.py --require-swift
+          python3 scripts/test_auto_compact_turns.py --require-swift --output-dir build/auto-compact-turns
+          python3 scripts/test_auto_compact_count_budget.py --require-swift --emit-dir build/auto-compact-count-budget
+          python3 scripts/test_custom_compact_rounds.py --require-swift --evidence-dir build/custom-compact-rounds
+      - name: Upload Swift evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios116-six-swift-evidence
+          path: |
+            build/auto-compact-turns
+            build/auto-compact-count-budget
+            build/custom-compact-rounds
+          if-no-files-found: warn
+          retention-days: 7
+
+  ios-build:
+    name: Build unsigned iOS 1.16 IPA
+    needs: swift-parse
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Select Go toolchain
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.5'
+          check-latest: false
+      - name: Select Xcode and install native tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          brew install ninja llvm lld libarchive pkg-config meson
+          LLVM_PREFIX="$(brew --prefix llvm)"
+          LLD_PREFIX="$(brew --prefix lld)"
+          echo "$LLVM_PREFIX/bin" >> "$GITHUB_PATH"
+          echo "$LLD_PREFIX/bin" >> "$GITHUB_PATH"
+          export PATH="$LLD_PREFIX/bin:$LLVM_PREFIX/bin:$PATH"
+          command -v clang
+          command -v ld.lld
+          ld.lld --version
+          go version
+          meson --version
+      - name: Prepare customization config
+        run: cp src/ios/Configs/ProviderCustomization.xcconfig.example src/ios/Configs/ProviderCustomization.xcconfig
+      - name: Build iOS native dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./deps/build_lame.sh
+          ./deps/build_ffmpeg.sh
+          ./deps/build_ish.sh
+          ./deps/prepare_******_rootfs.sh
+          ./deps/build_rclone_ios.sh
+      - name: Build Minis for generic iOS device
+        shell: bash
+        run: |
+          set -euo pipefail
+          set -o pipefail
+          xcodebuild \
+            -project src/ios/Minis.xcodeproj \
+            -scheme Minis \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build | tee build/xcodebuild.log
+      - name: Package TrollStore-compatible IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/Minis.app"
+          IPA_ROOT="build/ipa-root"
+          IPA_PATH="build/OpenMinis-1.16-six-unsigned.ipa"
+          test -d "$APP_PATH"
+          test -f "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c "Add :BuildCommit string $GITHUB_SHA" "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c "Add :BuildConfiguration string Release" "$APP_PATH/Info.plist"
+          /usr/bin/lipo "$APP_PATH/Minis" -verify_arch arm64
+          ENTITLEMENTS="$GITHUB_WORKSPACE/build/trollstore-entitlements.plist"
+          mkdir -p "$GITHUB_WORKSPACE/build"
+          cat > "$ENTITLEMENTS" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>application-identifier</key>
+            <string>com.openminis.app</string>
+            <key>com.apple.security.application-groups</key>
+            <array><string>group.com.openminis.app</string></array>
+            <key>get-task-allow</key>
+            <true/>
+          </dict>
+          </plist>
+          PLIST
+          plutil -lint "$ENTITLEMENTS"
+          # Re-sign altered embedded frameworks before extensions and the app.
+          while IFS= read -r -d '' FRAMEWORK; do
+            codesign --force --sign - "$FRAMEWORK"
+          done < <(find "$APP_PATH" -depth -type d -name '*.framework' -print0)
+          while IFS= read -r -d '' EXTENSION; do
+            codesign --force --sign - --entitlements "$ENTITLEMENTS" "$EXTENSION"
+          done < <(find "$APP_PATH" -type d -name '*.appex' -print0)
+          codesign --force --sign - --entitlements "$ENTITLEMENTS" "$APP_PATH"
+          codesign --verify --deep "$APP_PATH"
+          python3 scripts/verify_embedded_code_signatures.py "$APP_PATH"
+          codesign -d --entitlements :- "$APP_PATH" > "$GITHUB_WORKSPACE/build/app-entitlements.plist" 2>/dev/null
+          /usr/libexec/PlistBuddy -c "Print :com.apple.security.application-groups:0" "$GITHUB_WORKSPACE/build/app-entitlements.plist" | grep -Fxq "group.com.openminis.app"
+          rm -rf "$IPA_ROOT" "$IPA_PATH"
+          mkdir -p "$IPA_ROOT/Payload"
+          ditto "$APP_PATH" "$IPA_ROOT/Payload/Minis.app"
+          (cd "$IPA_ROOT" && /usr/bin/zip -qry "$GITHUB_WORKSPACE/$IPA_PATH" Payload)
+          /usr/bin/unzip -Z1 "$IPA_PATH" | grep -Fxq "Payload/Minis.app/Info.plist"
+          /usr/bin/unzip -tq "$IPA_PATH"
+          shasum -a 256 "$IPA_PATH" | tee build/ipa-sha256.txt
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP_PATH/Info.plist"
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenMinis-1.16-six-unsigned-IPA
+          path: |
+            build/OpenMinis-1.16-six-unsigned.ipa
+            build/ipa-sha256.txt
+            build/app-entitlements.plist
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload Xcode build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios116-six-xcode-log
+          path: build/xcodebuild.log
+          if-no-files-found: ignore
+          retention-days: 7

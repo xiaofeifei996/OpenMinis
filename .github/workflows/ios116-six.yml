@@ -13,10 +13,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: ios116-six-${{ github.ref }}
-  cancel-in-progress: false
-
 jobs:
   swift-parse:
     name: Swift compaction and provider checks
@@ -68,7 +64,9 @@ jobs:
 
   ios-build:
     name: Build unsigned iOS 1.16 IPA
-    needs: swift-parse
+    # Queue independently: GitHub's macOS capacity can delay one job while
+    # another gets a runner immediately. The test job remains in this run.
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: macos-26
     timeout-minutes: 120
     steps:

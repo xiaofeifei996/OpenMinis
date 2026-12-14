@@ -185,6 +185,11 @@ struct ModelEntry: Identifiable, Codable, Hashable {
     /// stale override names from old devices that never stamped a modification time.
     var userModifiedAt: Date?
 
+    /// Provider observation from local storage or a legacy config, not a user edit.
+    /// Rebuilding a listed entry clears it; list deletion policy stays in the store.
+    var absentSince: Date?
+    var isUnavailableFromProvider: Bool { absentSince != nil }
+
     /// True if this entry carries any user intent that should propagate via iCloud sync.
     /// Purely derived from existing state — no extra field to maintain. New override fields
     /// plug in automatically via `ModelOverrides.isEmpty`.
@@ -224,7 +229,8 @@ struct ModelEntry: Identifiable, Codable, Hashable {
         overrides: ModelOverrides = ModelOverrides(),
         isCustom: Bool = false,
         isHidden: Bool = false,
-        userModifiedAt: Date? = nil
+        userModifiedAt: Date? = nil,
+        absentSince: Date? = nil
     ) {
         self.uuid = uuid
         self.providerInstanceId = providerInstanceId
@@ -233,10 +239,11 @@ struct ModelEntry: Identifiable, Codable, Hashable {
         self.isCustom = isCustom
         self.isHidden = isHidden
         self.userModifiedAt = userModifiedAt
+        self.absentSince = absentSince
     }
 
     private enum CodingKeys: String, CodingKey {
-        case uuid, providerInstanceId, model, overrides, isCustom, isHidden, userModifiedAt
+        case uuid, providerInstanceId, model, overrides, isCustom, isHidden, userModifiedAt, absentSince
     }
 
     // Decode with backwards compatibility: generate uuid if missing in old data,
@@ -252,6 +259,7 @@ struct ModelEntry: Identifiable, Codable, Hashable {
         self.isCustom = try container.decodeIfPresent(Bool.self, forKey: .isCustom) ?? false
         self.isHidden = try container.decodeIfPresent(Bool.self, forKey: .isHidden) ?? false
         self.userModifiedAt = try container.decodeIfPresent(Date.self, forKey: .userModifiedAt)
+        self.absentSince = try container.decodeIfPresent(Date.self, forKey: .absentSince)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -265,6 +273,7 @@ struct ModelEntry: Identifiable, Codable, Hashable {
         try container.encode(isCustom, forKey: .isCustom)
         try container.encode(isHidden, forKey: .isHidden)
         try container.encodeIfPresent(userModifiedAt, forKey: .userModifiedAt)
+        try container.encodeIfPresent(absentSince, forKey: .absentSince)
     }
 
     // Hashable/Equatable based on stored properties only
@@ -275,7 +284,8 @@ struct ModelEntry: Identifiable, Codable, Hashable {
         lhs.overrides == rhs.overrides &&
         lhs.isCustom == rhs.isCustom &&
         lhs.isHidden == rhs.isHidden &&
-        lhs.userModifiedAt == rhs.userModifiedAt
+        lhs.userModifiedAt == rhs.userModifiedAt &&
+        lhs.absentSince == rhs.absentSince
     }
 
     func hash(into hasher: inout Hasher) {
@@ -286,6 +296,7 @@ struct ModelEntry: Identifiable, Codable, Hashable {
         hasher.combine(isCustom)
         hasher.combine(isHidden)
         hasher.combine(userModifiedAt)
+        hasher.combine(absentSince)
     }
 }
 

@@ -185,6 +185,11 @@ jobs:
           path: build/auto-compact-count-budget/
           if-no-files-found: error
 
+      - name: Test model availability and legacy directory decoding with actual Swift
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        timeout-minutes: 5
+        run: python3 scripts/test_model_entry_availability.py --require-runtime
+
       - name: Test model picker hot-path isolation with actual Swift
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         timeout-minutes: 10

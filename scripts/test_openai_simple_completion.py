@@ -44,9 +44,9 @@ def method(signature):
     return SOURCE[start:end]
 
 
-SIMPLE = between(SOURCE, "    private func streamMessage(\n",
-                 "\n    // MARK: - Request body size guard")
-PUMP = SIMPLE[SIMPLE.index("        return AsyncThrowingStream {"):SIMPLE.rindex("\n    }")]
+SIMPLE = method("    private func streamMessage(\n")
+PUMP = SIMPLE[SIMPLE.index("        let streamTrace = trace.streamTrace"):SIMPLE.rindex("\n    }")]
+LINES = method("    private static func responseLines(").replace('URLSession.AsyncBytes', 'FakeByteStream')
 HELPERS = "\n".join(method(signature) for signature in (
     "    func parseResponsesAPITextDelta(",
     "    func parseResponsesAPIUsage(",
@@ -61,6 +61,29 @@ CHUNKS = "enum LLMStreamChunk:" + between(
 # Python reimplementation of terminal semantics. All expectations are in Swift.
 HARNESS = r'''
 import Foundation
+import CoreFoundation
+
+func AppLocalized(_ key: String, comment: String) -> String { key }
+struct FakeTrace: Sendable {
+    var streamTrace: FakeTrace? { nil }
+    func markFirstLine() {}
+    func bytes(_ line: String) {}
+}
+enum NetCancelLog {
+    case streamCancelled
+    static func note(_ event: Self, site: String) {}
+}
+struct LLMCancelGate {
+    static let shared = Self()
+    func enqueue(_ label: String, afterHandshakeOf task: FakeTransportTask, _ end: () -> Void) {
+        precondition(label == "openai.stream.end")
+        end() // In-memory transport has no outstanding handshake.
+    }
+}
+struct TraeStreamState {
+    mutating func consume(_ normalized: String) throws -> [String] { [normalized] }
+    mutating func finish() throws -> [String] { [] }
+}
 
 // Offline transport double: normalized lines plus the task.cancel() surface
 // used by production. Cancellation is immediately acknowledged by this fake;
@@ -119,17 +142,15 @@ final class Probe: @unchecked Sendable {
         usesChatCompletionsAPI = chat; streamTranslator = trae ? true : nil
     }
     static func raccoonRestrictionCode(from body: String) -> Int? { nil }
-    private func responseLines(_ input: FakeByteStream,
-                               session: FakeSession, translateTrae: Bool,
-                               nativeConsumption: NativeBalanceConsumption?)
-        -> AsyncThrowingStream<String, Error> {
+    static func finishNativeBalanceRequest(_ nativeConsumption: NativeBalanceConsumption?) async {
         guard case nil = nativeConsumption else {
             fatalError("Offline simple-completion fixture requires nil native consumption")
         }
-        return input.lines
     }
+__LINES__
     func stream(_ byteStream: FakeByteStream, session: FakeSession)
         -> AsyncThrowingStream<LLMStreamChunk, Error> {
+        let trace = FakeTrace()
         let consumption: NativeBalanceConsumption? = nil
 __PUMP__
     }
@@ -323,7 +344,7 @@ MAIN = r'''
 
 def harness():
     return (HARNESS.replace("__PUMP__", PUMP).replace("__HELPERS__", HELPERS)
-            + "\n" + CHUNKS + "\n" + MAIN)
+            .replace("__LINES__", LINES) + "\n" + CHUNKS + "\n" + MAIN)
 
 
 class StaticSourceChecks(unittest.TestCase):
@@ -361,9 +382,13 @@ class StaticSourceChecks(unittest.TestCase):
         self.assertIn('if !isTrae { continuation.yield(.finished(stopReason: nil)) }', PUMP)
 
     def test_cleanup_and_parser_sources_are_preserved(self):
-        self.assertRegex(PUMP, r'continuation\.onTermination = \{ _ in\s*'
-                         r'(?:byteStream\.task\.cancel\(\)\s*)?task\.cancel\(\)\s*'
-                         r'session\.finishTasksAndInvalidate\(\)')
+        self.assertIn('let dataTask = byteStream.task', PUMP)
+        executable = '\n'.join(line for line in PUMP.splitlines() if not line.lstrip().startswith('//'))
+        self.assertRegex(executable, r'continuation\.onTermination = \{ termination in\s*'
+                         r'if case \.cancelled = termination \{ NetCancelLog\.note\([^\n]+\) \}\s*'
+                         r'LLMCancelGate\.shared\.enqueue\("openai\.stream\.end", afterHandshakeOf: dataTask\) \{\s*'
+                         r'dataTask\.cancel\(\)\s*session\.finishTasksAndInvalidate\(\)\s*\}\s*\}')
+        self.assertNotIn('func openStream(', PUMP)
         self.assertIn('line.hasPrefix("data:")', PUMP)
         self.assertIn('after.first == " " ? String(after.dropFirst()) : String(after)', PUMP)
         self.assertIn('type == "response.output_text.delta"', HELPERS)
@@ -373,11 +398,14 @@ class StaticSourceChecks(unittest.TestCase):
         code = harness()
         self.assertIn('nativeConsumption: consumption', PUMP)
         self.assertIn('let consumption: NativeBalanceConsumption? = nil\n' + PUMP, code)
-        sink = between(HARNESS, '    private func responseLines(', '\n    func stream(')
-        self.assertIn('nativeConsumption: NativeBalanceConsumption?', sink)
+        self.assertEqual(code.count(LINES), 1)
+        self.assertIn('nativeConsumption: NativeBalanceConsumption?', LINES)
+        self.assertIn('for try await line in bytes.lines', LINES)
+        self.assertIn('continuation.yield(line)', LINES)
+        self.assertIn('await Self.finishNativeBalanceRequest(nativeConsumption)', LINES)
+        sink = between(HARNESS, '    static func finishNativeBalanceRequest(', '\n    func stream(')
         self.assertIn('guard case nil = nativeConsumption else {', sink)
         self.assertIn('fatalError("Offline simple-completion fixture requires nil native consumption")', sink)
-        self.assertIn('return input.lines', sink)
         transport = between(HARNESS, 'final class FakeTransportTask:', 'final class FakeSession:')
         self.assertIn('func cancel() { input.finish(throwing: CancellationError()) }', transport)
         self.assertIn('let task: FakeTransportTask', transport)

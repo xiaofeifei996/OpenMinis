@@ -252,6 +252,8 @@ enum LLMProviderFactory {
         // The OAuth (Claude Code) path below is deliberately excluded — its required
         // `claude-cli/...` UA is set in OAuthURLProtocol and must not be overridden.
         let ua = instance.supportsCustomUserAgent ? instance.effectiveCustomUserAgent : nil
+        // [T-net-ios-phase3] Settings > Network route of this instance.
+        let netTag = NetworkSessionFactory.tag(forProvider: instance.id)
         switch instance.credentialType {
         case .apiKey:
             let key = ProviderKeychainHelper.loadAPIKey(instanceId: instance.id) ?? ""
@@ -259,10 +261,10 @@ enum LLMProviderFactory {
             // SDK (which sets no UA itself) doesn't fall back to URLSession's
             // build-number default. OAuth branches below keep nil so the
             // claude-cli UA set in OAuthURLProtocol is preserved.
-            return AnthropicProvider(apiKey: key, model: model, basePath: customBase, appendV1Suffix: appendV1, customUserAgent: ua ?? MinisUserAgent.default)
+            return AnthropicProvider(apiKey: key, model: model, basePath: customBase, appendV1Suffix: appendV1, customUserAgent: ua ?? MinisUserAgent.default, networkTag: netTag)
         case .oauth:
             if let manualToken = ProviderKeychainHelper.loadOAuthString(instanceId: instance.id, account: "manual-oauth-token") {
-                return AnthropicProvider(manualToken: manualToken, model: model, basePath: customBase, appendV1Suffix: appendV1, customUserAgent: ua)
+                return AnthropicProvider(manualToken: manualToken, model: model, basePath: customBase, appendV1Suffix: appendV1, customUserAgent: ua, networkTag: netTag)
             }
             let iid = instance.id
             return AnthropicProvider(
@@ -270,12 +272,20 @@ enum LLMProviderFactory {
                 model: model,
                 basePath: customBase,
                 appendV1Suffix: appendV1,
-                quotaInstanceId: iid
+                quotaInstanceId: iid,
+                networkTag: netTag
             )
         }
     }
 
     static func makeGeminiProvider(instance: ProviderInstance, model: LLMModel) async -> GeminiProvider {
+        // [T-net-ios-phase3] Settings > Network route of this instance.
+        let p = await makeGeminiProviderUnrouted(instance: instance, model: model)
+        p.networkTag = NetworkSessionFactory.tag(forProvider: instance.id)
+        return p
+    }
+
+    private static func makeGeminiProviderUnrouted(instance: ProviderInstance, model: LLMModel) async -> GeminiProvider {
         let customBase = instance.effectiveCustomBaseURL
         switch instance.credentialType {
         case .apiKey:
@@ -300,6 +310,13 @@ enum LLMProviderFactory {
     }
 
     static func makeOpenAIProvider(instance: ProviderInstance, model: LLMModel) -> OpenAIProvider {
+        // [T-net-ios-phase3] Settings > Network route of this instance.
+        let p = makeOpenAIProviderUnrouted(instance: instance, model: model)
+        p.networkTag = NetworkSessionFactory.tag(forProvider: instance.id)
+        return p
+    }
+
+    private static func makeOpenAIProviderUnrouted(instance: ProviderInstance, model: LLMModel) -> OpenAIProvider {
         let customBase = instance.effectiveCustomBaseURL
         let appendV1 = instance.appendV1Suffix
         // Mistral's chat-completions endpoint rejects `max_completion_tokens`
@@ -341,6 +358,13 @@ enum LLMProviderFactory {
     }
 
     static func makeOpenRouterProvider(instance: ProviderInstance, model: LLMModel) -> OpenAIProvider {
+        // [T-net-ios-phase3] Settings > Network route of this instance.
+        let p = makeOpenRouterProviderUnrouted(instance: instance, model: model)
+        p.networkTag = NetworkSessionFactory.tag(forProvider: instance.id)
+        return p
+    }
+
+    private static func makeOpenRouterProviderUnrouted(instance: ProviderInstance, model: LLMModel) -> OpenAIProvider {
         let key: String
         if instance.credentialType == .oauth,
            let manualToken = ProviderKeychainHelper.loadOAuthString(instanceId: instance.id, account: "manual-oauth-token") {
@@ -359,6 +383,13 @@ enum LLMProviderFactory {
     }
 
     static func makeOpenAIResponsesProvider(instance: ProviderInstance, model: LLMModel) -> OpenAIProvider {
+        // [T-net-ios-phase3] Settings > Network route of this instance.
+        let p = makeOpenAIResponsesProviderUnrouted(instance: instance, model: model)
+        p.networkTag = NetworkSessionFactory.tag(forProvider: instance.id)
+        return p
+    }
+
+    private static func makeOpenAIResponsesProviderUnrouted(instance: ProviderInstance, model: LLMModel) -> OpenAIProvider {
         let customBase = instance.effectiveCustomBaseURL
         let appendV1 = instance.appendV1Suffix
         // Both credential types are valid for Responses API instances
@@ -454,6 +485,7 @@ enum LLMProviderFactory {
                 appendV1Suffix: false
             )
         }
+        provider.networkTag = NetworkSessionFactory.tag(forProvider: instance.id)
         // Eligibility belongs to the construction instance (OAuth + canonical
         // native endpoint), not the currently selected model at response time.
         provider.nativeBalanceContext = NativeBalanceRequestContext.make(instance: instance)
@@ -603,6 +635,7 @@ enum LLMProviderFactory {
             provider.customBaseURL = base
             provider.appendV1Suffix = false
         }
+        provider.networkTag = NetworkSessionFactory.tag(forProvider: instance.id)
         provider.isRaccoonProvider = true
         // [T-raccoon-risk-control] Account-level restriction gate: a flagged
         // account must not be retried, because every request sent while it is
@@ -675,6 +708,7 @@ enum LLMProviderFactory {
             provider.customBaseURL = base
             provider.appendV1Suffix = false
         }
+        provider.networkTag = NetworkSessionFactory.tag(forProvider: instance.id)
         provider.authHeaderName = "X-Authorization"
         provider.extraHeaders.merge([
             "User-Agent": AutoClawAPI.userAgent,
@@ -738,6 +772,7 @@ enum LLMProviderFactory {
             // A manual-token provider is not the managed native billing account.
             provider.nativeBalanceContext = NativeBalanceRequestContext.make(instance: instance)
         }
+        provider.networkTag = NetworkSessionFactory.tag(forProvider: instance.id)
         provider.authHeaderName = "Authorization"
         provider.authHeaderPrefix = "Cloud-IDE-JWT "
         provider.absoluteEndpointOverride = TraeAPI.chatPath
@@ -775,6 +810,13 @@ enum LLMProviderFactory {
     }
 
     static func makeCopilotProvider(instance: ProviderInstance, model: LLMModel) -> OpenAIProvider {
+        // [T-net-ios-phase3] Settings > Network route of this instance.
+        let p = makeCopilotProviderUnrouted(instance: instance, model: model)
+        p.networkTag = NetworkSessionFactory.tag(forProvider: instance.id)
+        return p
+    }
+
+    private static func makeCopilotProviderUnrouted(instance: ProviderInstance, model: LLMModel) -> OpenAIProvider {
         let iid = instance.id
         let provider = OpenAIProvider(
             oauthTokenProvider: { try await CopilotOAuthManager.shared.validSessionToken(instanceId: iid) },
@@ -792,6 +834,13 @@ enum LLMProviderFactory {
     }
 
     static func makeKimiProvider(instance: ProviderInstance, model: LLMModel) -> OpenAIProvider {
+        // [T-net-ios-phase3] Settings > Network route of this instance.
+        let p = makeKimiProviderUnrouted(instance: instance, model: model)
+        p.networkTag = NetworkSessionFactory.tag(forProvider: instance.id)
+        return p
+    }
+
+    private static func makeKimiProviderUnrouted(instance: ProviderInstance, model: LLMModel) -> OpenAIProvider {
         let customBase = instance.effectiveCustomBaseURL ?? "https://api.kimi.com/coding"
         // The default Kimi coding base is `…/coding` WITHOUT `/v1`; the real
         // endpoints are `/coding/v1/chat/completions` and `/coding/v1/models`
@@ -834,6 +883,13 @@ enum LLMProviderFactory {
     }
 
     static func makeXAIProvider(instance: ProviderInstance, model: LLMModel) -> OpenAIProvider {
+        // [T-net-ios-phase3] Settings > Network route of this instance.
+        let p = makeXAIProviderUnrouted(instance: instance, model: model)
+        p.networkTag = NetworkSessionFactory.tag(forProvider: instance.id)
+        return p
+    }
+
+    private static func makeXAIProviderUnrouted(instance: ProviderInstance, model: LLMModel) -> OpenAIProvider {
         let customBase = instance.effectiveCustomBaseURL ?? "https://api.x.ai/v1"
         // Custom base ships with /v1 — never re-append.
         let appendV1 = instance.effectiveCustomBaseURL == nil ? false : instance.appendV1Suffix
@@ -857,6 +913,13 @@ enum LLMProviderFactory {
     }
 
     static func makeAntigravityProvider(instance: ProviderInstance, model: LLMModel) async -> AntigravityProvider {
+        // [T-net-ios-phase3] Settings > Network route of this instance.
+        let p = await makeAntigravityProviderUnrouted(instance: instance, model: model)
+        p.networkTag = NetworkSessionFactory.tag(forProvider: instance.id)
+        return p
+    }
+
+    private static func makeAntigravityProviderUnrouted(instance: ProviderInstance, model: LLMModel) async -> AntigravityProvider {
         let iid = instance.id
         if AntigravityOAuthManager.shared.projectID(instanceId: iid) == nil {
             await AntigravityOAuthManager.shared.discoverProjectIfNeeded(instanceId: iid)

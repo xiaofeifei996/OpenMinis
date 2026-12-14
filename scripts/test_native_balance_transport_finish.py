@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Controlled transport regression; no application, HTTP, keychain or UIKit.
 
-Extracts the complete production responseLines() and streamMessage()'s complete
-AsyncThrowingStream return closure, unchanged, plus the real TRAE dialect file.
+Extracts the complete production responseLines(), raw and parsed stream builders
+(including gated teardown), unchanged, plus the real TRAE dialect file.
 The fixture uses real Swift AsyncThrowingStream but controlled URLSession-shaped
 AsyncBytes: cancel is deliberately NOT an iterator termination acknowledgement.
 This is NOT Darwin URLSession runtime coverage. --require-swift is for Mac CI;
@@ -31,9 +31,18 @@ def digest(value):
 
 def extract(source, dialect):
     stream = declaration(source, "private func streamMessage(")
+    raw = declaration(source, "private func streamRaw(")
+
+    def consumer(method, marker):
+        # Include the captured trace and data task, not just the closure.
+        closure = declaration(method, marker)
+        start = method.index("let streamTrace = trace.streamTrace")
+        return method[start:method.index(closure) + len(closure)]
+
     return {
-        "PUMP": declaration(source, "private func responseLines("),
-        "PARSER": declaration(stream, "return AsyncThrowingStream"),
+        "PUMP": declaration(source, "private static func responseLines("),
+        "RAW": consumer(raw, "let lineStream = AsyncThrowingStream"),
+        "PARSER": consumer(stream, "return AsyncThrowingStream"),
         "DIALECT": dialect,
     }
 
@@ -49,13 +58,22 @@ def build(parts, template):
     return template
 
 
+def gated_teardown(consumer):
+    termination = declaration(consumer, "continuation.onTermination")
+    gate = declaration(termination, "LLMCancelGate.shared.enqueue(")
+    return (consumer.count("let dataTask = byteStream.task") == 1
+        and consumer.index("let dataTask = byteStream.task") < consumer.index("Self.responseLines(")
+        and "afterHandshakeOf: dataTask) {" in gate
+        and consumer.count(".cancel()") == 1
+        and re.search(r"dataTask\.cancel\(\)\s+session\.finishTasksAndInvalidate\(\)", gate) is not None)
+
+
 def contracts(parts, source):
     pump = code_mask(parts["PUMP"])
+    raw = code_mask(parts["RAW"])
     parser = code_mask(parts["PARSER"])
-    termination = declaration(pump, "continuation.onTermination")
-    parser_termination = declaration(parser, "continuation.onTermination")
     finish = "await Self.finishNativeBalanceRequest(nativeConsumption)"
-    final = declaration(source, "private static func finishNativeBalanceRequest(")
+    final = code_mask(declaration(source, "private static func finishNativeBalanceRequest("))
     done = code_mask(declaration(parts["PARSER"], "if payload =="))
     return {
         "pump.no-business-marker-break": "break" not in pump,
@@ -63,13 +81,17 @@ def contracts(parts, source):
         "pump.sole-finish-after-iteration": pump.count(finish) == 1
             and pump.index("for try await line in bytes.lines") < pump.index(finish)
             and finish not in declaration(pump, "for try await line in bytes.lines"),
-        "pump.termination-does-not-finish": "finishNativeBalanceRequest" not in termination,
-        "pump.cancel-real-task": "bytes.task.cancel()" in termination and "task.cancel()" in termination,
+        "pump.termination-does-not-finish": "finishNativeBalanceRequest" not in raw
+            and "onTermination" not in pump,
+        "pump.cancel-real-task": gated_teardown(raw) and ".cancel()" not in pump,
         "pump.translation-error-drains": "translationError = error" in pump
+            and "continuation.finish(throwing: error)" in declaration(pump, "for try await line in bytes.lines")
             and "guard translationError == nil else { continue }" in pump
             and "if let translationError { throw translationError }" in pump,
-        "parser.cancel-real-task": "byteStream.task.cancel()" in parser_termination
-            and "task.cancel()" in parser_termination,
+        "parser.cancel-real-task": gated_teardown(parser),
+        "streams.forward-consumption": all(value.count("Self.responseLines(byteStream,") == 1
+            and "nativeConsumption: consumption, continuation: " + sink + ")" in value
+            for value, sink in ((raw, "continuation"), (parser, "sink"))),
         "parser.no-balance-finish": "finishNativeBalanceRequest" not in parser,
         "parser.done-immediate": "break" in done and "continue" not in done
             and "streamEnded" not in parser,
@@ -79,16 +101,18 @@ def contracts(parts, source):
 
 
 # Each negative control must fail its named contract; no silent missing anchors.
+CANCEL = "                    dataTask.cancel()\n"
+TEARDOWN = CANCEL + "                    session.finishTasksAndInvalidate()\n"
+EARLY_FINISH = CANCEL + "                    Task { await Self.finishNativeBalanceRequest(consumption) }\n"
 CONTROLS = (
     ("restore-DONE-break", "PUMP", "// TraeStreamState ignores later frames itself.",
      "// TraeStreamState ignores later frames itself.\n                                if state.streamEnded { break }", "pump.no-business-marker-break"),
     ("restore-early-cancellation-check", "PUMP", "for try await line in bytes.lines {",
      "for try await line in bytes.lines {\n                        try Task.checkCancellation()", "pump.no-pre-iterator-cancellation-exit"),
-    ("remove-real-pump-cancel", "PUMP", "                bytes.task.cancel()\n                task.cancel()",
-     "                task.cancel()", "pump.cancel-real-task"),
-    ("remove-real-parser-cancel", "PARSER", "                byteStream.task.cancel()\n", "", "parser.cancel-real-task"),
-    ("finish-in-termination", "PUMP", "continuation.onTermination = { _ in",
-     "continuation.onTermination = { _ in\n                Task { await Self.finishNativeBalanceRequest(nativeConsumption) }", "pump.termination-does-not-finish"),
+    ("remove-real-pump-cancel", "RAW", CANCEL, "", "pump.cancel-real-task"),
+    ("remove-real-parser-cancel", "PARSER", CANCEL, "", "parser.cancel-real-task"),
+    ("finish-in-termination", "RAW", CANCEL, EARLY_FINISH, "pump.termination-does-not-finish"),
+    ("finish-in-parser-termination", "PARSER", CANCEL, EARLY_FINISH, "parser.no-balance-finish"),
     ("duplicate-finish", "PUMP", "await Self.finishNativeBalanceRequest(nativeConsumption)",
      "await Self.finishNativeBalanceRequest(nativeConsumption)\n                await Self.finishNativeBalanceRequest(nativeConsumption)", "pump.sole-finish-after-iteration"),
     ("delay-parser-DONE", "PARSER", "                            break\n                        }\n\n                        for one in [payload]",
@@ -98,12 +122,11 @@ CONTROLS = (
 RUNTIME_MUTANTS = (
     ("DONE-break", "PUMP", "// TraeStreamState ignores later frames itself.",
      "// TraeStreamState ignores later frames itself.\n                                if state.streamEnded { break }", "TRAE raw DONE waits for EOF"),
-    ("finish-on-cancel-request", "PUMP", "continuation.onTermination = { _ in",
-     "continuation.onTermination = { _ in\n                Task { await Self.finishNativeBalanceRequest(nativeConsumption) }", "TRAE raw cancellation waits for acknowledgement"),
+    ("finish-on-cancel-request", "RAW", CANCEL, EARLY_FINISH, "TRAE raw cancellation waits for acknowledgement"),
     ("duplicate-finish", "PUMP", "await Self.finishNativeBalanceRequest(nativeConsumption)",
      "await Self.finishNativeBalanceRequest(nativeConsumption)\n                await Self.finishNativeBalanceRequest(nativeConsumption)", "TRAE raw DONE waits for EOF"),
-    ("parser-cancel-not-propagated", "PARSER", "                byteStream.task.cancel()\n                task.cancel()\n", "", "TRAE parsed cancellation waits for acknowledgement"),
-    ("parser-direct-byte-cancel-removed", "PARSER", "                byteStream.task.cancel()\n", "", "TRAE cancellation before first next reaches byte task"),
+    ("parser-cancel-not-propagated", "PARSER", TEARDOWN, "", "TRAE parsed cancellation waits for acknowledgement"),
+    ("parser-direct-byte-cancel-removed", "PARSER", CANCEL, "", "TRAE cancellation before first next reaches byte task"),
     ("parser-DONE-delayed", "PARSER", "                            break\n                        }\n\n                        for one in [payload]",
      "                            continue\n                        }\n\n                        for one in [payload]", "normal parsed DONE succeeds before EOF"),
 )
@@ -134,7 +157,7 @@ def manifest(sources, parts, template, program, output):
             start_byte=offset, length_bytes=length, start_line=origin[:start].count("\n") + 1,
             sha256=digest(text)))
     report = dict(schema=1,
-        boundary="Unmodified production pump, parser closure, TRAE dialect; real AsyncThrowingStream; controlled AsyncBytes/session and balance sink. No actual URLSession/app/coordinator/UI/credential runtime.",
+        boundary="Unmodified production pump, raw and parsed stream builders, TRAE dialect; real AsyncThrowingStream; controlled AsyncBytes/session, ready gate, trace and balance sink. No actual URLSession/app/coordinator/UI/credential runtime.",
         sources=[dict(path=str(path.relative_to(ROOT)), sha256=digest(text)) for path, text in sources.items()],
         fragments=fragments, fixture_sha256=digest(template), harness_sha256=digest(program))
     (output / "source-extraction-manifest.json").write_text(json.dumps(report, indent=2) + "\n")
@@ -203,6 +226,7 @@ def main():
     for spec in RUNTIME_MUTANTS:
         if spec[4] not in names:
             raise ValueError("unregistered runtime mutant target")
+        build(mutate(parts, spec), template)  # verify every anchor even without swiftc
     checks = contracts(parts, sources[PROVIDER])
     for name, good in checks.items():
         print(("PASS" if good else "FAIL") + " static: " + name)
@@ -230,7 +254,7 @@ def main():
         output.mkdir(parents=True, exist_ok=True)
         (output / "extracted.swift").write_text(program)
         manifest(sources, parts, template, program, output)
-        print(f"PASS extraction: 3 byte-exact fragments; {len(names)} registered runtime cases; {len(RUNTIME_MUTANTS)} registered runtime mutants")
+        print(f"PASS extraction: {len(parts)} byte-exact fragments; {len(names)} registered runtime cases; {len(RUNTIME_MUTANTS)} registered runtime mutants")
         print(f"SUMMARY static: {len(checks)} contracts, {len(CONTROLS)} source negative controls, 4 runner negative controls")
         if args.static_only:
             print("SKIP runtime: --static-only; 0 Swift compilations, 0 runtime cases, 0 semantic mutant kills")

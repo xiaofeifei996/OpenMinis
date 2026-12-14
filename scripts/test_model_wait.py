@@ -10,6 +10,9 @@ import argparse
 import shutil
 import subprocess
 import tempfile
+import re
+
+from test_auto_compact_turns import compact, declaration, fallback_catches, mask
 
 ROOT = Path(__file__).resolve().parents[1]
 CHAT = ROOT / 'src/ios/Agent/Chat'
@@ -40,9 +43,12 @@ assert 'modelWaitStartedAt = Date()' in fallback
 assert 'modelWaitPhase = "正在连接模型"' in fallback
 assert 'modelWaitPhase = "等待模型返回内容"' in fallback
 assert 'modelWaitStartedAt = nil' not in fallback
-assert 'for attempt in 0...retryDelays.count {\n            try Task.checkCancellation()' in fallback
-assert fallback.count('while true {\n            try Task.checkCancellation()') == 2
-assert fallback.count('try checkStreamCancellation(error)') == 5
+retry = compact(declaration(fallback, 'func streamWithAutoRetry('))
+assert 'forattemptin(afterAbandoned==nil?0:1)...retryDelays.count{tryTask.checkCancellation()' in retry
+assert compact(fallback).count('whiletrue{tryTask.checkCancellation()') == 2
+assert fallback_catches({'fallback': fallback}), 'each of five recovery paths must check the caught error first'
+assert re.findall(r'try\s+checkStreamCancellation\((\w+)\)', mask(fallback)[mask(fallback).index('func streamWithAutoRetry('):]) == [
+    'error', 'error', 'rawError', 'error', 'rawRetryError']
 fire = sse.index('guard stallWatchdog.fire(')
 assert fire < sse.index('let appState = await MainActor.run', fire)
 assert 'ifWaitingSince: waitStart' in sse
@@ -51,21 +57,17 @@ print('PASS: production wiring, cancellation guards and progress/deadline orderi
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--static-only', action='store_true')
+parser.add_argument('--emit-swift', type=Path)
 args = parser.parse_args()
-if args.static_only:
-    print('SKIP: Swift runtime tests (--static-only)')
-    raise SystemExit(0)
-if not shutil.which('swiftc'):
-    raise SystemExit('swiftc unavailable; runtime tests NOT run. Use --static-only for wiring checks.')
-
+events = declaration((ROOT / 'src/ios/Providers/AgentProvider.swift').read_text(), 'enum AgentStreamEvent:')
 program = 'import Foundation\n' + gate + watchdog + errors + cancellation + r'''
-// Only event payload types are stubbed; progress predicate and concurrency code
-// above are extracted verbatim from production.
-enum AgentStreamEvent {
-    case usage, responseModel(String), textDelta(String), thinkingDelta(String)
-    case reasoningContent(String), toolInputDelta(String, String)
-    case contentBlockStart, toolCallComplete, reasoningEcho, streamActivity, done
-}
+// Preserve the actual event enum so a new case cannot silently evade progress tests.
+enum AgentBlockStart { case text }
+struct ToolCallMetadata {}
+struct LLMUsage {}
+struct ReasoningEcho {}
+enum AgentStopReason { case refusal }
+''' + events + r'''
 enum Progress {
 ''' + progress + r'''
 }
@@ -229,10 +231,15 @@ func expectCancellation(_ task: Task<Int, Error>) async {
         precondition(watchdog.fire(TestError.timeout, ifWaitingSince: second))
         do { try await watchdog.wait(); fatalError("watchdog failed to throw") }
         catch TestError.timeout {}
-        for event in [AgentStreamEvent.usage, .responseModel("model"), .textDelta(""), .thinkingDelta("")] {
+        for event in [AgentStreamEvent.usage(LLMUsage()), .responseModel("model"), .textDelta(""), .thinkingDelta(""),
+                      .reasoningContent(""), .toolInputDelta(name: "tool", accumulated: ""),
+                      .refusalDetails(category: "test", explanation: nil)] {
             precondition(!Progress.isModelProgress(event))
         }
-        for event in [AgentStreamEvent.streamActivity, .reasoningEcho, .reasoningContent("hidden"), .thinkingDelta("think"), .textDelta("text"), .toolCallComplete] {
+        for event in [AgentStreamEvent.streamActivity, .reasoningEcho(ReasoningEcho()), .reasoningContent("hidden"),
+                      .thinkingDelta("think"), .textDelta("text"), .contentBlockStart(.text),
+                      .toolInputDelta(name: "tool", accumulated: "{}"), .done(stopReason: .refusal),
+                      .toolCallComplete(id: "1", name: "tool", args: [:], metadata: nil)] {
             precondition(Progress.isModelProgress(event))
         }
         print("PASS: stale watchdog rejection, metadata and hidden reasoning")
@@ -249,6 +256,19 @@ func expectCancellation(_ task: Task<Int, Error>) async {
     }
 }
 '''
+if args.emit_swift:
+    args.emit_swift.parent.mkdir(parents=True, exist_ok=True)
+    args.emit_swift.write_text(program)
+    print('EMIT:', args.emit_swift)
+# Fail even without swiftc if production omitted a newly added event.
+cases = set(re.findall(r'\bcase\s+(\w+)', mask(events)))
+missing = cases - set(re.findall(r'\.(\w+)', mask(progress)))
+assert not missing, f'isModelProgress missing AgentStreamEvent cases: {sorted(missing)}'
+if args.static_only:
+    print('SKIP: Swift runtime tests (--static-only)')
+    raise SystemExit(0)
+if not shutil.which('swiftc'):
+    raise SystemExit('swiftc unavailable; runtime tests NOT run. Use --static-only for wiring checks.')
 with tempfile.TemporaryDirectory() as tmp:
     source = Path(tmp) / 'ModelWaitTests.swift'
     source.write_text(program)

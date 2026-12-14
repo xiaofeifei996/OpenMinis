@@ -131,7 +131,13 @@ class SourceGuards(unittest.TestCase):
         timeout = run.index('let work = DispatchWorkItem')
         self.assertLess(spawn, native)
         self.assertLess(native, pid)
-        self.assertLess(pid, timeout)
+        # 1.16 guards a wedged spawn separately from the command runtime.
+        self.assertLess(timeout, run.index('execute: spawnGuard'))
+        self.assertLess(run.index('execute: spawnGuard'), run.index('Self.spawnQueue.async'))
+        self.assertLess(run.index('Self.spawnQueue.async'), spawn)
+        self.assertLess(pid, run.index('switch handoff.spawnReturned(pid)'))
+        self.assertLess(run.index('switch handoff.spawnReturned(pid)'), run.index('deadline: .now() + effectiveTimeout'))
+        self.assertIn('myId, pid: handoff.currentPid)', run)
         self.assertIn('let traceToolID = ToolExecutionTrace.toolID', run)
         for phase in ['spawn', 'pid', 'exit', 'timeout']:
             self.assertIn(f'record(.{phase}, toolID: traceToolID, executionID: myId', run)
@@ -151,7 +157,8 @@ class SourceGuards(unittest.TestCase):
         self.assertIn('DispatchQueue.global(qos: .utility).asyncAfter(', timed)
         self.assertNotIn('Self.killQueue.asyncAfter', COORD)
         self.assertIn('Self.killQueue.async { ISHShellExecutor.finalizeTimedOutPid(pid) }', run)
-        self.assertEqual(COORD.count('Self.unregisterAbandon(myId)'), 3)
+        # Abandon, timeout, executor callback, and 1.16's spawn-failure branch.
+        self.assertEqual(COORD.count('Self.unregisterAbandon(myId)'), 4)
         self.assertIn('static let stopAbandonGrace: TimeInterval = 3', COORD)
         self.assertIn('(ownerId == nil || (e.ownerId ?? e.sessionId) == ownerId)', COORD)
         self.assertIn('executorError: Int(result.error.rawValue)', run)

@@ -303,7 +303,12 @@ def contracts(p, s):
     raw = method(s["openai"], "private func streamRaw(")
     stream = method(s["openai"], "private func streamMessage(")
     nonstream = method(s["openai"], "func sendMessage(")
-    lines = method(s["openai"], "private func responseLines(")
+    lines = method(s["openai"], "private static func responseLines(")
+    opener = method(s["openai"], "private func openStream(")
+    capture_call = "let consumption = try await Self.captureNativeBalanceRequest("
+    stream_open = "(session, byteStream, response, trace) = try await openStream(request)"
+    finish_call = "await Self.finishNativeBalanceRequest(consumption)"
+    pump_finish = "await Self.finishNativeBalanceRequest(nativeConsumption)"
     chat_builder = method(s["openai"], "private func buildChatCompletionsRequest(")
     responses_builder = method(s["openai"], "private func buildResponsesAPIRequest(")
     wb_factory = method(s["factory"], "static func makeWorkBuddyProvider(")
@@ -433,15 +438,27 @@ def contracts(p, s):
             for value in (chat_builder, responses_builder))
             and "let nativeContext = nativeBalanceContext" in raw
             and "quotaCredentialStamp = acquired.stamp" in raw,
-        "transport.capture-before-real-send": ordered(raw, "let consumption = try await Self.captureNativeBalanceRequest(", "session.bytes(for:")
-            and ordered(stream, "let consumption = try await Self.captureNativeBalanceRequest(", "session.bytes(for:")
-            and ordered(nonstream, "let consumption = try await Self.captureNativeBalanceRequest(", "URLSession.shared.data(for:")
+        "transport.capture-before-real-send": all(ordered(value, capture_call, stream_open) for value in (raw, stream))
+            and ordered(opener, "let session = makeStreamingSession(", "try await session.bytes(for: request, delegate: trace)",
+                "return (session, bytes, response, trace)")
+            and ordered(nonstream, capture_call, "try await NetworkSessionFactory.plain(tag: networkTag).data(for: prepared.request)")
             and "NativeBalanceRefreshCoordinator.shared.captureRequest(" in capture,
-        "transport.stream-producer-owns-finish": "nativeConsumption: consumption" in raw + stream
-            and ordered(lines, "let task = Task", "for try await line in bytes.lines", "await Self.finishNativeBalanceRequest(nativeConsumption)")
-            and "continuation.onTermination" in lines and "task.cancel()" in lines,
-        "transport.errors-retries-unconditional-finish": all(value.count("await Self.finishNativeBalanceRequest(consumption)") >= minimum
-            for value, minimum in ((raw, 4), (stream, 4), (nonstream, 2)))
+        "transport.stream-producer-owns-finish": all(ordered(value,
+                "let dataTask = byteStream.task", "Self.responseLines(byteStream,", "nativeConsumption: consumption, continuation: ",
+                "continuation.onTermination", "LLMCancelGate.shared.enqueue(", "afterHandshakeOf: dataTask)",
+                "dataTask.cancel()", "session.finishTasksAndInvalidate()")
+            and "finishNativeBalanceRequest" not in value.partition("let dataTask = byteStream.task")[2]
+            for value in (raw, stream))
+            and ordered(lines, "Task {", "for try await line in bytes.lines", "continuation.finish(throwing: translationError ?? error)", pump_finish)
+            and lines.count(pump_finish) == 1 and "continuation.onTermination" not in lines,
+        # openStream owns session setup; callers still finish open failures,
+        # failed error-body reads and completed HTTP errors before any retry.
+        "transport.errors-retries-unconditional-finish": all(value.count(finish_call) == 3
+            and ordered(value, stream_open, "catch {", finish_call, "throw error", "for try await line in byteStream.lines",
+                "catch {", finish_call, "throw error", finish_call, "if statusCode == 401", "retryUnauthorized: false")
+            for value in (raw, stream))
+            and ordered(nonstream, ".data(for: prepared.request)", "catch {", finish_call, "throw error", finish_call)
+            and nonstream.count(finish_call) == 2
             and "MainActor.run" in transport_finish and "Task.isCancelled" not in transport_finish
             and "NativeBalanceRefreshCoordinator.shared.requestFinished(consumption)" in transport_finish,
         "project.registered": s["project"].count("NativeBalanceRefreshCoordinator.swift") >= 4,

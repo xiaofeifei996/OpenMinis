@@ -159,23 +159,22 @@ class DiagnosticsTests(unittest.TestCase):
         # [T-raccoon-risk-control] The Raccoon-only branches must stay gated on
         # `isRaccoonProvider`; every other provider keeps the legacy mapping.
         self.assertEqual(OPENAI.count('throw mapHTTPError('), 5)
-        self.assertIn('func mapHTTPError(statusCode: Int, body: String)', MAPPER)
+        self.assertIn('func mapHTTPError(statusCode: Int, body: String, response: URLResponse? = nil)', MAPPER)
+        self.assertEqual(OPENAI.count('body: errorBody, response: response)'), 2)
         self.assertNotIn('header', MAPPER.lower())
-        # Auth failures must not collapse into rate limiting, regardless of
-        # provider. Only the 429 branch may enter the Raccoon diagnostic path.
         self.assertIn('if statusCode == 401 || statusCode == 403 { return .invalidAPIKey(', MAPPER)
-        self.assertIn('if statusCode == 429 {\n            if isRaccoonProvider {', MAPPER)
-        self.assertIn('return .raccoonRateLimited(code: Self.raccoonRateLimitCode(from: body))', MAPPER)
-        self.assertIn('            return .rateLimited', MAPPER)
-        legacy = MAPPER.split('return .rateLimited', 1)[1]
-        self.assertNotIn('raccoon', legacy.split('// Transient server errors', 1)[0].lower())
-        # Removing the two Raccoon-only guards restores the legacy branch shape.
-        stripped = MAPPER
-        start = stripped.index('            if isRaccoonProvider {')
-        end = stripped.index('            return .rateLimited', start)
-        stripped = stripped[:start] + stripped[end:]
-        self.assertIn('if statusCode == 429 {\n            return .rateLimited\n        }', stripped)
-        self.assertNotIn('raccoon', stripped.lower())
+        gate = 'if statusCode == 429, isRaccoonProvider {'
+        legacy = 'if statusCode == 429 { return .rateLimited(.from(response: response, body: body)) }'
+        self.assertEqual(MAPPER.count(gate), 1)
+        self.assertEqual(MAPPER.count(legacy), 1)
+        before, branch = MAPPER.split(gate)
+        branch, after = branch.split('\n        }', 1)
+        self.assertIn('return .invalidAPIKey(', before)
+        self.assertTrue(after.lstrip().startswith(legacy))
+        self.assertNotIn('raccoon', (before + after).lower())
+        self.assertEqual(MAPPER.count('return .rateLimited'), 1)
+        self.assertNotRegex(branch, r'response|\.from\(|logger\.|print\(')
+        self.assertTrue(branch.rstrip().endswith('return .raccoonRateLimited(code: Self.raccoonRateLimitCode(from: body))'))
 
     def test_03_provider_route(self):
         self.assertEqual(FACTORY.count('provider.isRaccoonProvider = true'), 1)
@@ -197,7 +196,11 @@ class DiagnosticsTests(unittest.TestCase):
         self.assertRegex(retry, r'case [^:]*\.raccoonRateLimited[^:]*:\s+return false')
         fallback = ERROR.split('var isFallbackable:', 1)[1].split('var httpStatusCode:', 1)[0]
         self.assertRegex(fallback, r'\.raccoonRateLimited[^:]*:\s*(//[^\n]*\n\s*)*return true')
-        self.assertEqual(ERROR.count('switch self {'), 4)
+        self.assertEqual(ERROR.count('switch self {'), 5)
+        cause = ERROR.split('var causeText:', 1)[1].split('\n    }', 1)[0]
+        self.assertIn('switch self {', cause)
+        self.assertIn('default: return errorDescription', cause)
+        self.assertNotIn('.raccoonRateLimited', cause)
         self.assertEqual(ERROR.count('case .raccoonRateLimited(let code):'), 1)
         self.assertEqual(swift_contract_tokens(segment_source(COMPACT)),
                          swift_contract_tokens(SEGMENT_CONTRACT),
@@ -246,7 +249,11 @@ class DiagnosticsTests(unittest.TestCase):
         old_openai = OLD['src/ios/Providers/OpenAI/OpenAIProvider.swift']
         old_mapper = old_openai[old_openai.index('    func mapHTTPError('):old_openai.rfind('\n}')]
         segment = segment_source(COMPACT)
-        code += 'final class LegacyProbe {\n' + old_mapper + '\n}\n'
+        # Keep the historical unit case and its mapper together, rather than
+        # compiling `.rateLimited` against the new associated-value case.
+        old_error = OLD['src/ios/Providers/LLMError.swift'].replace('LLMError', 'LegacyError')
+        code += '\nfunc AppLocalized(_ key: String, comment: String) -> String { key }\n'
+        code += old_error + '\nfinal class LegacyProbe {\n' + old_mapper.replace('LLMError', 'LegacyError') + '\n}\n'
         code += 'enum CompactionProbe {\n' + segment + '\n}\n'
         code += 'let cases: [(String, Int?)] = [\n' + cases + '\n]\nlet p = Probe()\n'
         code += '''for (body, expected) in cases {
@@ -269,7 +276,13 @@ for raccoon in [false, true] {
             let actual = p.mapHTTPError(statusCode: status, body: body)
             if !(raccoon && status == 429) {
                 let expected = legacy.mapHTTPError(statusCode: status, body: body)
-                precondition(actual.errorDescription == expected.errorDescription)
+                if status == 429 {
+                    guard case .rateLimited = expected, case .rateLimited(let info) = actual else { fatalError("legacy throttle") }
+                    precondition(info == RateLimitInfo.from(response: nil, body: body))
+                    precondition(actual.errorDescription == expected.errorDescription! + " (HTTP 429" + (info.detail.map { ": " + $0 } ?? "") + ")")
+                } else {
+                    precondition(actual.errorDescription == expected.errorDescription)
+                }
                 precondition(actual.isRetryable == expected.isRetryable)
                 precondition(actual.isFallbackable == expected.isFallbackable)
                 precondition(actual.httpStatusCode == expected.httpStatusCode)
@@ -322,8 +335,9 @@ print("Swift fixtures passed: \\(cases.count) parser/privacy cases, \\(checks) p
                              'test_04_error_contract_and_switches'))
         for name, key, before, after, method in [
             ('auth-is-not-throttle', 'MAPPER', 'return .invalidAPIKey(', 'return .rateLimited(', 'test_02_http_and_sse_isolation'),
-            ('provider-gate-required', 'MAPPER', 'if isRaccoonProvider {', 'if true {', 'test_02_http_and_sse_isolation'),
-            ('429-only', 'MAPPER', 'if statusCode == 429 {', 'if statusCode == 403 {', 'test_02_http_and_sse_isolation'),
+            ('provider-gate-required', 'MAPPER', 'if statusCode == 429, isRaccoonProvider {', 'if statusCode == 429 {', 'test_02_http_and_sse_isolation'),
+            ('429-only', 'MAPPER', 'if statusCode == 429,', 'if statusCode == 403,', 'test_02_http_and_sse_isolation'),
+            ('legacy-status', 'MAPPER', 'if statusCode == 429 {', 'if statusCode == 403 {', 'test_02_http_and_sse_isolation'),
             ('legacy-still-throttle', 'MAPPER', 'return .rateLimited', 'return .invalidAPIKey', 'test_02_http_and_sse_isolation'),
             ('raccoon-still-typed', 'MAPPER', 'return .raccoonRateLimited(', 'return .invalidAPIKey(', 'test_02_http_and_sse_isolation'),
             ('factory-gate-required', 'FACTORY', 'provider.isRaccoonProvider = true', 'provider.isRaccoonProvider = false', 'test_03_provider_route'),

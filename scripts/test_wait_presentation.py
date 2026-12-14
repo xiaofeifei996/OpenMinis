@@ -12,8 +12,9 @@ for path in ['Views/Chat/ChatMessageViews.swift', 'Agent/MessageList/CollectionV
     text = read(path)
     assert 'TypingIndicator(startedAt: message.modelWaitStartedAt' in text
     assert 'phase: message.modelWaitPhase' in text
-responses = read('Providers/OpenAI/OpenAIAgentProvider.swift').split('case "response.completed":', 1)[1].split('default:', 1)[0]
-assert responses.index('continuation.yield(.usage(u))') < responses.index('continuation.finish()')
+# The first response.completed case is diagnostics only; verify the event handler.
+responses = read('Providers/OpenAI/OpenAIAgentProvider.swift').rsplit('case "response.completed":', 1)[1].split('default:', 1)[0]
+assert responses.index('continuation.yield(.usage(LLMUsage(UsageWire.normalize(usage, protocol: .openAIResponses))))') < responses.index('continuation.finish()')
 assert responses.index('functionCalls.flush(') < responses.index('continuation.finish()')
 assert 'continuation.finish()\n                            return' in responses
 anthropic = read('Providers/Anthropic/AnthropicAgentProvider.swift').split('case .messageStop:', 1)[1].split('catch', 1)[0]
@@ -42,6 +43,11 @@ print("PASS: wait phase resets on real content/stop and restarts next round")
 ''')
     subprocess.run(['swiftc', str(src), '-o', str(exe)], check=True, timeout=60)
     subprocess.run([str(exe)], check=True, timeout=10)
-    src.write_text('import SwiftUI\nenum ChatColors { static let tertiaryText = Color.gray }\n' + indicator)
+    src.write_text('''import SwiftUI
+import Combine
+enum ChatColors { static let tertiaryText = Color.gray }
+enum SoulDiag { static func nameForUI(_ site: String, trimmed: Bool) -> String { "Test" } }
+extension Notification.Name { static let soulMdChanged = Self("soulMdChanged") }
+''' + indicator)
     subprocess.run(['swiftc', '-typecheck', str(src)], check=True, timeout=60)
     print('PASS: production waiting indicator SwiftUI typecheck')

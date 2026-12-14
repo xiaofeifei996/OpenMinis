@@ -25,6 +25,7 @@ on:
       - fix/native-balance-live-refresh-20261207
       - fix/auto-compact-picker-performance-20261207
       - fix/unified-native-latency-20261212
+      - upgrade/ios-1.16-20261214
   pull_request:
     branches:
       - main
@@ -62,6 +63,9 @@ jobs:
         run: |
           xcodebuild -version
           swift --version
+
+      - name: Test SQLite message round trips and old backups
+        run: python3 scripts/test_chatstore_turn_sent.py
 
       - name: Test tool trace compatibility with actual Swift
         timeout-minutes: 10

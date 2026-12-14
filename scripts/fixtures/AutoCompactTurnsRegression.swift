@@ -5,6 +5,8 @@ import CryptoKit
 
 /*@@POLICY@@*/
 /*@@TOKEN_POLICY@@*/
+/*@@RATE_LIMIT@@*/
+/*@@WIRE_IDS@@*/
 /*@@ERROR@@*/
 /*@@PREFLIGHT@@*/
 /*@@CANCEL_CHECK@@*/
@@ -61,6 +63,9 @@ struct SSEProduction {
 
 enum CacheProduction {
     /*@@CACHE_ALLOW@@*/
+    /*@@CACHE_AZURE@@*/
+    /*@@CACHE_GATE@@*/
+    /*@@CACHE_KEY@@*/
     /*@@CACHE_DERIVE@@*/
     /*@@CACHE_HASH@@*/
     static func key(_ messages: [AgentMessage]) -> String {
@@ -247,7 +252,20 @@ func run() {
     expect(CacheProduction.key([toolsOnly]) == CacheProduction.key([toolsOnly, reply("post")]), "no-text structural cache stable")
     expect(CacheProduction.shouldSendPromptCacheKey(for: OpenAIProvider()), "official allowlist preserved")
     expect(!CacheProduction.shouldSendPromptCacheKey(for: OpenAIProvider(customBaseURL: "https://invalid.example")), "plain custom endpoint omits key")
-    expect(!CacheProduction.shouldSendPromptCacheKey(for: OpenAIProvider(isAzure: true)), "Azure omits key")
+    expect(!CacheProduction.shouldSendPromptCacheKey(for: OpenAIProvider(isAzure: true)), "base allowlist excludes Azure")
+    let azure = OpenAIProvider(isAzure: true)
+    let custom = OpenAIProvider(customBaseURL: "https://invalid.example")
+    for id in ["gpt-5.5", "deployment", "gpt-5.6", "vendor/GPT-6.1-sol"] {
+        let shared = id == "gpt-5.6" || id == "vendor/GPT-6.1-sol"
+        expect(CacheProduction.sendsPromptCacheKey(for: azure, modelId: id) == shared, "Azure gate \(id)")
+        expect(!CacheProduction.sendsPromptCacheKey(for: custom, modelId: id), "custom gate \(id)")
+        expect(CacheProduction.sendsPromptCacheKey(for: OpenAIProvider(), modelId: id), "official gate \(id)")
+        expect(CacheProduction.promptCacheKey(for: OpenAIProvider(), modelId: id, systemPrompt: "s", messages: [first]) == base, "official conversation key \(id)")
+    }
+    let prefix = CacheProduction.promptCacheKey(for: azure, modelId: "gpt-5.6", systemPrompt: "s", messages: [first])
+    expect(prefix == CacheProduction.promptCacheKey(for: azure, modelId: "gpt-5.6", systemPrompt: "s", messages: [compacted]), "Azure shares system prefix")
+    expect(prefix != CacheProduction.promptCacheKey(for: azure, modelId: "gpt-5.6", systemPrompt: "other", messages: [first]), "Azure separates prompts")
+    expect(prefix != CacheProduction.promptCacheKey(for: azure, modelId: "gpt-6", systemPrompt: "s", messages: [first]), "Azure separates models")
     expect(CacheProduction.shouldSendPromptCacheKey(for: OpenAIProvider(customBaseURL: "https://invalid.example", forceResponsesAPI: true)), "explicit Responses relay allowlist")
     print("RUNTIME: \(checks - failures)/\(checks) assertions passed")
 }

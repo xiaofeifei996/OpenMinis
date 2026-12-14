@@ -10,15 +10,13 @@ func model(_ id: String) -> LLMModel {
     LLMModel(id: id, displayName: "API \(id)", provider: "offline", contextWindow: 200_000)
 }
 func entry(_ id: String, instance: String = "trae", custom: Bool = false,
-           overrides: ModelOverrides = ModelOverrides(), hidden: Bool = false,
-           absent: Date? = nil) -> ModelEntry {
+           overrides: ModelOverrides = ModelOverrides(), hidden: Bool = false) -> ModelEntry {
     ModelEntry(uuid: "uuid-\(instance)-\(id)", providerInstanceId: instance, model: model(id),
                overrides: overrides, isCustom: custom, isHidden: hidden,
-               userModifiedAt: overrides.isEmpty ? nil : Date(timeIntervalSince1970: 1234),
-               absentSince: absent)
+               userModifiedAt: overrides.isEmpty ? nil : Date(timeIntervalSince1970: 1234))
 }
-func makeStore(_ entries: [ModelEntry]) -> ProviderConfigStore {
-    ProviderConfigStore(ProviderConfig(instances: [ProviderInstance(id: "trae")], modelEntries: entries))
+func makeStore(_ entries: [ModelEntry], instance: ProviderInstance = ProviderInstance(id: "trae")) -> ProviderConfigStore {
+    ProviderConfigStore(ProviderConfig(instances: [instance], modelEntries: entries))
 }
 func find(_ store: ProviderConfigStore, _ id: String) -> ModelEntry? {
     store.config.modelEntries.first { $0.baseModel.id == id && $0.providerInstanceId == "trae" }
@@ -30,19 +28,25 @@ func find(_ store: ProviderConfigStore, _ id: String) -> ModelEntry? {
         let previous = (0..<33).map { entry("stale-\($0)") }
         let fresh = [model("auto"), model("current-a"), model("current-b")]
         let store = makeStore(previous)
-        let diff = store.replaceEntries(for: "trae", models: fresh, authoritativeCatalog: true)
+        let diff = store.replaceEntries(for: "trae", models: fresh, authority: .complete)
         check("33 untouched discoveries converge immediately to the returned catalog, no count constant",
               store.config.modelEntries.map(\.baseModel.id) == fresh.map(\.id))
-        check("authoritative diff counts immediate removals", diff.removed == 33 && diff.unlisted == 0 && diff.total == fresh.count)
-        check("catalog maintenance does not create deletion tombstones", store.config.deletedModelEntries == ["already-deleted"])
+        check("complete catalog immediate diff", diff == ModelListDiff(total: fresh.count, added: fresh.count, removed: 33))
+        let expectedRemoved = Set(previous.map(\.id))
+        check("only deleted entries tombstoned; unrelated tombstone retained",
+              Set(store.config.deletedModelEntries.map(\.id)) == expectedRemoved.union(["already-deleted"])
+              && store.config.deletedModelEntries.count == expectedRemoved.count + 1)
+        check("sync sees exactly the deleted discoveries", ProviderConfigStore.deleted == previous)
         check("one coherent save", store.saveCount == 1)
-        let repeatDiff = store.replaceEntries(for: "trae", models: fresh, authoritativeCatalog: true)
+        let repeatDiff = store.replaceEntries(for: "trae", models: fresh, authority: .complete)
         check("identical official catalog is idempotent", repeatDiff.added == 0 && repeatDiff.removed == 0 && store.config.modelEntries.count == fresh.count)
 
+        check("no additional sync deletes on repeat", ProviderConfigStore.deleted == previous)
+        ProviderConfigStore.deleted = []
         let marked = entry("modified", overrides: ModelOverrides(displayName: "Mine", maxOutputTokens: 81,
                                                                  contextWindow: 999, supportsReasoning: false,
-                                                                 temperature: 0.2, customHeaders: [:]), absent: old)
-        let hidden = entry("hidden", hidden: true, absent: old)
+                                                                 temperature: 0.2, customHeaders: [:]))
+        let hidden = entry("hidden", hidden: true)
         let groupKey = entry("group-key"), groupUUID = entry("group-uuid")
         let groupAlias = entry("group-alias"), groupColon = entry("group-colon")
         let loopKey = entry("loop-key"), loopUUID = entry("loop-uuid"), loopAlias = entry("loop-alias")
@@ -50,13 +54,14 @@ func find(_ store: ProviderConfigStore, _ id: String) -> ModelEntry? {
         let subKey = entry("sub-key"), subUUID = entry("sub-uuid")
         let resolvedMain = entry("resolved-main"), resolvedSub = entry("resolved-sub")
         let matchedCustom = entry("matched-custom", custom: true,
-                                  overrides: ModelOverrides(displayName: "Custom title", topP: 0.8), absent: old)
+                                  overrides: ModelOverrides(displayName: "Custom title", topP: 0.8))
         let missingCustom = entry("missing-custom", custom: true)
         let protected = [marked, hidden, groupKey, groupUUID, groupAlias, groupColon,
                          loopKey, loopUUID, loopAlias, mainKey, mainUUID, subKey, subUUID,
                          resolvedMain, resolvedSub, matchedCustom, missingCustom]
         let other = entry("other-provider", instance: "other")
         let guarded = makeStore(protected + [entry("discard"), other])
+        guarded.config.deletedModelEntries.append(ProviderConfigTombstone(id: mainKey.id, deletedAt: old))
         guarded.config.modelGroups = [
             ModelGroup(name: "second", memberEntryIds: [groupUUID.uuid, groupKey.id, "peer-uuid", groupColon.legacyColonCompositeKey, groupUUID.uuid],
                        removedMembers: ["gone": old], addedMembers: [groupUUID.uuid: old]),
@@ -77,61 +82,59 @@ func find(_ store: ProviderConfigStore, _ id: String) -> ModelEntry? {
         let bindingsBefore = guarded.config.sessionBindings
         let incoming = [model("matched-custom"), model("brand-new")]
         GroupOrderLog.calls = 0
-        let guardedDiff = guarded.replaceEntries(for: "trae", models: incoming, authoritativeCatalog: true)
+        let guardedDiff = guarded.replaceEntries(for: "trae", models: incoming, authority: .complete)
         for original in protected {
             let kept = find(guarded, original.baseModel.id)
             check("protect \(original.baseModel.id)", kept != nil && kept?.uuid == original.uuid
                 && kept?.overrides == original.overrides && kept?.isCustom == original.isCustom
                 && kept?.isHidden == original.isHidden && kept?.userModifiedAt == original.userModifiedAt)
-            if !original.isCustom {
-                check("missing protected catalog entry is unavailable: \(original.baseModel.id)", kept?.absentSince != nil)
-            }
         }
-        check("old modified/hidden entries never expire in authority mode",
-              find(guarded, "modified")?.absentSince == old && find(guarded, "hidden")?.absentSince == old)
-        check("matched custom identity retained and absence cleared", find(guarded, "matched-custom")?.isCustom == true
-              && find(guarded, "matched-custom")?.absentSince == nil)
-        check("missing custom is not newly marked unavailable", find(guarded, "missing-custom")?.absentSince == nil)
+        check("preserved set includes no duplicates", guarded.config.modelEntries.count == protected.count + 2)
+        check("missing custom unchanged", find(guarded, "missing-custom") == missingCustom)
         check("unprotected missing automatic entry removed", find(guarded, "discard") == nil)
         check("other provider untouched", guarded.config.modelEntries.contains(other))
         check("group order, member spellings, duplicates and membership tombstones unchanged", guarded.config.modelGroups == groupsBefore)
         check("AgentLoop order, duplicates and raw references unchanged", guarded.config.agentLoopModelEntryIds == loopBefore)
         check("primary/sub direct/group session bindings unchanged", guarded.config.sessionBindings == bindingsBefore)
-        check("no group prune event or deletion tombstone", GroupOrderLog.calls == 0
-              && guarded.config.deletedModelEntries == ["already-deleted"])
-        check("diff separates protected missing entries from actual removals",
-              guardedDiff.removed == 1 && guardedDiff.unlisted == protected.filter { !$0.isCustom }.count)
-        let firstAbsence = find(guarded, "main-key")?.absentSince
-        _ = guarded.replaceEntries(for: "trae", models: incoming, authoritativeCatalog: true)
-        check("repeated missing retains the original absence timestamp", find(guarded, "main-key")?.absentSince == firstAbsence)
-        _ = guarded.replaceEntries(for: "trae", models: incoming + [model("main-key")], authoritativeCatalog: true)
-        check("returning protected model clears absence", find(guarded, "main-key")?.absentSince == nil)
+        let discarded = entry("discard")
+        check("no group prune; tombstones reflect only missing unprotected entries", GroupOrderLog.calls == 0
+              && Set(guarded.config.deletedModelEntries.map(\.id)) == ["already-deleted", discarded.id]
+              && ProviderConfigStore.deleted == [discarded])
+        check("only one actual removal", guardedDiff == ModelListDiff(total: 2, added: 1, removed: 1))
+        let priorIds = guarded.config.modelEntries.map(\.uuid)
+        let unchanged = guarded.replaceEntries(for: "trae", models: incoming, authority: .complete)
+        check("protected refresh idempotent", unchanged.added == 0 && unchanged.removed == 0
+              && guarded.config.modelEntries.map(\.uuid) == priorIds && ProviderConfigStore.deleted == [discarded])
+        var restored = model("main-key")
+        restored.contextWindow = 199999
+        _ = guarded.replaceEntries(for: "trae", models: incoming + [restored], authority: .complete)
+        check("return updates protected model once and preserves identity",
+              find(guarded, "main-key")?.uuid == mainKey.uuid && find(guarded, "main-key")?.baseModel == restored
+              && guarded.config.modelEntries.filter { $0.id == mainKey.id }.count == 1)
 
-        let ordinary = makeStore([entry("recent"), entry("expired", absent: old),
-                                  entry("matched-custom", custom: true)])
+        let ordinary = makeStore([entry("recent"), entry("other-missing"), matchedCustom])
         let ordinaryDiff = ordinary.replaceEntries(for: "trae", models: [model("matched-custom")])
-        check("default remains non-authoritative: recent automatic miss kept for grace",
-              find(ordinary, "recent")?.absentSince != nil && ordinaryDiff.unlisted == 1)
-        check("default still expires old absence", find(ordinary, "expired") == nil && ordinaryDiff.removed == 1)
-        check("default retains old custom-to-catalog conversion", find(ordinary, "matched-custom")?.isCustom == false)
-        let emptyStore = makeStore([entry("automatic"), entry("custom", custom: true), hidden])
-        _ = emptyStore.replaceEntries(for: "trae", models: [], authoritativeCatalog: true)
-        check("valid empty authoritative catalog removes only automatic unprotected rows",
-              find(emptyStore, "automatic") == nil && find(emptyStore, "custom") != nil && find(emptyStore, "hidden") != nil)
+        check("partial retains every absent automatic row", ordinaryDiff.removed == 0
+              && find(ordinary, "recent") != nil && find(ordinary, "other-missing") != nil)
+        check("partial retains custom settings and identity", find(ordinary, "matched-custom") == matchedCustom)
+        let emptyStore = makeStore([entry("automatic"), missingCustom, hidden])
+        let beforeEmpty = emptyStore.config.modelEntries
+        let emptyDiff = emptyStore.replaceEntries(for: "trae", models: [], authority: .complete)
+        check("raw empty list never grants deletion authority", emptyDiff.removed == 0 && beforeEmpty == emptyStore.config.modelEntries)
         let duplicateStore = makeStore([entry("same", custom: true)])
-        let duplicateDiff = duplicateStore.replaceEntries(for: "trae", models: [model("same"), model("same")], authoritativeCatalog: true)
+        let duplicateDiff = duplicateStore.replaceEntries(for: "trae", models: [model("same"), model("same")], authority: .complete)
         check("duplicate incoming ids remain deduplicated", duplicateDiff.total == 1 && duplicateStore.config.modelEntries.count == 1)
         check("deduplicated match keeps prior UUID/custom", find(duplicateStore, "same")?.uuid == "uuid-trae-same"
               && find(duplicateStore, "same")?.isCustom == true)
-        let voice = entry("voice", absent: old)
+        let voice = entry("voice")
         VoiceProviderTemplate.mock = VoiceProviderTemplate(mockModels: [LLMModel(
             id: "voice", displayName: "voice", provider: "offline", modalityOverride: .audioOutput)])
         let ordinaryVoice = makeStore([voice])
         _ = ordinaryVoice.replaceEntries(for: "trae", models: [])
-        check("ordinary providers still retain expired voice template seeds", find(ordinaryVoice, "voice") != nil)
+        check("partial refresh retains voice template seeds", find(ordinaryVoice, "voice") != nil)
         let officialVoice = makeStore([voice])
-        _ = officialVoice.replaceEntries(for: "trae", models: [], authoritativeCatalog: true)
-        check("voice template cannot resurrect unprotected authoritative miss", find(officialVoice, "voice") == nil)
+        _ = officialVoice.replaceEntries(for: "trae", models: fresh, authority: .complete)
+        check("complete refresh protects existing voice template seeds", find(officialVoice, "voice") == voice)
         VoiceProviderTemplate.mock = nil
 
         enum OfflineFailure: Error { case directoryFailed }
@@ -141,46 +144,56 @@ func find(_ store: ProviderConfigStore, _ id: String) -> ModelEntry? {
             ModelsDevAPI.catalog = [model("wrong-public-id")]
             ModelsDevAPI.builtIn = [model("wrong-builtin-id")]
             ModelsDevAPI.calls = 0
-            ProviderConfigStore.fetched = .success([])
+            TraeAPI.usePicker = true
             do {
-                let empty = try await ProviderConfigStore.fetchModelsWithFallback(instance)
-                check("legal empty Trae fetch succeeds as API", empty.source == "api" && empty.models.isEmpty && empty.vendorError == nil)
+                let empty = try await ProviderConfigStore.fetchModelsWithFallback(instance, localEntryCount: previous.count)
+                check("legal empty Trae fetch maps to Auto", empty.source == "api" && empty.authority == .complete
+                      && empty.models.map(\.id) == [TraeAPI.defaultModel] && empty.vendorError == nil)
             } catch { check("legal empty Trae fetch must not throw", false) }
-            check("legal empty never probes models.dev", ModelsDevAPI.calls == 0)
+            TraeAPI.usePicker = false
+            let failed = makeStore([entry("keep")], instance: instance)
+            let before = failed.config.modelEntries
+            ProviderConfigStore.fetched = .success(FetchedModelList(models: []))
+            let unexpectedEmpty = await failed.refreshModels(for: instance)
+            check("unvalidated empty Trae fetch never replaces the list", unexpectedEmpty.source == .kept
+                  && failed.config.modelEntries == before && failed.saveCount == 0)
+            check("empty never probes models.dev", ModelsDevAPI.calls == 0)
             ProviderConfigStore.fetched = .failure(OfflineFailure.directoryFailed)
             do {
-                _ = try await ProviderConfigStore.fetchModelsWithFallback(instance)
+                _ = try await ProviderConfigStore.fetchModelsWithFallback(instance, localEntryCount: 0)
                 check("failed Trae fetch must throw, not fallback", false)
             } catch { check("failed Trae fetch throws original failure", error is OfflineFailure) }
-            check("failed Trae fetch never probes models.dev", ModelsDevAPI.calls == 0)
-            let failed = makeStore([entry("keep", absent: old)])
-            let before = failed.config.modelEntries
             let keptOutcome = await failed.refreshModels(for: instance)
-            check("failed Trae refresh keeps entries and absence without save",
+            check("failed Trae refresh keeps entries without save",
                   keptOutcome.source == .kept && failed.config.modelEntries == before && failed.saveCount == 0)
-            ProviderConfigStore.fetched = .success([model("api-official")])
-            let success = makeStore(previous)
+            check("failed Trae fetch never probes models.dev", ModelsDevAPI.calls == 0)
+            ProviderConfigStore.fetched = .success(FetchedModelList(models: [model("api-official")]))
+            let success = makeStore(previous + [hidden], instance: instance)
             let outcome = await success.refreshModels(for: instance)
-            check("successful Trae API refresh actually opts into authority",
+            check("Trae API honors authority and hidden rows on each site",
                   outcome.source == .vendor && outcome.diff.removed == previous.count
-                  && success.config.modelEntries.map(\.baseModel.id) == ["api-official"])
+                  && success.config.modelEntries.map(\.baseModel.id) == ["api-official", "hidden"])
         }
         var openAI = ProviderInstance(id: "trae")
         openAI.providerType = .openAI
-        ProviderConfigStore.fetched = .success([model("api-openai")])
-        let normalAPI = makeStore([entry("ordinary-old")])
-        let normalOutcome = await normalAPI.refreshModels(for: openAI)
-        check("non-Trae successful API is not authoritative", normalOutcome.source == .vendor
-              && normalOutcome.diff.removed == 0 && find(normalAPI, "ordinary-old")?.absentSince != nil)
-        ProviderConfigStore.fetched = .success([])
-        do {
-            let result = try await ProviderConfigStore.fetchModelsWithFallback(openAI)
-            check("non-Trae empty still falls back to models.dev", result.source == "models.dev" && result.models.map(\.id) == ["wrong-public-id"])
-        } catch { check("non-Trae catalog fallback should succeed", false) }
-        let normalFallback = makeStore([entry("fallback-old")])
+        for complete in [true, false] {
+            ProviderConfigStore.fetched = .success(FetchedModelList(models: [model("api-openai")], kind: .vendor(complete: complete)))
+            let normalAPI = makeStore([entry("ordinary-old")], instance: openAI)
+            let outcome = await normalAPI.refreshModels(for: openAI)
+            check("ordinary API uses vendor completeness: \(complete)", outcome.source == .vendor
+                  && outcome.listIncomplete == !complete && outcome.diff.removed == (complete ? 1 : 0)
+                  && (find(normalAPI, "ordinary-old") == nil) == complete && find(normalAPI, "api-openai") != nil)
+        }
+        ProviderConfigStore.fetched = .success(FetchedModelList(models: []))
+        let normalFallback = makeStore([entry("fallback-old")], instance: openAI)
         let fallbackOutcome = await normalFallback.refreshModels(for: openAI)
-        check("fallback does not opt into authority", fallbackOutcome.source == .modelsDev
-              && fallbackOutcome.diff.removed == 0 && find(normalFallback, "fallback-old")?.absentSince != nil)
+        check("existing local entries beat catalog fallback", fallbackOutcome.source == .kept && ModelsDevAPI.calls == 0
+              && normalFallback.saveCount == 0 && find(normalFallback, "fallback-old") != nil)
+        do {
+            let result = try await ProviderConfigStore.fetchModelsWithFallback(openAI, localEntryCount: 0)
+            check("ordinary empty instance permits non-destructive catalog fallback", result.source == "models.dev"
+                  && result.authority == .partial && result.models.map(\.id) == ["wrong-public-id"] && ModelsDevAPI.calls == 1)
+        } catch { check("ordinary catalog fallback should succeed", false) }
         print("\(checks) runtime checks; \(failures) failure(s)")
         exit(failures == 0 ? 0 : 1)
     }

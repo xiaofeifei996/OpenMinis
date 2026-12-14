@@ -52,11 +52,18 @@ refs = method("    static func protectedEntryReferencesForRefresh(")
 refresh = method("    func refreshModels(for instance:")
 fallback = method("    static func fetchModelsWithFallback(")
 trae = between(STORE, "        case (.trae, _), (.traeInternational, _):", "        case (.autoClaw, _):")
-check("authority option defaults OFF", "authoritativeCatalog: Bool = false" in merge)
-check("authority enabled only for Trae + successful API source",
-      'let authoritativeCatalog = result.source == "api"' in refresh
-      and '&& (instance.providerType == .trae || instance.providerType == .traeInternational)' in refresh
-      and "authoritativeCatalog: authoritativeCatalog" in refresh)
+rules = between(STORE, "// BEGIN ModelListReconcile", "// END ModelListReconcile")
+fetch_result = method("    struct ModelFetchResult {")
+check("authority defaults to partial on merge and fallback", 'authority: ModelListAuthority = .partial' in merge
+      and 'authority: ModelListAuthority = .partial' in fetch_result)
+check("only complete vendor responses can request deletion",
+      'case .vendor(let complete):' in fallback and 'authority: complete ? .complete : .partial' in fallback
+      and fallback.count('authority:') == 1 and 'authority: result.authority' in refresh
+      and 'localEntryCount: held' in refresh and 'var kind: Kind = .vendor(complete: true)' in rules)
+check("Trae protection requires complete authority and one of the two Trae sites",
+      'let authoritativeCatalog = authority == .complete' in merge
+      and '&& (instance.providerType == .trae || instance.providerType == .traeInternational)' in merge
+      and 'let isTraeCatalog = instance.providerType == .trae || instance.providerType == .traeInternational' in fallback)
 check("failed refresh does not replace/save",
       refresh.count("replaceEntries(") == 1 and "source: .kept" in refresh
       and "replaceEntries(" not in refresh.split("} catch {", 1)[1])
@@ -68,14 +75,16 @@ check("Auto still added in Store after validated directory",
       'if !models.contains(where: { TraeAPI.isAuto($0.id) })' in trae
       and "id: TraeAPI.defaultModel" in trae and 'displayName: "Auto"' in trae
       and trae.index("try await TraeAPI.pickerRoster") < trae.index('displayName: "Auto"'))
-check("Trae empty success bypasses public/built-in fallback",
-      "if !models.isEmpty || isTraeCatalog" in fallback
-      and fallback.index("if !models.isEmpty || isTraeCatalog") < fallback.index("ModelsDevAPI.fetchModels"))
+check("legal empty becomes Auto; unexpected empty fetch fails before catalog lookup",
+      'return FetchedModelList(models: models)' in trae
+      and fallback.index('if isTraeCatalog && list.models.isEmpty { throw TraeAPI.DirectoryError.unavailable }')
+      < fallback.index('if !list.models.isEmpty') < fallback.index('ModelsDevAPI.fetchModels'))
 check("Trae failure throws before fallback lookup",
       "if isTraeCatalog { throw error }" in fallback
       and fallback.index("if isTraeCatalog { throw error }") < fallback.index("ModelsDevAPI.fetchModels"))
 check("other provider fallback decision remains intact", "switch ModelRefreshFallback.decide(" in fallback
-      and "vendorThrew = true" in fallback and "ModelsDevAPI.enrichModels(instance.providerType.builtInModels)" in fallback)
+      and "vendorThrew = true" in fallback and "ModelsDevAPI.enrichModels(substituteBuiltIn(for: instance))" in fallback
+      and 'if localEntryCount > 0 { return .kept }' in STORE)
 check("collect every group/AgentLoop membership", "config.modelGroups.flatMap(\\.memberEntryIds)" in refs
       and "references.formUnion(config.agentLoopModelEntryIds)" in refs)
 check("collect primary AND child session selections", "include(binding.primarySource)" in refs
@@ -87,31 +96,30 @@ check("peer UUID migration aliases expanded", "legacyUuidToCompositeKey[referenc
 check("reference collection is read-only", ".remove" not in refs and "config." not in refs.split("return references", 1)[1])
 check("reference snapshot taken before replacing entries", merge.index("Self.protectedEntryReferencesForRefresh")
       < merge.index("config.modelEntries.removeAll"))
-check("matched custom identity preserved in authority mode only", "isCustom: authoritativeCatalog ? (prior?.isCustom ?? false) : false" in merge)
+check("matched custom identity preserved for both authorities", "isCustom: prior?.isCustom ?? false" in merge)
 check("all historical reference spellings protect an absent row", all(
       f"protectedReferences.contains(entry.{key})" in merge for key in ("compositeKey", "uuid", "legacyColonCompositeKey")))
 check("user-modified entries protected", "let isProtected = entry.isUserModified" in merge)
-check("authoritative protection precedes ordinary expiry", "if authoritativeCatalog {" in merge
-      and "} else if now.timeIntervalSince(since) > Self.modelAbsenceGracePeriod" in merge)
-check("first absence retained; catalog reappearance clears absence", "let since = entry.absentSince ?? now" in merge
-      and "kept.absentSince = since" in merge and "absentSince: nil" in merge)
-check("missing custom rows still preserved", "let remainingCustom = existing.filter { $0.isCustom" in merge
-      and "absentSince: entry.absentSince" in merge)
-check("authority cannot resurrect voice-template leftovers", "if !authoritativeCatalog,\n           let tpl = VoiceProviderTemplate.template" in merge)
+check("only complete nonempty lists may delete missing rows",
+      'guard authority == .complete, !listed.isEmpty else { return [] }' in rules
+      and 'ModelListReconcile.modelIdsToDelete(' in merge and 'authority: authority)' in merge)
+check("protected rows excluded before deletions",
+      merge.index('if authoritativeCatalog {') < merge.index('if isProtected { deletedModelIds.remove(entry.baseModel.id) }')
+      < merge.index('let unnamed = existing.filter'))
+check("preserve missing rows and replace returning rows without duplicates",
+      '!afterSet.contains($0.baseModel.id) && !deletedModelIds.contains($0.baseModel.id)' in merge
+      and 'config.modelEntries.append(contentsOf: keptEntries)' in merge and 'absentSince' not in merge)
+check("custom rows and existing voice seeds are never deleted",
+      '!$0.isCustom && !listed.contains($0.modelId) && !seeds.contains($0.modelId)' in rules
+      and 'seeds: Set(templateModalityById.keys)' in merge and 'guard entry.isCustom else { return entry }' in merge)
 check("authority cannot prune or reorder group/AgentLoop references", "if !authoritativeCatalog && !prunedEntryIds.isEmpty" in merge)
-check("no user-delete side effects or sync extras introduced", "removeEntry(" not in merge
-      and "recordTombstone(" not in merge and "markDirty(" not in merge and "extras" not in merge)
-check("runtime tests extract shipping methods rather than a parallel merge algorithm", "let absentCatalog" in merge
-      and "keptAbsent.append(kept)" in merge)
-print(f"{checks} static checks passed")
-
-compiler = shutil.which("swiftc")
-if args.static_only:
-    print("SKIP runtime: --static-only requested")
-    raise SystemExit(0)
-if not compiler:
-    print("SKIP runtime: swiftc is unavailable; Swift runtime tests were NOT run")
-    raise SystemExit(1 if args.require_runtime else 0)
+check("no explicit user deletion or unrelated extras", "removeEntry(" not in merge
+      and "markDirty(" not in merge and "extras" not in merge)
+check("only pruned IDs tombstoned, surviving IDs cleared",
+      'existingEntryIds.subtracting(survivingEntryIds)' in merge
+      and 'config.deletedModelEntries.removeAll { survivingEntryIds.contains($0.id) }' in merge
+      and 'Self.recordTombstone(in: &config.deletedModelEntries, ids: Array(prunedEntryIds))' in merge
+      and 'if !deletedEntries.isEmpty { Self.markEntriesDeleted(deletedEntries) }' in merge)
 
 support = (ROOT / "scripts/trae-store-tests/Support.swift").read_text()
 main = (ROOT / "scripts/trae-store-tests/main.swift").read_text()
@@ -120,10 +128,35 @@ llm = (IOS / "Providers/LLMTypes.swift").read_text()
 session_types = "enum SessionModelSource" + between(llm, "enum SessionModelSource", "// MARK: - Session Inference Config")
 outcomes = between(STORE, "// BEGIN ModelRefreshOutcome", "// END ModelRefreshOutcome")
 errors = "enum ModelRefreshError" + between(STORE, "enum ModelRefreshError", "// MARK: - Keychain Helper")
-methods = [method("    static func collapsingRepeatedEntries("), refs, merge,
-           method("    struct ModelFetchResult {"), fallback, refresh]
-program = (support + "\nextension ProviderConfigStore {\n" + "\n".join(methods) + "\n}\n" + entries + session_types
-           + outcomes + errors + main)
+def declaration(text, start, end="\n    }"):
+    if text.count(start) != 1:
+        raise AssertionError(f"non-unique declaration: {start}")
+    i = text.index(start)
+    return text[i:text.index(end, i) + len(end)]
+
+
+api = (IOS / 'Providers/Trae/TraeAPI.swift').read_text()
+trae_types = '\n'.join([declaration(api, '    static let defaultModel = ', '\n'),
+                        declaration(api, '    static func isAuto('), declaration(api, '    struct Entry:')])
+picker = trae[trae.index('            let roster = try await TraeAPI.pickerRoster'):]
+support = support.replace('__PICKER__', picker).replace('__TRAE_TYPES__', trae_types)
+tombstone = declaration(STORE, 'struct ProviderConfigTombstone:', '\n}')
+methods = [method('    private static func dictByIdLastWins<T>('), method('    static func recordTombstone('),
+           method('    static func collapsingRepeatedEntries('), refs, merge, fetch_result, fallback, refresh]
+program = '\n'.join([support, 'extension ProviderConfigStore {', *methods, '}', tombstone, entries,
+                     session_types, rules, outcomes, errors, main])
+check('runtime extracts each shipping method and the real Auto mapping once',
+      all(program.count(part) == 1 for part in [*methods, rules, picker, entries, session_types]))
+check('no unresolved placeholders or pre-migration fixture APIs', all(key not in program for key in
+      ['__PICKER__', '__TRAE_TYPES__', 'absentSince', 'authoritativeCatalog: true', '.unlisted']))
+print(f"{checks} static checks passed")
+compiler = shutil.which('swiftc')
+if args.static_only:
+    print('SKIP runtime: --static-only requested')
+    raise SystemExit(0)
+if not compiler:
+    print('Swift runtime tests NOT run: swiftc is unavailable')
+    raise SystemExit(1 if args.require_runtime else 0)
 with tempfile.TemporaryDirectory(prefix="trae-store-refresh-") as tmp:
     src, binary = Path(tmp) / "main.swift", Path(tmp) / "test"
     src.write_text(program)

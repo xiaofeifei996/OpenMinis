@@ -1,8 +1,9 @@
 import Foundation
 import _Concurrency
 
-// Production PUMP/PARSER/DIALECT are inserted byte-for-byte. Doubles only:
-// URLSession/AsyncBytes, balance sink, unrelated parser helpers and Task launcher.
+// Production PUMP/RAW/PARSER/DIALECT are inserted byte-for-byte. Doubles only:
+// URLSession/AsyncBytes, teardown gate, diagnostics, balance sink, parser helpers
+// and Task launcher.
 // The launcher runs REAL Swift tasks, records completion AFTER the entire closure
 // (including every finish await), and can gate the first producer before startup.
 // This is controlled iterator coverage, NOT Darwin URLSession acknowledgement.
@@ -117,6 +118,23 @@ final class URLSession: @unchecked Sendable {
         var lines: ControlledLines { ControlledLines(wire: task) }
     }
 }
+// The handshake is ready in this double. Execute only the actual gated body;
+// neither enqueue nor session invalidation synthesizes cancel or iterator EOF.
+struct LLMCancelGate: Sendable {
+    static let shared = LLMCancelGate()
+    func enqueue(_ source: String, afterHandshakeOf task: ControlledTransport, _ op: @escaping () -> Void) {
+        ProducerContext.$wire.withValue(task) { op() }
+    }
+}
+enum NetCancelLog {
+    enum Event { case streamCancelled }
+    static func note(_ event: Event, site: String) {}
+}
+struct ProbeTrace: Sendable {
+    var streamTrace: ProbeTrace? { self }
+    func bytes(_ line: String) {}
+    func markFirstLine() {}
+}
 struct ControlledLines: AsyncSequence, Sendable {
     typealias Element = String
     let wire: ControlledTransport
@@ -164,15 +182,18 @@ final class Provider: @unchecked Sendable {
     }
 /*@@PUMP@@*/
     func raw(_ wire: ControlledTransport, native: Bool = true) -> AsyncThrowingStream<String, Error> {
-        ProducerContext.$wire.withValue(wire) {
-            responseLines(URLSession.AsyncBytes(task: wire), session: URLSession(wire),
-                          translateTrae: streamTranslator != nil,
-                          nativeConsumption: native ? NativeBalanceConsumption(stamp: 41, wire: wire) : nil)
+        let byteStream = URLSession.AsyncBytes(task: wire)
+        let session = URLSession(wire), trace = ProbeTrace()
+        let isResponsesAPI = !usesChatCompletionsAPI
+        let consumption: NativeBalanceConsumption? = native ? NativeBalanceConsumption(stamp: 41, wire: wire) : nil
+        return ProducerContext.$wire.withValue(wire) {
+/*@@RAW@@*/
+            return lineStream
         }
     }
     func parsed(_ wire: ControlledTransport, native: Bool = true) -> AsyncThrowingStream<LLMStreamChunk, Error> {
         let byteStream = URLSession.AsyncBytes(task: wire)
-        let session = URLSession(wire)
+        let session = URLSession(wire), trace = ProbeTrace()
         let consumption: NativeBalanceConsumption? = native ? NativeBalanceConsumption(stamp: 41, wire: wire) : nil
         return ProducerContext.$wire.withValue(wire) {
 /*@@PARSER@@*/
@@ -240,12 +261,14 @@ func eventually(_ predicate: () -> Bool) async throws {
     }
     throw CheckFailure(description: "timed out waiting for controlled handshake")
 }
-func openPump(_ wire: ControlledTransport) async throws {
-    // All cancellation cleanup tasks have returned; only the blocked pump remains.
-    // Unlike Task.yield, this also waits for a finish-on-cancel mutant to execute.
+func openPump(_ wire: ControlledTransport, parserWaiting: Bool = false) async throws {
+    // Cancellation stops the outer consumer, not the parser Task. Until the
+    // iterator acknowledges, that parser is still waiting on its inner stream.
+    // Count whole producer closures so a finish-on-cancel mutant cannot race us.
+    let blocked = parserWaiting ? 2 : 1
     try await eventually {
         let s = wire.snapshot
-        return s.pending && s.started == s.registered && s.completed == s.registered - 1
+        return s.pending && s.started == s.registered && s.completed == s.registered - blocked
     }
     try check(wire.snapshot.finishes.isEmpty, "finish occurred before iterator acknowledgement")
 }
@@ -310,7 +333,7 @@ func completed(_ wire: ControlledTransport, native: Bool = true) async throws {
         if cancel {
             consumer.cancel(); await consumer.value
             try await eventually { wire.snapshot.cancels > 0 }
-            try await openPump(wire)
+            try await openPump(wire, parserWaiting: parsed)
             wire.end(ProbeError.cancelled)
         } else { wire.end(ProbeError.read) }
         await consumer.value
@@ -331,7 +354,7 @@ func completed(_ wire: ControlledTransport, native: Bool = true) async throws {
         try check(wire.snapshot.finishes.isEmpty, "first-next cancellation finished balance")
         wire.producerGate.release()
         try await eventually { wire.snapshot.pending }
-        try await openPump(wire)
+        try await openPump(wire, parserWaiting: true)
         wire.end(ProbeError.cancelled)
         try await completed(wire)
     }
@@ -343,12 +366,19 @@ func completed(_ wire: ControlledTransport, native: Bool = true) async throws {
         try await eventually { wire.snapshot.pending }
         wire.send("event: error")
         wire.send("data: {\"message\":\"synthetic rejection\"}")
-        try await eventually { wire.snapshot.cancels > 0 && wire.snapshot.pending }
-        try check(!output.snapshot.done && wire.snapshot.finishes.isEmpty, "translation failure skipped drain")
-        wire.end(ProbeError.cancelled)
+        try await eventually { output.snapshot.done && wire.snapshot.cancels > 0 && wire.snapshot.pending }
         await consumer.value
+        try await openPump(wire)
+        let expected = ErrorIdentity.provider("Trae rejected the streaming request. The upstream details were withheld to protect account credentials.")
+        try check(output.snapshot.error == expected, "translation error was not delivered before transport EOF")
+        // Already buffered lines must still be drained after signalling the error.
+        let waits = wire.snapshot.waits
+        wire.send("data: [DONE]")
+        try await eventually { wire.snapshot.waits > waits && wire.snapshot.pending }
+        try await openPump(wire)
+        wire.end(ProbeError.cancelled)
         try await completed(wire)
-        try check(output.snapshot.error == .provider("Trae rejected the streaming request. The upstream details were withheld to protect account credentials."),
+        try check(output.snapshot.error == expected,
                   "original translated provider error was replaced by cancellation/read error")
     }
     static func response(_ kind: String) async throws {

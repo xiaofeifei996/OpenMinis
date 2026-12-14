@@ -29,7 +29,8 @@ struct LLMModel: Codable, Hashable {
     }
 }
 enum ProviderType {
-    case trae, traeInternational, openAI
+    case trae, traeInternational, openAI, githubCopilot
+    var displayName: String { "offline" }
     var builtInModels: [LLMModel] { ModelsDevAPI.builtIn }
 }
 struct ProviderInstance {
@@ -50,8 +51,8 @@ struct ProviderConfig {
     var modelGroups: [ModelGroup] = []
     var agentLoopModelEntryIds: [String] = []
     var sessionBindings: [String: SessionModelBinding] = [:]
-    // Sentinels: refresh must not generate explicit user-delete tombstones.
-    var deletedModelEntries: [String] = ["already-deleted"]
+    // Existing unrelated deletion must survive all refreshes.
+    var deletedModelEntries = [ProviderConfigTombstone(id: "already-deleted", deletedAt: .distantPast)]
 }
 struct VoiceProviderTemplate {
     var mockModels: [LLMModel]
@@ -79,18 +80,35 @@ enum GroupOrderLog {
     }
 }
 
+enum TraeAPI {
+    enum DirectoryError: Error { case unavailable }
+    static var usePicker = false
+    static func pickerRoster(origin: String, headers: [String: String]) async throws -> [Entry] { [] }
+__TRAE_TYPES__
+}
+
 // The runner extends this double with real production Store methods.
 final class ProviderConfigStore {
     var config: ProviderConfig
     var legacyUuidToCompositeKey: [String: String] = [:]
     var saveCount = 0
-    static let modelAbsenceGracePeriod: TimeInterval = 7 * 24 * 60 * 60
-    static var fetched: Result<[LLMModel], Error> = .success([])
+    static var deleted: [ModelEntry] = []
+    static func markEntriesDeleted(_ entries: [ModelEntry]) { deleted += entries }
+    func removeEntryReferences(_ ids: Set<String>, deletedFrom: String, reason: String) {
+        GroupOrderLog.calls += 1
+    }
+    static var fetched: Result<FetchedModelList, Error> = .success(FetchedModelList(models: []))
     init(_ config: ProviderConfig) { self.config = config }
     func save() { saveCount += 1 }
-    static func fetchModelsForInstance(_ instance: ProviderInstance, forceRefresh: Bool) async throws -> [LLMModel] {
-        try fetched.get()
+    static func fetchModelsForInstance(_ instance: ProviderInstance, forceRefresh: Bool) async throws -> FetchedModelList {
+        if TraeAPI.usePicker {
+            let origin = "offline"
+            let headers: [String: String] = [:]
+__PICKER__
+        }
+        return try fetched.get()
     }
+    static func substituteBuiltIn(for instance: ProviderInstance) -> [LLMModel] { instance.providerType.builtInModels }
     static func isThirdPartyOpenAICompat(_ instance: ProviderInstance) -> Bool {
         instance.effectiveCustomBaseURL != nil
     }

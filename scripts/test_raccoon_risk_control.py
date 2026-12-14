@@ -107,9 +107,16 @@ class RiskControlTests(unittest.TestCase):
         self.assertEqual(OPENAI.count('RaccoonAccountGate.shared.clear(instanceId:'), 2)
 
     def test_05_classified_before_throttle(self):
-        mapper = OPENAI.split('func mapHTTPError(statusCode: Int, body: String) -> LLMError {', 1)[1][:1400]
-        self.assertLess(mapper.index('raccoonRestrictionCode'), mapper.index('raccoonRateLimited'))
-        self.assertIn('RaccoonAccountGate.shared.block', mapper)
+        mapper = OPENAI.split('func mapHTTPError(statusCode: Int, body: String, response: URLResponse? = nil) -> LLMError {', 1)[1].split('\n    }', 1)[0]
+        gate = 'if statusCode == 429, isRaccoonProvider {'
+        self.assertIn(gate, mapper)
+        restricted = mapper.split(gate, 1)[1].split('\n        }', 1)[0]
+        self.assertIn('if let code = Self.raccoonRestrictionCode(from: body)', restricted)
+        self.assertIn('RaccoonAccountGate.shared.block', restricted)
+        self.assertEqual(restricted.count('return .accountRestricted('), 2)
+        self.assertLess(restricted.index('raccoonRestrictionCode'), restricted.index('RaccoonAccountGate.shared.block'))
+        self.assertLess(restricted.rindex('return .accountRestricted('), restricted.index('return .raccoonRateLimited('))
+        self.assertLess(mapper.index('return .raccoonRateLimited('), mapper.index('return .rateLimited('))
 
     def test_06_device_headers(self):
         # The chat request must announce the device the session was bound to.

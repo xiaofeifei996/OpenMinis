@@ -213,6 +213,11 @@ def extract(s):
     native = declaration(s["toolbar"], "struct ChatTrailingMenuButton:")
     return {
         "TOKEN_POLICY": declaration(s["policy"], "struct ContextPolicy"),
+        "RATE_LIMIT": declaration(s["error"], "struct RateLimitInfo:"),
+        "WIRE_IDS": s["message"][s["message"].index("// BEGIN WireToolId"):s["message"].index("// END WireToolId")],
+        "CACHE_AZURE": declaration(s["openai"], "static func azureSharesPromptCacheKey("),
+        "CACHE_GATE": declaration(s["openai"], "static func sendsPromptCacheKey("),
+        "CACHE_KEY": declaration(s["openai"], "static func promptCacheKey("),
         "ERROR": declaration(s["error"], "enum LLMError:"),
         "PREFLIGHT": declaration(s["error"], "struct ModelTurnPreflightError:"),
         "SSE_ERROR": declaration(s["openai"], "private static func streamingProviderError("),
@@ -275,12 +280,19 @@ def contracts(s, only=None):
     def native(): return d("toolbar", "struct ChatTrailingMenuButton:")
     def fallback(): return d("toolbar", "struct ChatTrailingMenu:")
     def field(text): return bool(re.search(r"\blet\s+autoCompactBefore100TurnsEnabled\s*:\s*Bool\b", mask(text)))
-    check("extraction.complete", lambda: len(extract(s)) == 19)
+    check("extraction.complete", lambda: len(extract(s)) == 24 and all(name in extract(s)['WIRE_IDS'] for name in (
+        'struct ResponsesWireIds', 'func hashedWireToolId(', 'func isWireToolIdScalar(', 'let wireToolIdMaxLength = 40')))
     check("preference.independent-key", lambda: 'settingsKey="autoCompactBefore100Turns"' in compact(policy()))
     check("preference.default-on-nonmutating", lambda: compact(declaration(policy(), "static func isEnabled(")) == 'staticfuncisEnabled(defaults:UserDefaults=.standard)->Bool{defaults.object(forKey:settingsKey)==nil||defaults.bool(forKey:settingsKey)}')
     check("preference.injectable", lambda: 'defaults:UserDefaults=.standard' in compact(policy()))
     check("preference.fixed-95", lambda: 'triggerTurns=95' in compact(policy()))
-    check("preference.old-key-off-preserved", lambda: 'UserDefaults.standard.bool(forKey:"autoCompactOnThreshold")' in compact(s["vm"]) and 'UserDefaults.standard.set(autoCompactEnabled,forKey:"autoCompactOnThreshold")' in compact(s["vm"]))
+    check("preference.old-key-off-preserved", lambda:
+          'staticletautoCompactKey="autoCompactOnThreshold"' in compact(s["vm"])
+          and c("vm", "var autoCompactEnabled:") == (
+              'varautoCompactEnabled:Bool=UserDefaults.standard.bool(forKey:AIChatViewModel.autoCompactKey)'
+              '{didSet{guardautoCompactEnabled!=oldValueelse{return}'
+              'UserDefaults.standard.set(autoCompactEnabled,forKey:Self.autoCompactKey)}}')
+          and c("vm", "var autoCompactSetting:") == 'varautoCompactSetting:Bool{UserDefaults.standard.bool(forKey:Self.autoCompactKey)}')
     check("vm.live-accessor", lambda: 'get{' in c("vm", "var autoCompactBefore100TurnsEnabled:") and 'set{' in c("vm", "var autoCompactBefore100TurnsEnabled:") and 'AutoCompactTurnPolicy' in c("vm", "var autoCompactBefore100TurnsEnabled:") and '@PublishedvarautoCompactBefore100TurnsEnabled' not in compact(s["vm"]))
     check("policy.trigger-independent-of-token-policy", lambda: 'enabled&&' in compact(declaration(policy(), "static func shouldCompact(")) and '>=triggerTurns' in compact(declaration(policy(), "static func shouldCompact(")))
     check("policy.progress-requires-new-marker-and-under-threshold", lambda: all(x in compact(declaration(policy(), "static func madeProgress(before: Int, after: Int, markerBefore: String?, markerAfter: String?)")) for x in ['markerAfter', 'markerBefore', 'after<before', 'after<triggerTurns']))
@@ -288,7 +300,21 @@ def contracts(s, only=None):
     check("cache.original-key-function-unchanged", lambda: hashlib.sha256(d("openai", "private static func derivePromptCacheKey(").encode()).hexdigest() == ORIGINAL_CACHE_HASH)
     check("cache.no-user-summary-parser-or-random", lambda: not any(x in c("openai", "private static func derivePromptCacheKey(") for x in ['UUID(', 'contains("summary', 'range(', 'regularExpression']))
     check("cache.allowlist-preserved", lambda: c("openai", "static func shouldSendPromptCacheKey(") == 'staticfuncshouldSendPromptCacheKey(forprovider:OpenAIProvider)->Bool{ifprovider.customBaseURL==nil&&!provider.isAzure{returntrue}returnprovider.forceResponsesAPI}')
-    check("cache.actual-wire-assignment-gated", lambda: len(re.findall(r'ifSelf\.shouldSendPromptCacheKey\(for:provider\)\{body\["prompt_cache_key"\]=Self\.derivePromptCacheKey\(from:messages\)', compact(s["openai"]))) == 2)
+    # 1.16 routes both requests through the same narrow Azure exception.
+    def cache_wiring():
+        wire = ('ifSelf.sendsPromptCacheKey(for:provider,modelId:model.id){'
+                'body["prompt_cache_key"]=Self.promptCacheKey(for:provider,modelId:model.id,'
+                'systemPrompt:systemPrompt,messages:messages)}')
+        return (compact(s['openai']).count('body["prompt_cache_key"]=') == 2 and
+                all(c('openai', name).count(wire) == 1 for name in (
+                    'private func streamChatCompletions(', 'private func streamResponsesAPI(')))
+    check("cache.actual-wire-assignment-gated", cache_wiring)
+    check("cache.effective-allowlist", lambda:
+          c('openai', 'static func sendsPromptCacheKey(').endswith(
+              '{shouldSendPromptCacheKey(for:provider)||azureSharesPromptCacheKey(isAzure:provider.isAzure,modelId:modelId)}')
+          and 'guardisAzureelse{returnfalse}' in c('openai', 'static func azureSharesPromptCacheKey(')
+          and c('openai', 'static func promptCacheKey(').endswith(
+              r'{ifazureSharesPromptCacheKey(isAzure:provider.isAzure,modelId:modelId){returncacheKey(hashing:"azure-prefix|\(modelId)|\(systemPrompt??"")")}returnderivePromptCacheKey(from:messages)}'))
     check("cache.no-new-body-or-header-fields", lambda: hashlib.sha256(repr(re.findall(r'(?:body|headers)\s*\[\s*"([^"]+)"\s*\]|forHTTPHeaderField:\s*"([^"]+)"', mask(s["openai"], strings=False))).encode()).hexdigest() == 'c3e54b38f0863cd698576d04afb475e5e8c7ce9a0d7782bef8e223a96136bf8e')
     check("cache.no-wire-epoch-field", lambda: not re.search(r'(?:body|headers)\s*\[\s*"(?:compactionEpoch|compaction_epoch|session_id|conversation_id)"\s*\]', mask(s["openai"], strings=False)))
     check("view.app-storage-default-on", lambda: bool(re.search(r'@AppStorage\(AutoCompactTurnPolicy\.settingsKey,\s*store:\s*\.standard\)\s+(?:(?:private|public)\s+)?var\s+autoCompactBefore100TurnsEnabled\s*(?::\s*Bool)?\s*=\s*true', mask(s["view"]))))
@@ -326,7 +352,7 @@ def contracts(s, only=None):
         entries = json.loads(s["strings"])["strings"][TITLE]["localizations"]
         return len(entries) == 18 and entries["zh-Hans"]["stringUnit"]["value"] == "百轮前自动压缩" and all(x["stringUnit"]["value"].strip() for x in entries.values())
     check("menu.18-locales", locales)
-    check("budget.max-agent-turns-unchanged", lambda: 'staticletmaxAgentTurns=200' in compact(s["vm"]) and 'letturnCap=helperConfig?.maxTurns??Self.maxAgentTurns' in compact(s["loop"]))
+    check("budget.max-agent-turns-unchanged", lambda: bool(re.search(r'\bstatic\s+let\s+maxAgentTurns\s*=\s*500\s*\n', mask(s['vm']))) and 'letturnCap=helperConfig?.maxTurns??Self.maxAgentTurns' in compact(s["loop"]))
     check("budget.max-inloop-compactions-unchanged", lambda: 'staticletmaxInLoopCompactions=3' in compact(s["vm"]))
     check("budget.no-midloop-turn-reset", lambda: len(re.findall(r'\bturnCount\s*=\s*0\b', mask(s["loop"]))) == 1 and not re.search(r'\bturnCap\s*=(?![=])', mask(s["loop"])[mask(s["loop"]).index('loopLabel:'):]))
     add_wiring_contracts(s, check)
@@ -366,7 +392,7 @@ def error_assertions(s):
         'let exact = LLMError.providerError(message: "[400] This conversation has reached 100 model turns. Run /compact to continue.")',
         'expect(exact.isModelTurnLimit, "typed provider error accepted")',
         'expect(!exact.isFallbackable && !exact.isRetryable, "exact error bypasses generic fallback/retry")',
-        'for error in [LLMError.cancelled, .rateLimited, .invalidAPIKey(), .transientError(message: "[400] This conversation has reached 100 model turns. Run /compact to continue."), .providerError(message: "HTTP 400: invalid request")] { expect(!error.isModelTurnLimit, "unrelated typed error rejected") }',
+        'for error in [LLMError.cancelled, .rateLimited(), .invalidAPIKey(), .raccoonRateLimited(code: nil), .accountRestricted(code: nil, retryAfter: nil), .transientError(message: "[400] This conversation has reached 100 model turns. Run /compact to continue."), .providerError(message: "HTTP 400: invalid request")] { expect(!error.isModelTurnLimit, "unrelated typed error rejected") }',
     ])
     return "\n    ".join(rows)
 
@@ -572,20 +598,27 @@ def final_dispatch_gate(s):
 
 
 def fallback_catches(s):
-    # Exclude StreamOpenGate's transport plumbing and the retry countdown's
-    # cancellation-only UI catch; inspect ALL error-handling fallback catches.
-    source = s["fallback"]
-    code = mask(source)
-    start = code.index('let stream = try await openAgentStream(')
-    catches = list(re.finditer(r'\bcatch(?:\s+let\s+error\s+as\s+LLMError\s+where\s+error\.(?:isRetryable|isFallbackable))?\s*\{', code[start:]))
-    def short_circuits(hit):
-        tail = re.sub(r'\s+', '', code[start + hit.end():start + hit.end() + 300])
-        # Retry UI bookkeeping is harmless; no retry, delay, provider switch,
-        # fallback eligibility test or stream consumption may precede the check.
-        if tail.startswith('self.autoRetryAttempt=0'):
-            tail = tail[len('self.autoRetryAttempt=0'):]
-        return tail.startswith('trycheckStreamCancellation(error)')
-    return len(catches) == 5 and all(short_circuits(hit) for hit in catches)
+    # Account for every catch after the first open. Two trace-only rethrows
+    # and the stop-only catch must never be mistaken for recovery guards.
+    code = mask(s['fallback'])
+    code = code[code.index('let stream = try await openAgentStream('):]
+    catches = [re.sub(r'\s+', '', code[m.start():end_delimiter(code, m.end()-1)])
+               for m in re.finditer(r'\bcatch\b[^{]*\{', code)]
+    trace = 'catch{trace.abandon(error:error,userStopped:userDidCancel||Task.isCancelled)throwerror}'
+    stop = 'StopRouting.endsRun(taskCancelled:Task.isCancelled,userStopped:userDidCancel)'
+    terminate = '{logger.info()StreamTraceRegistry.shared.noteUserStop(fallback:,at:)throwCancellationError()}'
+    retry = 'catchleterrorasLLMErrorwhereerror.isRetryable'
+    expected = [
+        trace, retry + '&&' + stop + terminate,
+        retry + '{trycheckStreamCancellation(error)',
+        'catch{self.autoRetryAttempt=0trycheckStreamCancellation(error)',
+        trace,
+        'catchletrawErrorasLLMErrorwhererawError.isFallbackable{'
+        'leterror=rawError.withRateLimitCause(carriedCause)if' + stop + terminate + 'trycheckStreamCancellation(rawError)',
+        'catch{if' + stop + terminate + 'trycheckStreamCancellation(error)',
+        'catchletrawRetryError{ifuserDidCancel{throwCancellationError()}trycheckStreamCancellation(rawRetryError)',
+    ]
+    return len(catches) == len(expected) and all(body.startswith(prefix) for body, prefix in zip(catches, expected))
 
 
 def pending_budget(s):

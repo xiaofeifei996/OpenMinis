@@ -45,8 +45,12 @@ def main():
     for k in ('compact', 'persist', 'loop', 'message', 'openai', 'policy', 'error'):
         manifest['sources'][k] = {'path': old.PATHS[k], 'sha256': sha(s[k])}
     fragments = {}
-    def take(name, key, needle):
-        text = old.declaration(s[key], needle)
+    def take(name, key, needle, end=None):
+        if end is not None:
+            start = s[key].index(needle)
+            text = s[key][start:s[key].index(end, start)]
+        else:
+            text = old.declaration(s[key], needle)
         offset = s[key].index(text)
         fragments[name] = text
         manifest['fragments'][name] = {'path': old.PATHS[key], 'sha256': sha(text),
@@ -69,6 +73,8 @@ def main():
             'byte_length': len(text.encode()), 'line': s['compact'][:offset].count('\n') + 1}
     take('policy', 'policy', 'enum AutoCompactTurnPolicy')
     take('error', 'error', 'enum LLMError:')
+    take('rateLimit', 'error', 'struct RateLimitInfo:')
+    take('wireIds', 'message', '// BEGIN WireToolId', '// END WireToolId')
     take('message', 'message', 'struct AgentMessage:')
     take('part', 'message', 'enum AgentContentPart:')
     take('reasoning', 'message', 'struct ReasoningEcho:')
@@ -187,7 +193,7 @@ struct Capabilities { var supportedModalities: Set<Modality> = [.imageInput] }
 struct Model { var id = "test-model"; var capabilities = Capabilities() }
 struct OpenAIProvider { var usesChatCompletionsAPI = false }
 '''
-    source = prelude + '\n'.join(f[k] for k in ('error', 'policy', 'part', 'reasoning', 'message', 'marker', 'budget'))
+    source = prelude + 'import CryptoKit\n' + '\n'.join(f[k] for k in ('rateLimit', 'wireIds', 'error', 'policy', 'part', 'reasoning', 'message', 'marker', 'budget'))
     source += '\nenum AIChatViewModel {\n' + f['keepTurns'] + '\n' + f['syntheticPrefixes'] + '\n'
     source += '\n'.join(f[k] for k in ('pairing', 'repair', 'realUser', 'lastUser', 'walkResult', 'walk', 'nth', 'summary', 'summaryMessage', 'helpers', 'effective')) + '\n}\n'
     source += '''struct ResponsesProduction {

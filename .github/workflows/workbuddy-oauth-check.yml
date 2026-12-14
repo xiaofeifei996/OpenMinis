@@ -60,14 +60,19 @@ jobs:
           submodules: recursive
 
       - name: Select Xcode
+        id: toolchain
         run: |
           xcodebuild -version
           swift --version
 
+      # Keep independent suites running after a failure. No failed test is
+      # marked successful; the job stays red and reports all broken fixtures.
       - name: Test SQLite message round trips and old backups
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: python3 scripts/test_chatstore_turn_sent.py
 
       - name: Test tool trace compatibility with actual Swift
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         timeout-minutes: 10
         shell: bash
         run: |
@@ -86,6 +91,7 @@ jobs:
           if-no-files-found: error
 
       - name: Test independent native balance refresh with actual Swift
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         timeout-minutes: 10
         shell: bash
         run: |
@@ -112,6 +118,7 @@ jobs:
           if-no-files-found: error
 
       - name: Test native balance transport finish with actual Swift
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         timeout-minutes: 10
         shell: bash
         run: |
@@ -129,6 +136,7 @@ jobs:
           if-no-files-found: error
 
       - name: Test live native check-in balances with actual Swift
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         timeout-minutes: 10
         shell: bash
         run: |
@@ -153,6 +161,7 @@ jobs:
           if-no-files-found: error
 
       - name: Test count-aware automatic compaction with actual Swift
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         timeout-minutes: 10
         shell: bash
         run: |
@@ -177,6 +186,7 @@ jobs:
           if-no-files-found: error
 
       - name: Test model picker hot-path isolation with actual Swift
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         timeout-minutes: 10
         shell: bash
         run: |
@@ -195,6 +205,7 @@ jobs:
           if-no-files-found: error
 
       - name: Test automatic model-turn compaction with actual Swift
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         timeout-minutes: 10
         shell: bash
         run: |
@@ -227,6 +238,7 @@ jobs:
           if-no-files-found: error
 
       - name: Test custom N-round compaction with actual Swift
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         timeout-minutes: 10
         shell: bash
         run: |
@@ -263,6 +275,7 @@ jobs:
           if-no-files-found: error
 
       - name: Test native TRAE check-in and config revocation with actual Swift
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         timeout-minutes: 5
         shell: bash
         run: |
@@ -294,6 +307,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Test native WorkBuddy check-in with actual Swift
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         timeout-minutes: 5
         shell: bash
         run: |
@@ -320,6 +334,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Test Raccoon 429 diagnostics with actual Swift
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -330,6 +345,7 @@ jobs:
           done
 
       - name: Test Raccoon account-restriction fix with actual Swift
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -350,6 +366,7 @@ jobs:
           done
 
       - name: Test probe empty-reply fix with actual Swift
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -383,6 +400,7 @@ jobs:
           retention-days: 7
 
       - name: Check Swift syntax
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -436,6 +454,7 @@ jobs:
           done
 
       - name: Run Trae protocol regression tests
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -459,11 +478,13 @@ jobs:
           ./build/trae-remote-tests/remote-tests
 
       - name: Check re-signed app startup migration
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: |
           swiftc -frontend -parse src/ios/MinisApp.swift
           python3 scripts/test_startup_migration.py
 
       - name: Test model waiting and cancellation recovery
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: |
           python3 scripts/test_model_wait.py
           python3 scripts/test_wait_presentation.py
@@ -471,10 +492,12 @@ jobs:
           swift src/ios/MinisTests/Standalone/StreamStallWatchdogTests.swift
 
       - name: Test Quick Test agent-path fallback
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: |
           python3 scripts/test_quicktest_agent_fallback.py
 
       - name: Test chat auto-helpers and live SwiftUI List rendering
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         timeout-minutes: 10
         shell: bash
         run: |
@@ -501,6 +524,7 @@ jobs:
           if-no-files-found: error
 
       - name: Test prompt rewrite regression with actual Swift
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         timeout-minutes: 5
         shell: bash
         run: |
@@ -518,6 +542,7 @@ jobs:
           if-no-files-found: error
 
       - name: Test passive native credits bridge with actual Swift
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         timeout-minutes: 5
         shell: bash
         run: |
@@ -534,6 +559,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Test composer balance content ownership with actual Swift
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         timeout-minutes: 5
         shell: bash
         run: |
@@ -552,6 +578,7 @@ jobs:
           if-no-files-found: error
 
       - name: Test clear speed-test menu and UIKit simulator background
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: python3 scripts/test_speedtest_menu.py
 
       - name: Upload SwiftUI rendering evidence
@@ -563,6 +590,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Validate Xcode project prerequisites
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail

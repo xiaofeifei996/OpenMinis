@@ -30,8 +30,11 @@ struct PhaseBlock {
 }
 
 struct ISHKernel {
+    enum State: Sendable { case booted, notBooted, disabled }
+    @TaskLocal static var state: State = .booted
     static let shared = ISHKernel()
-    let isBooted = true
+    var isBooted: Bool { Self.state == .booted }
+    static func isShellRuntimeDisabledForDiagnostics() -> Bool { state == .disabled }
 }
 struct MinisFsRouter {
     static let shared = MinisFsRouter()
@@ -137,6 +140,21 @@ actor CoordinatorUnderTest {
         check(facts.entries == 0 && facts.sessionKeys == 0 && facts.snapshotPIDs == 0, label)
     }
     static func main() async throws {
+        for state in [ISHKernel.State.notBooted, .disabled] {
+            let blocked = CoordinatorUnderTest()
+            do {
+                _ = try await ISHKernel.$state.withValue(state) { try await invoke(blocked) }
+                preconditionFailure("unavailable shell accepted a command")
+            } catch ISHCoordinatorError.kernelNotBooted {
+                check(state == .notBooted, "unbooted kernel reports a boot error")
+            } catch ISHCoordinatorError.disabledByDiagnostics {
+                check(state == .disabled, "diagnostics-disabled shell reports a settings error")
+            }
+            let facts = await blocked.facts()
+            check(facts.mounts == 0 && facts.runs == 0, "\(state) never mounts or runs")
+            await checkEmpty(blocked, "\(state) leaves no registration")
+        }
+
         let cancelled = CoordinatorUnderTest()
         let start = Gate()
         let preCancelled = Task { await start.wait(); return try await invoke(cancelled) }

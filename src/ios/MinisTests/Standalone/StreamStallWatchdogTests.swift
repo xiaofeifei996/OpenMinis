@@ -172,8 +172,26 @@ check("one tick task per stream, cancelled when processing ends",
       src.contains("let stallTick = Task {") && src.contains("defer { stallTick.cancel() }"))
 check("the loop marks waiting around each next()",
       loop.contains("stallWatchdog.beginWait(at: Date())") && loop.contains("stallWatchdog.endWait()"))
-check("the stall still surfaces as the retryable LLMError",
-      src.contains("guard stallWatchdog.fire(") && src.contains("LLMError.transientError(message: \"No response from the server for"))
+// 1.16 selects the first-answer vs. mid-stream deadline and diagnostic
+// before the atomic fire. Check the actual tick, not a string elsewhere.
+let tick = loop.components(separatedBy: "defer { stallTick.cancel() }").first ?? ""
+func tickContains(_ fragment: String) -> Bool {
+    tick.filter { !$0.isWhitespace }.contains(fragment.filter { !$0.isWhitespace })
+}
+check("first-answer and idle stalls use their respective limits", tickContains("""
+    let started = stallWatchdog.sawEvent
+    let limit = started ? stallTimeoutSeconds : firstAnswerSeconds
+    guard measured >= limit else { continue }
+    """))
+check("the stall still surfaces as the retryable LLMError", tickContains(#"""
+    let stallMessage = started
+        ? "No response from the server for \(Int(stallTimeoutSeconds)) seconds — the stream stalled mid-generation"
+        : "No response from the server \(Int(firstAnswerSeconds)) seconds after the request — it had not started answering"
+    guard stallWatchdog.fire(
+        LLMError.transientError(message: stallMessage),
+        ifWaitingSince: waitStart
+    ) else { continue }
+    """#))
 
 print("")
 print(failures == 0 ? "✅ ALL PASSED" : "❌ \(failures) FAILURE(S)")

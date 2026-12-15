@@ -74,6 +74,12 @@ check_prerequisites() {
         log_error "Ninja is required. Install with: brew install ninja"
     fi
 
+    # A prebuilt host-only converter has already linked its own libarchive.
+    if [ -x "$ISH_DIR/build-native/tools/fakefsify" ]; then
+        log_info "Using existing host fakefsify"
+        return
+    fi
+
     # Check for libarchive
     LIBARCHIVE_FOUND=0
     for dir in "/opt/homebrew/opt/libarchive" "/usr/local/opt/libarchive" "/usr"; do

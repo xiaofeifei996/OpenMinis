@@ -3335,16 +3335,35 @@ final class ProviderConfigStore: ObservableObject {
             return try await OpenAIModelsAPI.fetchModels(apiKey: token, baseURL: kimiBase, appendV1Suffix: kimiAppendV1, forceRefresh: forceRefresh, userAgent: nil)
         case (.workBuddyChina, _), (.workBuddyAI, _):
             // Use WorkBuddy's account-scoped model catalog; /v2/models may only return `auto`.
+            let wbRegion = Self.workBuddyRegion(for: instance)
+            let wbUser = ProviderKeychainHelper.loadOAuthString(instanceId: instance.id, account: "workbuddy-user-id")
+            let wbDomain = ProviderKeychainHelper.loadOAuthString(instanceId: instance.id, account: "workbuddy-domain")
+            let wbEnterprise = ProviderKeychainHelper.loadOAuthString(instanceId: instance.id, account: "workbuddy-enterprise-id")
+            let fetchCatalog: (String) async throws -> [LLMModel] = { token in
+                try await WorkBuddyChinaOAuthFlow.fetchModels(
+                    accessToken: token,
+                    userID: wbUser,
+                    domain: wbDomain,
+                    enterpriseID: wbEnterprise,
+                    region: wbRegion
+                )
+            }
             let token = try await WorkBuddyChinaOAuthManager.shared.validAccessToken(
                 instanceId: instance.id
             )
-            let models = try await WorkBuddyChinaOAuthFlow.fetchModels(
-                accessToken: token,
-                userID: ProviderKeychainHelper.loadOAuthString(instanceId: instance.id, account: "workbuddy-user-id"),
-                domain: ProviderKeychainHelper.loadOAuthString(instanceId: instance.id, account: "workbuddy-domain"),
-                enterpriseID: ProviderKeychainHelper.loadOAuthString(instanceId: instance.id, account: "workbuddy-enterprise-id"),
-                region: Self.workBuddyRegion(for: instance)
-            )
+            var models: [LLMModel]
+            do {
+                models = try await fetchCatalog(token)
+            } catch WorkBuddyChinaOAuthFlow.FlowError.http(let status) where status == 401 || status == 403 {
+                // [T-workbuddy-401-retry] A token revoked server-side still
+                // passes the local expiry check, so the catalog answers 401
+                // while conversations keep working. Renew once and ask again;
+                // a second failure surfaces unchanged.
+                logger.warning("[ModelList] WorkBuddy catalog refused the cached token (HTTP \(status)); renewing once")
+                let renewed = try await WorkBuddyChinaOAuthManager.shared
+                    .forceRefreshAccessToken(instanceId: instance.id)
+                models = try await fetchCatalog(renewed)
+            }
             guard !models.isEmpty else { throw ModelRefreshError.noCredential }
             return FetchedModelList(models: models)
         case (.raccoon, _):

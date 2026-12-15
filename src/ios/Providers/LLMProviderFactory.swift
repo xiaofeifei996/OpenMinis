@@ -463,6 +463,16 @@ enum LLMProviderFactory {
         provider.nativeBalanceContext = NativeBalanceRequestContext.make(instance: instance)
         provider.customBaseURL = region.chatBase
         provider.appendV1Suffix = false
+        // [T-workbuddy-401-retry] One renewal attempt when the gateway answers
+        // 401 to a token the expiry clock still calls valid. Manual pasted
+        // tokens have no refresh token, so the forced refresh throws and the
+        // original 401 stands — the right outcome for an imported credential.
+        if instance.credentialType == .oauth {
+            provider.oauthRefreshOnUnauthorized = {
+                _ = try await WorkBuddyChinaOAuthManager.shared
+                    .forceRefreshAccessToken(instanceId: instanceId)
+            }
+        }
         provider.extraHeaders.merge([
             "User-Agent": region.userAgent,
             "X-Product": "SaaS",

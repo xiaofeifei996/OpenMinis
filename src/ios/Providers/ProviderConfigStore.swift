@@ -205,6 +205,16 @@ final class ProviderConfigStore: ObservableObject {
         // [T-composer-typing-lag] Any change to the config drops the entry index.
         didSet {
             entryIndex = nil
+            // [T-provider-detail-scroll-jank] Provider details call `entries(for:)`
+            // from both the Thinking Rules preview and the Models section. The
+            // getter ranks every model via ModelReleaseIndex; `List` can ask for
+            // the section body repeatedly as rows are prepared during scrolling.
+            // Keep the already-sorted per-instance arrays until the model list
+            // actually changes, rather than rescanning, parsing IDs and sorting
+            // again whenever the parent observed config publishes.
+            if oldValue.modelEntries != config.modelEntries {
+                sortedEntriesByInstance.removeAll(keepingCapacity: true)
+            }
             // Also covers backup/applyConfig, sync removals and bulk delete-all.
             // Model-entry-only edits keep the existing hot-path cache behavior.
             if oldValue.instances != config.instances {
@@ -240,6 +250,10 @@ final class ProviderConfigStore: ObservableObject {
         var byColonKey: [String: Int] = [:]
     }
     private var entryIndex: EntryIndex?
+    /// Release-ranked model entries for provider detail sections. The cache is
+    /// safe to keep across unrelated instance/group/auth changes; `config`
+    /// invalidates it exactly when modelEntries changes.
+    private var sortedEntriesByInstance: [String: [ModelEntry]] = [:]
 
     private func currentEntryIndex() -> EntryIndex {
         if let entryIndex { return entryIndex }
@@ -1674,8 +1688,11 @@ final class ProviderConfigStore: ObservableObject {
     /// provider-detail list and the pickers can't disagree about which model is
     /// "first" — see that method for why alphabetical was actively harmful.
     func entries(for instanceId: String) -> [ModelEntry] {
-        Self.sortedByReleaseRank(
+        if let cached = sortedEntriesByInstance[instanceId] { return cached }
+        let sorted = Self.sortedByReleaseRank(
             config.modelEntries.filter { $0.providerInstanceId == instanceId })
+        sortedEntriesByInstance[instanceId] = sorted
+        return sorted
     }
 
     /// Entries a picker should show for one instance, newest/most capable first.
@@ -1690,8 +1707,7 @@ final class ProviderConfigStore: ObservableObject {
     /// Undated models keep their alphabetical order and sit at the end — they
     /// are custom/local/relay entries, so they must stay visible.
     func visibleEntries(for instanceId: String) -> [ModelEntry] {
-        Self.sortedByReleaseRank(
-            config.modelEntries.filter { $0.providerInstanceId == instanceId && !$0.isHidden })
+        entries(for: instanceId).filter { !$0.isHidden }
     }
 
     /// [T-model-release-ranking] Release-rank sort that ranks each entry ONCE

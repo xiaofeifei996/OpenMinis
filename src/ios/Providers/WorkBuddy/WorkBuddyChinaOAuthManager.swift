@@ -152,30 +152,6 @@ final class WorkBuddyChinaOAuthManager {
         return result
     }
 
-    /// [T-workbuddy-401-retry] Renew the access token even though the stored
-    /// expiry still looks valid.
-    ///
-    /// `validAccessToken` refreshes on a clock. WorkBuddy can revoke a token
-    /// server-side before that clock says so, and an imported access-only
-    /// token carries no expiry metadata at all (so it is always "valid").
-    /// Both surface as HTTP 401 on a healthy account. The chat path already
-    /// handled that through `oauthRefreshOnUnauthorized`; the model catalog
-    /// never did, which is why "refresh models" could fail with 401 while
-    /// conversations kept working. Callers that see a 401 ask for this once,
-    /// then retry — a second 401 is a real auth failure and must surface.
-    func forceRefreshAccessToken(instanceId: String) async throws -> String {
-        try Task.checkCancellation()
-        guard let currentRegion = region(instanceId) else { throw ManagerError.notSignedIn }
-        let gate = self.gate, read = self.read
-        let (stamp, credentials) = await Task.detached(priority: .userInitiated) {
-            gate.snapshot(instanceId: instanceId) { read(instanceId) }
-        }.value
-        try Task.checkCancellation()
-        guard gate.isCurrent(stamp), region(instanceId) == currentRegion else { throw CancellationError() }
-        return try await performRefresh(instanceId: instanceId, stamp: stamp,
-                                        credentials: credentials, region: currentRegion)
-    }
-
     private func performRefresh(instanceId: String, stamp: WorkBuddyOAuthCredentialGate.Stamp,
                                 credentials: [String: String], region originalRegion: WorkBuddyRegion) async throws -> String {
         try Task.checkCancellation()

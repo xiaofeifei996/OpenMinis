@@ -3367,19 +3367,7 @@ final class ProviderConfigStore: ObservableObject {
             let token = try await WorkBuddyChinaOAuthManager.shared.validAccessToken(
                 instanceId: instance.id
             )
-            var models: [LLMModel]
-            do {
-                models = try await fetchCatalog(token)
-            } catch WorkBuddyChinaOAuthFlow.FlowError.http(let status) where status == 401 || status == 403 {
-                // [T-workbuddy-401-retry] A token revoked server-side still
-                // passes the local expiry check, so the catalog answers 401
-                // while conversations keep working. Renew once and ask again;
-                // a second failure surfaces unchanged.
-                logger.warning("[ModelList] WorkBuddy catalog refused the cached token (HTTP \(status)); renewing once")
-                let renewed = try await WorkBuddyChinaOAuthManager.shared
-                    .forceRefreshAccessToken(instanceId: instance.id)
-                models = try await fetchCatalog(renewed)
-            }
+            let models = try await fetchCatalog(token)
             guard !models.isEmpty else { throw ModelRefreshError.noCredential }
             return FetchedModelList(models: models)
         case (.raccoon, _):

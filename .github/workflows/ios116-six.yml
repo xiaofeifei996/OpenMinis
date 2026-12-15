@@ -16,8 +16,8 @@ permissions:
 jobs:
   ios-build:
     name: Test Swift and build iOS 1.16 IPA
-    # One standard macOS allocation for all checks and the device build.
-    runs-on: macos-26
+    # Use the standard Intel pool; the generic iOS device target stays arm64.
+    runs-on: macos-26-intel
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4

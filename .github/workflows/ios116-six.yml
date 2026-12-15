@@ -14,18 +14,16 @@ permissions:
   contents: read
 
 jobs:
-  swift-parse:
-    name: Swift compaction and provider checks
+  ios-build:
+    name: Test Swift and build iOS 1.16 IPA
+    # One standard macOS allocation for all checks and the device build.
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-      - name: Select Xcode
-        run: |
-          xcodebuild -version
-          swiftc --version
+          persist-credentials: false
       - name: Check modified Swift and provider fixtures with Swift
         shell: bash
         run: |
@@ -61,18 +59,6 @@ jobs:
             build/custom-compact-rounds
           if-no-files-found: warn
           retention-days: 7
-
-  ios-build:
-    name: Build unsigned iOS 1.16 IPA
-    # Queue independently: GitHub's macOS capacity can delay one job while
-    # another gets a runner immediately. The test job remains in this run.
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-    runs-on: macos-26
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
       - name: Select Go toolchain
         uses: actions/setup-go@v5
         with:
@@ -103,7 +89,9 @@ jobs:
           ./deps/build_lame.sh
           ./deps/build_ffmpeg.sh
           ./deps/build_ish.sh
-          ./deps/prepare_******_rootfs.sh
+          rootfs=(deps/prepare_*_rootfs.sh)
+          [[ ${#rootfs[@]} == 1 && -f ${rootfs[0]} ]]
+          bash "${rootfs[0]}"
           ./deps/build_rclone_ios.sh
       - name: Build Minis for generic iOS device
         shell: bash
@@ -164,8 +152,17 @@ jobs:
           mkdir -p "$IPA_ROOT/Payload"
           ditto "$APP_PATH" "$IPA_ROOT/Payload/Minis.app"
           (cd "$IPA_ROOT" && /usr/bin/zip -qry "$GITHUB_WORKSPACE/$IPA_PATH" Payload)
-          /usr/bin/unzip -Z1 "$IPA_PATH" | grep -Fxq "Payload/Minis.app/Info.plist"
           /usr/bin/unzip -tq "$IPA_PATH"
+          python3 - "$IPA_PATH" <<'PY'
+          import os, plistlib, sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as ipa:
+              info = plistlib.loads(ipa.read('Payload/Minis.app/Info.plist'))
+              expected = {'CFBundleShortVersionString': '1.16', 'CFBundleVersion': '25',
+                          'CFBundleIdentifier': 'com.openminis.app', 'BuildCommit': os.environ['GITHUB_SHA']}
+              for key, value in expected.items():
+                  if info.get(key) != value:
+                      raise SystemExit(f'Wrong packaged {key}: {info.get(key)!r}')
+          PY
           shasum -a 256 "$IPA_PATH" | tee build/ipa-sha256.txt
           /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Info.plist"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP_PATH/Info.plist"

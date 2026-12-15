@@ -29,7 +29,9 @@ jobs:
         with:
           path: |
             deps/.cache
+            deps/lame-3.100
             deps/lame-build
+            deps/ffmpeg-6.1.2
             deps/frameworks
             deps/ffmpeg-6.1.2/build-ios
             deps/libs

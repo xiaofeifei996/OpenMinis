@@ -24,6 +24,28 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
+      - name: Restore native dependency caches
+        uses: actions/cache@v4
+        with:
+          path: |
+            deps/.cache
+            deps/lame-build
+            deps/frameworks
+            deps/ffmpeg-6.1.2/build-ios
+            deps/libs
+            deps/include
+            deps/ish/build-ios
+            deps/ish/build-native
+          key: ios-deps-${{ hashFiles('deps/build_lame.sh','deps/build_ffmpeg.sh','deps/build_ish.sh','deps/build_aot.sh','deps/prepare_*_rootfs.sh','.github/workflows/ios116-six.yml') }}
+          restore-keys: ios-deps-
+      - name: Restore Go build caches
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-${{ hashFiles('deps/rclone-mobile/go.sum') }}
+          restore-keys: go-
       - name: Check modified Swift and provider fixtures with Swift
         shell: bash
         run: |
@@ -100,6 +122,8 @@ jobs:
             -derivedDataPath build/DerivedData \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
+            DEBUG_INFORMATION_FORMAT=dwarf \
+            COMPILER_INDEX_STORE_ENABLE=NO \
             build | tee build/xcodebuild.log
       - name: Package TrollStore-compatible IPA
         shell: bash

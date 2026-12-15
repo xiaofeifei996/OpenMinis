@@ -15,6 +15,23 @@ struct ProviderInstanceDetailView: View {
     @State private var accountLoginBusy = false
     @State private var keyInputText = ""
     @State private var isFetchingModels = false
+
+    /// [T-detail-scroll-jank] Cached credential row.
+    ///
+    /// `oauthCredentialView` is evaluated on EVERY body pass, and each pass used
+    /// to issue up to four `SecItemCopyMatching` calls (token exists, user id,
+    /// needs-reauth) for the visible row. Scrolling re-evaluates rows, so those
+    /// synchronous Keychain reads landed on the main thread mid-gesture — that
+    /// is the stutter reported on this screen. Snapshot them once per auth
+    /// revision instead; `store.authRevision` already bumps on every credential
+    /// save/delete, so the row still updates the moment something changes.
+    @State private var credentialSnapshot = CredentialSnapshot()
+
+    struct CredentialSnapshot: Equatable {
+        var authenticated = false
+        var detail = ""
+        var needsReauth = false
+    }
     /// [T-thinking-rules-ui-fix] Owned HERE, not inside ThinkingRulesSection: a .sheet on a
     /// Section inside a Form has no stable host and dismissed the whole settings stack.
     @State private var thinkingEditorRequest: ThinkingRuleEditorRequest?
@@ -579,16 +596,21 @@ struct ProviderInstanceDetailView: View {
 
     @ViewBuilder
     private func oauthCredentialView(_ instance: ProviderInstance) -> some View {
-        let isAuth = oauthIsAuthenticated(instance)
+        let isAuth = credentialSnapshot.authenticated
         // [T-oauth-keep-credentials] Refresh was rejected: the credential is kept
         // (never auto-deleted) but unusable until the user signs in again.
-        let needsReauth = isAuth && ProviderKeychainHelper.oauthNeedsReauth(instanceId: instance.id)
-        let detail = oauthDetail(instance)
+        let needsReauth = credentialSnapshot.needsReauth
+        let detail = credentialSnapshot.detail
         // Subscribe to auth state changes (Keychain token save/delete)
         let _ = oauthRefreshTrigger
         let _ = store.authRevision
 
         VStack(alignment: .leading, spacing: 8) {
+            // [T-detail-scroll-jank] One snapshot per auth revision; see the
+            // state declaration for why the reads must not run in `body`.
+            Color.clear
+                .frame(height: 0)
+                .task(id: store.authRevision) { refreshCredentialSnapshot(instance) }
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("OAuth")
@@ -1118,6 +1140,18 @@ struct ProviderInstanceDetailView: View {
 
 
     // MARK: - OAuth Helpers
+
+    /// [T-detail-scroll-jank] All the Keychain work for the credential row, in
+    /// one place, run from `.task(id: store.authRevision)` instead of `body`.
+    private func refreshCredentialSnapshot(_ instance: ProviderInstance) {
+        let auth = oauthIsAuthenticated(instance)
+        let next = CredentialSnapshot(
+            authenticated: auth,
+            detail: oauthDetail(instance),
+            needsReauth: auth && ProviderKeychainHelper.oauthNeedsReauth(instanceId: instance.id)
+        )
+        if next != credentialSnapshot { credentialSnapshot = next }
+    }
 
     private func oauthIsAuthenticated(_ instance: ProviderInstance) -> Bool {
         if ProviderKeychainHelper.loadOAuthString(instanceId: instance.id, account: "manual-oauth-token") != nil {

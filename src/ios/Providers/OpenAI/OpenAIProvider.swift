@@ -4,6 +4,59 @@ import os.log
 
 private let logger = AppLogger(category: "OpenAIProvider")
 
+/// [T-nonstream-unsupported-fallback] Gateways that refuse `stream: false`.
+///
+/// Seen in the wild as HTTP 400
+/// `{"code":11101,"msg":"Non-stream chat request is currently not supported"}`
+/// from an OpenAI-compatible relay. Everything that is "give me one response"
+/// in this app — title generation, summaries, the model-use bridge, quota
+/// probes — goes through `sendMessage`, which builds `stream: false`. On such
+/// a gateway every one of those calls fails with a 400 that names a wire flag
+/// no caller ever asked for, so the user sees a raw provider error on a turn
+/// whose prompt was fine.
+///
+/// Rather than hard-code another provider list (the Codex branch above is
+/// exactly that, and it has to grow a line per vendor), learn it at runtime:
+/// the first 400 that says non-streaming is unsupported flips this instance to
+/// the SSE path for the rest of the process. Keyed per instance + base +
+/// model, because one relay can serve both a streaming-only route and a
+/// normal endpoint, and because a different model may accept non-stream.
+///
+/// Scope: only `sendMessage` consults it. `streamMessage` is unaffected, so
+/// the agent loop cannot be dragged into a retry by a stale key.
+private final class NonStreamUnsupportedGate: @unchecked Sendable {
+    static let shared = NonStreamUnsupportedGate()
+
+    private let lock = NSLock()
+    private var keys = Set<String>()
+
+    func contains(_ key: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return keys.contains(key)
+    }
+
+    func insert(_ key: String) {
+        lock.lock(); defer { lock.unlock() }
+        keys.insert(key)
+    }
+
+    /// True when a response body is the gateway saying "non-stream not allowed".
+    ///
+    /// Matched on text, not on one vendor's numeric code: `11101` is this
+    /// relay's invention, while "non-stream" / "stream must be set to true"
+    /// are the phrasings actually observed. Status is limited to 400/422 —
+    /// the shapes those rejections use — so a 429 or a 5xx can never be
+    /// mistaken for a capability answer.
+    func matches(statusCode: Int, body: String) -> Bool {
+        guard statusCode == 400 || statusCode == 422 else { return false }
+        let lower = body.lowercased()
+        if lower.contains("non-stream") || lower.contains("nonstream") { return true }
+        if lower.contains("stream must be set to true") || lower.contains("stream must be true") { return true }
+        if lower.contains("11101") && lower.contains("stream") { return true }
+        return false
+    }
+}
+
 /// Strips a trailing "/v1" segment (with or without trailing slash) from a
 /// base URL. Used when the caller will explicitly append "/v1/<endpoint>"
 /// itself — without this, a user-supplied base like "https://api.x.com/v1/"
@@ -621,6 +674,13 @@ final class OpenAIProvider: LLMProvider {
 
     // MARK: - LLMProvider
 
+    /// [T-nonstream-unsupported-fallback] Identity of "this endpoint + model"
+    /// for the non-stream gate. `networkTag` carries the provider instance id
+    /// (`prov:<id>`), so two instances of the same vendor stay independent.
+    private var nonStreamGateKey: String {
+        "\(networkTag)|\(customBaseURL ?? "")|\(model.id)"
+    }
+
     func sendMessage(
         messages: [LLMMessage],
         systemPrompt: String?,
@@ -692,7 +752,11 @@ final class OpenAIProvider: LLMProvider {
         // see.
         let isCodexOAuthBackend = !useChat && !forceResponsesAPI && isOAuth && customBaseURL == nil
         // Trae's llm_utils_chat also requires stream=true for every call.
-        if isCodexOAuthBackend || streamTranslator != nil {
+        // [T-nonstream-unsupported-fallback] A gateway that already answered
+        // "non-stream not supported" for this instance+model goes straight to
+        // SSE — no second doomed POST on every title/summary/probe.
+        let learnedStreamOnly = NonStreamUnsupportedGate.shared.contains(nonStreamGateKey)
+        if isCodexOAuthBackend || streamTranslator != nil || learnedStreamOnly {
             return try await sendMessageViaStream(
                 messages: messages,
                 systemPrompt: systemPrompt,
@@ -725,6 +789,20 @@ final class OpenAIProvider: LLMProvider {
 
         guard (200..<300).contains(statusCode) else {
             let body = String(data: data, encoding: .utf8) ?? ""
+            // [T-nonstream-unsupported-fallback] The gateway refused
+            // `stream: false`. Re-run the same request over SSE and remember
+            // the answer for this instance+model, so the next non-streaming
+            // caller skips the doomed POST entirely.
+            if NonStreamUnsupportedGate.shared.matches(statusCode: statusCode, body: body) {
+                NonStreamUnsupportedGate.shared.insert(nonStreamGateKey)
+                logger.info("[nonstream-fallback] \(networkTag) rejected stream=false, retrying over SSE: \(body.prefix(160))")
+                return try await sendMessageViaStream(
+                    messages: messages,
+                    systemPrompt: systemPrompt,
+                    maxTokens: maxTokens,
+                    temperature: temperature
+                )
+            }
             throw mapHTTPError(statusCode: statusCode, body: body, response: response)
         }
 

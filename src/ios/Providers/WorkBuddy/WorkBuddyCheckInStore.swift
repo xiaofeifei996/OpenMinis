@@ -15,6 +15,14 @@ final class WorkBuddyCheckInStore: ObservableObject {
     private var persisted: [String: WorkBuddyCheckInEngine.Record] = [:]
     private var balanceRefreshLeases: [String: UUID] = [:]
     private var pendingBalanceObservations: [String: (WorkBuddyCheckInEngine.Account, NativeBalanceObservation)] = [:]
+    /// `.task` on a lazily-rendered `List` section can be cancelled/recreated as
+    /// the section leaves/re-enters the viewport. Keep the status request owned
+    /// by the store and throttle automatic page-entry reads; manual refresh
+    /// remains an explicit, immediate action.
+    private static let pageEntryStatusCooldown: TimeInterval = 5 * 60
+    private var pageEntryStatusLastStarted: [String: Date] = [:]
+    private var pageEntryStatusTokens: [String: UUID] = [:]
+    private var pageEntryStatusTasks: [String: Task<Void, Never>] = [:]
     private let session: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
         // Ephemeral still has a memory URLCache. Billing status/remaining must
@@ -114,7 +122,34 @@ final class WorkBuddyCheckInStore: ObservableObject {
         objectWillChange.send()
     }
 
+    /// Automatic status read when the provider detail page enters view. The
+    /// page task is anchored outside the lazy List, so scrolling its sections
+    /// cannot recreate this read. Keep it store-owned and throttle repeat page
+    /// entries; the refresh icon still calls `run(..., .status)` directly.
+    func refreshStatusOnPageEntry(_ id: String) {
+        guard pageEntryStatusTasks[id] == nil else { return }
+        let now = Date()
+        if let last = pageEntryStatusLastStarted[id],
+           now.timeIntervalSince(last) < Self.pageEntryStatusCooldown { return }
+        pageEntryStatusLastStarted[id] = now
+        let token = UUID()
+        pageEntryStatusTokens[id] = token
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.run(id, intent: .status)
+            // A credential replacement may have revoked this task and started
+            // a newer one; an older completion cannot erase the newer handle.
+            guard self.pageEntryStatusTokens[id] == token else { return }
+            self.pageEntryStatusTasks[id] = nil
+            self.pageEntryStatusTokens[id] = nil
+        }
+        pageEntryStatusTasks[id] = task
+    }
+
     func run(_ id: String, intent: WorkBuddyCheckInEngine.Intent) async {
+        if intent == .status || intent == .manual || intent == .automatic {
+            pageEntryStatusLastStarted[id] = Date()
+        }
         await prepare(id)
         guard !Task.isCancelled else { return }
         await engine.run(id, intent: intent)
@@ -155,7 +190,12 @@ final class WorkBuddyCheckInStore: ObservableObject {
         }
         // Re-read after suspension: deletion/retyping while loading wins.
         let current = ProviderConfigStore.shared.instances.filter(Self.supports).map(\.id)
-        for id in Set(ids).subtracting(current) { accounts.discard(id) }
+        for id in Set(ids).subtracting(current) {
+            accounts.discard(id)
+            pageEntryStatusTokens[id] = nil
+            pageEntryStatusTasks.removeValue(forKey: id)?.cancel()
+            pageEntryStatusLastStarted[id] = nil
+        }
         engine.reconcile(current)
         objectWillChange.send()
     }
@@ -168,6 +208,9 @@ final class WorkBuddyCheckInStore: ObservableObject {
         // purged by the config reconciliation observer.
         guard let instance = ProviderConfigStore.shared.instance(for: instanceId), Self.supports(instance) else { return }
         accounts.discard(instanceId)
+        pageEntryStatusTokens[instanceId] = nil
+        pageEntryStatusTasks.removeValue(forKey: instanceId)?.cancel()
+        pageEntryStatusLastStarted[instanceId] = nil
         pendingBalanceObservations[instanceId] = nil
         QuotaStore.shared.invalidateNativeBalance(instanceId: instanceId)
         objectWillChange.send()
@@ -196,6 +239,9 @@ final class WorkBuddyCheckInStore: ObservableObject {
 
     private func runAutomaticIfEnabled(_ id: String) async {
         guard engine.record(id)?.automatic == true else { return }
+        // The foreground task already includes a status + remaining-credits
+        // read; do not immediately duplicate it when the detail section appears.
+        pageEntryStatusLastStarted[id] = Date()
         await engine.run(id, intent: .automatic)
     }
 

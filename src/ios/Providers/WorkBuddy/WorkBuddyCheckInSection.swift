@@ -105,10 +105,6 @@ struct WorkBuddyCheckInSection: View {
                     // Cancellation must not publish a stale view update.
                 }
             }
-            .task(id: instance.id) {
-                store.start()
-                await store.run(instance.id, intent: .status)
-            }
         }
     }
 

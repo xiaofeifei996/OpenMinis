@@ -61,6 +61,12 @@ check('AutoClawAPI.sendCode(' in src('Views/Providers/AutoClawLoginSheet') and '
 for family in ('Trae','WorkBuddy'):
     ui = src(f'Providers/{family}/{family}CheckInSection')
     check(f'{family}CheckInSection(instance: instance)' in detail and 'guard !international else' in ui and 'intent: .manual' in ui and 'intent: .status' in ui, family + ' check-in and refresh are distinct')
+workbuddy_store = src('Providers/WorkBuddy/WorkBuddyCheckInStore')
+workbuddy_engine = src('Providers/WorkBuddy/WorkBuddyCheckInEngine')
+check('checkIns.refreshStatusOnPageEntry(instanceId)' in detail and 'pageEntryStatusCooldown: TimeInterval = 5 * 60' in workbuddy_store and 'pageEntryStatusTasks[id] == nil' in workbuddy_store and 'refreshStatusOnPageEntry(instance.id)' not in src('Providers/WorkBuddy/WorkBuddyCheckInSection'), 'WorkBuddy page-entry refresh throttled at stable screen boundary')
+check('if intent != .status {' in workbuddy_engine and 'records[id]?.balance = nil' in workbuddy_engine and 'guard let remaining = credits.remainingCredits else { throw Failure.invalidResponse }' in workbuddy_engine, 'WorkBuddy passive refresh preserves last valid balance')
+detail_store = src('Providers/ProviderConfigStore')
+check('let split = store.partitionedEntries(for: instance.id)' in detail and 'partitionedEntriesByInstance.removeAll' in detail_store and 'func partitionedEntries(for instanceId: String)' in detail_store, 'provider detail reuses cached visible/hidden model groups')
 paths = [IOS/'Views/Providers/AutoClawLoginSheet.swift',IOS/'Providers/Quota/NativeBalanceRefreshCoordinator.swift']
 for family in ('AutoClaw','WorkBuddy','Trae','Raccoon'):
     paths.extend(sorted((IOS/'Providers'/family).glob('*.swift')))

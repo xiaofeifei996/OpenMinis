@@ -182,9 +182,16 @@ final class WorkBuddyCheckInEngine {
             let mayClaim = intent != .status && (intent != .automatic || !checkedToday(id))
             balanceRefreshStarted?(acc)
             records[id]?.error = nil
-            records[id]?.balance = nil
-            records[id]?.credits = nil
-            changed?() // Failure/cancellation must not leave the old amount on screen.
+            // A status read is just a refresh of the existing snapshot. Keep
+            // the last confirmed balance visible while the request is in flight
+            // and if it fails; the footer reports staleness/errors separately.
+            // Explicit check-in/automatic claim still clear the old amount, so
+            // a failed mutating operation cannot masquerade as current data.
+            if intent != .status {
+                records[id]?.balance = nil
+                records[id]?.credits = nil
+            }
+            changed?()
             if acc.region == .international {
                 // Never invoked by the daily scheduler. No daily status endpoint exists.
                 if intent == .manual && records[id]?.trialClaimed != true {
@@ -218,11 +225,12 @@ final class WorkBuddyCheckInEngine {
             let json = try Self.decode(summary)
             guard Self.code(json) == 0, let data = json["data"] as? [String: Any] else { throw Failure.invalidResponse }
             let credits = WorkBuddyCreditSummary.parse(data)
+            guard let remaining = credits.remainingCredits else { throw Failure.invalidResponse }
             guard valid(acc, intent, generation) else { return }
             records[id]?.credits = credits
-            records[id]?.balance = credits.remainingCredits
+            records[id]?.balance = remaining
             records[id]?.retryAfter = nil
-            balanceObserved?(acc, credits.remainingCredits)
+            balanceObserved?(acc, remaining)
         } catch {
             guard valid(acc, intent, generation) else { return }
             // Whitelisted error categories only; no server text, tokens or PII.

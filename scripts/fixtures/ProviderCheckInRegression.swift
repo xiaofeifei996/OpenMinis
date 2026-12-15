@@ -75,6 +75,44 @@ struct ProviderCheckInRegression {
         precondition(calls == [status, summary], "confirmed day must not claim twice")
         now.addTimeInterval(16 * 3600)
         precondition(!engine.checkedToday("w"), "Shanghai midnight expires confirmation")
+
+        // A passive page/status refresh preserves the last good balance both
+        // while loading and on failure; a mutating manual attempt does not.
+        var observedDuringStatus: Double?
+        var preserved: Engine!
+        preserved = Engine(records: ["w": Engine.Record(identity: "fixture", balance: 42.5)],
+                           account: { _ in account }, now: { now }) { _, _ in
+            observedDuringStatus = preserved.record("w")?.balance
+            throw Engine.Failure.network
+        }
+        await preserved.run("w", intent: .status)
+        precondition(observedDuringStatus == 42.5 && preserved.record("w")?.balance == 42.5,
+                     "status refresh must preserve the last confirmed balance on failure")
+        precondition(preserved.record("w")?.error == .network)
+        var failedClaim: Engine!
+        failedClaim = Engine(records: ["w": Engine.Record(identity: "fixture", balance: 42.5)],
+                             account: { _ in account }, now: { now }) { _, _ in
+            throw Engine.Failure.network
+        }
+        await failedClaim.run("w", intent: .manual)
+        precondition(failedClaim.record("w")?.balance == nil,
+                     "failed mutating check-in must not present stale balance as fresh")
+
+        // A nominally successful summary without a usable total is not a new
+        // balance; keep the cached amount and expose a refresh error instead.
+        var missingTotal: Engine!
+        missingTotal = Engine(records: ["w": Engine.Record(identity: "fixture", balance: 42.5)],
+                             account: { _ in account }, now: { now }) { _, path in
+            if path.hasSuffix(status) {
+                return .init(status: 200,
+                    data: Data(#"{"code":0,"data":{"today_checked_in":false}}"#.utf8))
+            }
+            return .init(status: 200, data: Data(#"{"code":0,"data":{}}"#.utf8))
+        }
+        await missingTotal.run("w", intent: .status)
+        precondition(missingTotal.record("w")?.balance == 42.5 && missingTotal.record("w")?.error == .invalidResponse,
+                     "missing TotalCredits must not erase the last confirmed balance")
+
         let partial = WorkBuddyCreditSummary.parse(["TotalCredits": true, "CreditGroups": [["Kind": "plan_base", "CycleTotalCapacity": 5, "CycleRemainCapacity": 2]]])
         precondition(partial.remainingCredits == nil && partial.planBase?.used == nil && partial.plan == nil)
     }

@@ -71,6 +71,14 @@ struct ProviderInstanceDetailView: View {
                     .foregroundStyle(.secondary)
             }
         }
+        .task(id: instanceId) {
+            guard let instance, WorkBuddyCheckInStore.supports(instance) else { return }
+            let checkIns = WorkBuddyCheckInStore.shared
+            checkIns.start()
+            // Own this once-per-page request at the stable screen boundary, not
+            // on a lazy List row that SwiftUI may remove/recreate while scrolling.
+            checkIns.refreshStatusOnPageEntry(instanceId)
+        }
         .navigationTitle(instance?.label ?? "Provider")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -986,7 +994,7 @@ struct ProviderInstanceDetailView: View {
         // it shows only what the picker offers, and the hidden ones collect in a
         // collapsed group at the end. The eye button there unhides a model and it
         // moves straight back up; delete works the same in both lists.
-        let split = HiddenModelsPartition.split(entries)
+        let split = store.partitionedEntries(for: instance.id)
         ForEach(split.visible) { entry in
             modelEntryRow(entry, isHidden: false)
         }

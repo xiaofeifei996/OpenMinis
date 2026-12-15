@@ -214,6 +214,7 @@ final class ProviderConfigStore: ObservableObject {
             // again whenever the parent observed config publishes.
             if oldValue.modelEntries != config.modelEntries {
                 sortedEntriesByInstance.removeAll(keepingCapacity: true)
+                partitionedEntriesByInstance.removeAll(keepingCapacity: true)
             }
             // Also covers backup/applyConfig, sync removals and bulk delete-all.
             // Model-entry-only edits keep the existing hot-path cache behavior.
@@ -254,6 +255,10 @@ final class ProviderConfigStore: ObservableObject {
     /// safe to keep across unrelated instance/group/auth changes; `config`
     /// invalidates it exactly when modelEntries changes.
     private var sortedEntriesByInstance: [String: [ModelEntry]] = [:]
+    /// The detail List re-evaluates its section builder as rows are prepared
+    /// during scrolling. Cache the two hidden/visible arrays with the sort so
+    /// repeated body passes don't rescan and allocate the full model list.
+    private var partitionedEntriesByInstance: [String: (visible: [ModelEntry], hidden: [ModelEntry])] = [:]
 
     private func currentEntryIndex() -> EntryIndex {
         if let entryIndex { return entryIndex }
@@ -1693,6 +1698,15 @@ final class ProviderConfigStore: ObservableObject {
             config.modelEntries.filter { $0.providerInstanceId == instanceId })
         sortedEntriesByInstance[instanceId] = sorted
         return sorted
+    }
+
+    /// Reuse the detail screen's existing stable partition, preserving its
+    /// release order and the identities used by both ForEach groups.
+    func partitionedEntries(for instanceId: String) -> (visible: [ModelEntry], hidden: [ModelEntry]) {
+        if let cached = partitionedEntriesByInstance[instanceId] { return cached }
+        let split = HiddenModelsPartition.split(entries(for: instanceId))
+        partitionedEntriesByInstance[instanceId] = split
+        return split
     }
 
     /// Entries a picker should show for one instance, newest/most capable first.

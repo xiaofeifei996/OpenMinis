@@ -940,6 +940,18 @@ check("attention: header badge, member pill, nav dot, quota sheet and provider p
 check("attention: watch starts with beginWatching and ends with endWatching when the task is cancelled",
       hints.contains("quota.beginWatching(instanceId: instanceId, reason: reason)") && hints.contains("quota.endWatching(instanceId: instanceId)")
       && hints.contains("content.task(id: instanceId)"))
+let quotaStoreClass = store.components(separatedBy: "final class QuotaStore: ObservableObject {").dropFirst().first?.components(separatedBy: "// MARK: - Reads").first ?? ""
+check("quota fetch progress publishes through an isolated status store, not every quota badge",
+      store.contains("final class QuotaRefreshStatusStore: ObservableObject")
+      && quotaStoreClass.contains("@Published private(set) var revision")
+      && !quotaStoreClass.contains("@Published private(set) var refreshingInstanceIds")
+      && store.contains("refreshStatus.begin(instanceIds)") && store.contains("defer { refreshStatus.end(instanceIds) }")
+      && store.contains("QuotaRefreshStatusStore.shared.isRefreshing(instanceId)"))
+check("quota progress spinners observe only the isolated refresh-status store",
+      section.contains("@ObservedObject private var refreshStatus = QuotaRefreshStatusStore.shared")
+      && section.contains("refreshStatus.isRefreshing(instance.id)")
+      && source("Views/Providers/QuotaDetailSheet.swift").contains("@ObservedObject private var refreshStatus = QuotaRefreshStatusStore.shared")
+      && source("Views/Providers/QuotaDetailSheet.swift").contains("refreshStatus.isRefreshing(instanceId)"))
 check("scheduler: every tick sweeps all instances, attended only while watched; no 30-min recency filter",
       store.contains("attended: isWatched(instance.id)).isAllowed") && store.contains("attended: attended)")
       && !store.contains("recentOnly") && store.contains("guard instanceNotes[instance.id] == nil else { return false }"))

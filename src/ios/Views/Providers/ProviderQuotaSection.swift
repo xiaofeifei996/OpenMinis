@@ -24,6 +24,7 @@ struct ProviderQuotaSection: View {
     @Binding var consoleURL: URL?
 
     @ObservedObject private var quota = QuotaStore.shared
+    @ObservedObject private var refreshStatus = QuotaRefreshStatusStore.shared
     @State private var blockedMessage: String?
 
     var body: some View {
@@ -53,7 +54,7 @@ struct ProviderQuotaSection: View {
             Text("Quota")
             Spacer()
             if canRefresh(display) {
-                if quota.isRefreshing(instance.id) {
+                if refreshStatus.isRefreshing(instance.id) {
                     ProgressView().controlSize(.mini)
                 } else {
                     Button {

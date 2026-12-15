@@ -29,6 +29,7 @@ struct QuotaDetailSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var quota = QuotaStore.shared
+    @ObservedObject private var refreshStatus = QuotaRefreshStatusStore.shared
     @State private var blockedMessage: String?
     /// [T-quota-console-links] The vendor usage page, in the in-app browser.
     @State private var consoleURL: URL?
@@ -96,7 +97,7 @@ struct QuotaDetailSheet: View {
                 }
                 ToolbarItem(placement: .primaryAction) {
                     if canRefreshQuota {
-                        if quota.isRefreshing(instanceId) {
+                        if refreshStatus.isRefreshing(instanceId) {
                             ProgressView()
                         } else {
                             Button {

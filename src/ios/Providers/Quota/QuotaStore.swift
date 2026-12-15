@@ -37,6 +37,30 @@ import Foundation
 
 private let logger = AppLogger(category: "Quota")
 
+/// Refresh-in-flight state has a separate observation channel from quota data.
+/// The picker renders many quota hints, none of which use the spinner; publishing
+/// fetch start/end on QuotaStore used to invalidate every visible hint during
+/// scrolling even before any balance changed.
+@MainActor
+final class QuotaRefreshStatusStore: ObservableObject {
+    static let shared = QuotaRefreshStatusStore()
+    @Published private(set) var refreshingInstanceIds: Set<String> = []
+
+    private init() {}
+
+    func isRefreshing(_ instanceId: String) -> Bool {
+        refreshingInstanceIds.contains(instanceId)
+    }
+
+    fileprivate func begin(_ instanceIds: Set<String>) {
+        refreshingInstanceIds.formUnion(instanceIds)
+    }
+
+    fileprivate func end(_ instanceIds: Set<String>) {
+        refreshingInstanceIds.subtract(instanceIds)
+    }
+}
+
 /// What the detail section shows for one instance.
 enum QuotaInstanceDisplay: Equatable {
     /// Hidden: disabled instance or no credential (the credential section
@@ -131,8 +155,6 @@ final class QuotaStore: ObservableObject {
 
     /// Bumped on every visible change; views observe the store as a whole.
     @Published private(set) var revision: Int = 0
-    /// Instances whose subject is being fetched right now.
-    @Published private(set) var refreshingInstanceIds: Set<String> = []
 
     private(set) var subjects: [QuotaSubjectID: QuotaSubject] = [:]
     private(set) var pools: [QuotaPoolKey: QuotaPool] = [:]
@@ -211,7 +233,9 @@ final class QuotaStore: ObservableObject {
         return bindings.filter { pools[$0.poolKey]?.subjectId == subject }
     }
 
-    func isRefreshing(_ instanceId: String) -> Bool { refreshingInstanceIds.contains(instanceId) }
+    func isRefreshing(_ instanceId: String) -> Bool {
+        QuotaRefreshStatusStore.shared.isRefreshing(instanceId)
+    }
 
     /// Other instances resolving to the same account (for the "don't add them up" note).
     func sharingInstanceIds(for instanceId: String) -> [String] {
@@ -521,8 +545,9 @@ final class QuotaStore: ObservableObject {
                               subjectId: QuotaSubjectID, credential: String, stamp: UInt64, flightKey: FlightKey,
                               forced: Bool, reason: String) async -> QuotaRefreshResult {
         let instanceIds = subjects[subjectId]?.instanceIds ?? [d.instanceId]
-        refreshingInstanceIds.formUnion(instanceIds)
-        defer { refreshingInstanceIds.subtract(instanceIds) }
+        let refreshStatus = QuotaRefreshStatusStore.shared
+        refreshStatus.begin(instanceIds)
+        defer { refreshStatus.end(instanceIds) }
         let started = Date()
         logger.info("[Quota] 🔄 fetch \(adapter.adapterId) subject=\(subjectId) forced=\(forced) reason=\(reason)")
 

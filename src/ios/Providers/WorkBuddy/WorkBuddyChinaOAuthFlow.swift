@@ -17,6 +17,8 @@ enum WorkBuddyChinaOAuthFlow {
     static let userAgent = "WorkBuddy/5.5.6"
     static let signInTimeout: TimeInterval = 5 * 60
 
+    private static let logger = AppLogger(category: "WorkBuddyCatalog")
+
     struct LoginState: Sendable {
         let state: String
         let authorizationURL: URL
@@ -266,6 +268,63 @@ enum WorkBuddyChinaOAuthFlow {
         )
     }
 
+    private static func fetchCatalogPayload(
+        accessToken: String,
+        userID: String?,
+        domain: String?,
+        enterpriseID: String?,
+        region: WorkBuddyRegion,
+        session: URLSession
+    ) async throws -> [String: Any] {
+        let common: [String: String] = [
+            "Authorization": "Bearer \(accessToken)",
+            "X-Product": "SaaS",
+            "X-IDE-Type": region.ideName,
+            "X-IDE-Name": region.ideName,
+            "X-IDE-Version": region.clientVersion,
+            "X-Requested-With": "XMLHttpRequest",
+            "X-Agent-Intent": "craft",
+            "X-Agent-Purpose": "conversation",
+            "User-Agent": region.userAgent,
+            "Accept": "application/json",
+            "Accept-Language": region.acceptLanguage,
+        ]
+        let domainHeader = (domain?.isEmpty == false ? domain! : region.domain)
+        let identity: [String: String] = (userID.map { ["X-User-Id": $0] } ?? [:])
+            .merging(enterpriseID.map { ["X-Enterprise-Id": $0, "X-Tenant-Id": $0] } ?? [:]) { _, new in new }
+        let withIdentity = common.merging(["X-Domain": domainHeader]) { _, new in new }
+            .merging(identity) { _, new in new }
+        let withDomain = common.merging(["X-Domain": domainHeader]) { _, new in new }
+
+        // Widest → narrowest. Duplicates dropped so an instance that never
+        // stored identity data does not pay for a second identical request.
+        var ladder: [[String: String]] = []
+        for candidate in [withIdentity, withDomain, common]
+        where !ladder.contains(where: { $0 == candidate }) {
+            ladder.append(candidate)
+        }
+
+        let url = URL(string: region.catalogBase)
+        var lastError: Error = FlowError.invalidResponse
+        for (index, headers) in ladder.enumerated() {
+            do {
+                return try await requestJSON(
+                    path: "/v3/config",
+                    method: "GET",
+                    headers: headers,
+                    body: nil,
+                    base: url,
+                    region: region,
+                    session: session
+                )
+            } catch FlowError.http(let status) where status == 401 || status == 403 {
+                lastError = FlowError.http(status: status)
+                logger.warning("[ModelList] WorkBuddy catalog rejected attempt \(index + 1)/\(ladder.count) with HTTP \(status); stepping down identity headers")
+            }
+        }
+        throw lastError
+    }
+
     /// Fetch the same account-scoped model catalog used by WorkBuddy's picker.
     /// WorkBuddy returns model IDs in agents[].models, with display metadata in models[].
     static func fetchModels(
@@ -276,30 +335,11 @@ enum WorkBuddyChinaOAuthFlow {
         region: WorkBuddyRegion = .china,
         session: URLSession = .shared
     ) async throws -> [LLMModel] {
-        let payload = try await requestJSON(
-            path: "/v3/config",
-            method: "GET",
-            headers: [
-                "Authorization": "Bearer \\(accessToken)",
-                "X-Domain": (domain?.isEmpty == false ? domain! : region.domain),
-                "X-Product": "SaaS",
-                "X-IDE-Type": region.ideName,
-                "X-IDE-Name": region.ideName,
-                "X-IDE-Version": region.clientVersion,
-                "X-Requested-With": "XMLHttpRequest",
-                "X-Agent-Intent": "craft",
-                "X-Agent-Purpose": "conversation",
-                // The bare WorkBuddy user-agent receives the IDE config,
-                // which does not contain the CLI model picker. Match Apelin/kwk.
-                "User-Agent": region.userAgent,
-                "Accept": "application/json",
-                "Accept-Language": region.acceptLanguage,
-                // Model catalog requests must carry the signed-in account identity
-                // rather than suppressing enterprise context as the login polls do.
-            ].merging(userID.map { ["X-User-Id": $0] } ?? [:]) { _, new in new }
-             .merging(enterpriseID.map { ["X-Enterprise-Id": $0, "X-Tenant-Id": $0] } ?? [:]) { _, new in new },
-            body: nil,
-            base: URL(string: region.catalogBase),
+        let payload = try await fetchCatalogPayload(
+            accessToken: accessToken,
+            userID: userID,
+            domain: domain,
+            enterpriseID: enterpriseID,
             region: region,
             session: session
         )

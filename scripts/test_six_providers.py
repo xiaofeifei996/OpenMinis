@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline integration checks: no account data, login, or provider requests."""
 import argparse
+import json
 import re
 import shutil
 import subprocess
@@ -61,6 +62,10 @@ check('AutoClawAPI.sendCode(' in src('Views/Providers/AutoClawLoginSheet') and '
 for family in ('Trae','WorkBuddy'):
     ui = src(f'Providers/{family}/{family}CheckInSection')
     check(f'{family}CheckInSection(instance: instance)' in detail and 'guard !international else' in ui and 'intent: .manual' in ui and 'intent: .status' in ui, family + ' check-in and refresh are distinct')
+openai = src('Providers/OpenAI/OpenAIProvider')
+check('only accepts streaming requests' in openai and 'only supports streaming requests' in openai, 'stream-only wording: accepted/allowed streaming requests are recognized')
+check('lower.contains("please set") && lower.contains("stream") && lower.contains("true")' in openai, 'stream-only wording: explicit JSON stream=true request is recognized')
+check('NonStreamUnsupportedGate.shared.insert(nonStreamGateKey)' in openai and 'retrying over SSE' in openai and 'return try await sendMessageViaStream(' in openai, 'matched non-stream 400 retries SSE and remembers the provider/model gate')
 workbuddy_store = src('Providers/WorkBuddy/WorkBuddyCheckInStore')
 workbuddy_engine = src('Providers/WorkBuddy/WorkBuddyCheckInEngine')
 check('checkIns.refreshStatusOnPageEntry(instanceId)' in detail and 'pageEntryStatusCooldown: TimeInterval = 5 * 60' in workbuddy_store and 'pageEntryStatusTasks[id] == nil' in workbuddy_store and 'refreshStatusOnPageEntry(instance.id)' not in src('Providers/WorkBuddy/WorkBuddyCheckInSection'), 'WorkBuddy page-entry refresh throttled at stable screen boundary')
@@ -84,3 +89,49 @@ with tempfile.TemporaryDirectory() as out:
     exe = str(Path(out)/'test')
     subprocess.run([swiftc,'-swift-version','5','-parse-as-library',*[str(IOS/'Providers'/(path+'.swift')) for path in fixtures], str(ROOT/'scripts/fixtures/ProviderCheckInRegression.swift'),'-o',exe], check=True)
     subprocess.run([exe],check=True,timeout=60)
+
+    # Compile the actual production matcher in isolation so this regression
+    # covers wording variants, status gating, and false-positive rejection.
+    source = src('Providers/OpenAI/OpenAIProvider')
+    start = source.index('private final class NonStreamUnsupportedGate')
+    open_brace = source.index('{', start)
+    depth, end = 0, None
+    for index in range(open_brace, len(source)):
+        if source[index] == '{': depth += 1
+        elif source[index] == '}':
+            depth -= 1
+            if depth == 0:
+                end = index + 1
+                break
+    if end is None: raise SystemExit('FAIL unterminated NonStreamUnsupportedGate')
+    matcher = source[start:end]
+    cases = [
+        (400, 'This site only accepts streaming requests; please set "stream": true.', True),
+        (400, '{"message":"This site only accepts streaming requests; please set \\\"stream\\\": true."}', True),
+        (422, 'This endpoint only supports streaming requests.', True),
+        (400, 'Non-stream chat request is currently not supported', True),
+        (400, 'Stream must be set to true', True),
+        (400, 'Invalid model name', False),
+        (429, 'This site only accepts streaming requests', False),
+        (500, 'please set stream to true', False),
+    ]
+    case_rows = ',\n'.join(f'({status}, {json.dumps(body)}, {str(expected).lower()})' for status, body, expected in cases)
+    harness = f'''import Foundation
+{matcher}
+@main struct NonStreamFallbackRegression {{
+    static func main() {{
+        let gate = NonStreamUnsupportedGate.shared
+        let cases: [(Int, String, Bool)] = [{case_rows}]
+        for (status, body, expected) in cases {{
+            let actual = gate.matches(statusCode: status, body: body)
+            guard actual == expected else {{ fatalError("unexpected match status=\\(status), body=\\(body)") }}
+        }}
+        print("PASS Swift: non-stream rejection matcher (8 cases)")
+    }}
+}}
+'''
+    harness_path = Path(out)/'NonStreamFallbackRegression.swift'
+    harness_path.write_text(harness)
+    matcher_exe = str(Path(out)/'nonstream-matcher')
+    subprocess.run([swiftc,'-swift-version','5',str(harness_path),'-o',matcher_exe],check=True)
+    subprocess.run([matcher_exe],check=True,timeout=20)

@@ -52,6 +52,14 @@ private final class NonStreamUnsupportedGate: @unchecked Sendable {
         let lower = body.lowercased()
         if lower.contains("non-stream") || lower.contains("nonstream") { return true }
         if lower.contains("stream must be set to true") || lower.contains("stream must be true") { return true }
+        // Some relays do not say "non-stream": they report that the site
+        // accepts streaming only and ask the client to set the JSON `stream`
+        // field. Match these explicit capability messages as well.
+        if lower.contains("only accepts streaming requests")
+            || lower.contains("only supports streaming requests")
+            || (lower.contains("please set") && lower.contains("stream") && lower.contains("true")) {
+            return true
+        }
         if lower.contains("11101") && lower.contains("stream") { return true }
         return false
     }

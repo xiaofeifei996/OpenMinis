@@ -49,17 +49,42 @@ private final class NonStreamUnsupportedGate: @unchecked Sendable {
     /// mistaken for a capability answer.
     func matches(statusCode: Int, body: String) -> Bool {
         guard statusCode == 400 || statusCode == 422 else { return false }
-        let lower = body.lowercased()
+        // Decode standard error-message fields as well as checking raw text:
+        // JSON may escape every Chinese character as a Unicode sequence.
+        var messageTexts = [body]
+        if let data = body.data(using: .utf8),
+           let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            let error = json["error"] as? [String: Any]
+            let candidates: [Any?] = [
+                json["message"], json["msg"], json["detail"], json["error"],
+                error?["message"], error?["msg"], error?["detail"]
+            ]
+            messageTexts.append(contentsOf: candidates.compactMap { $0 as? String })
+        }
+        let lower = messageTexts.joined(separator: "\n").lowercased()
         if lower.contains("non-stream") || lower.contains("nonstream") { return true }
-        if lower.contains("stream must be set to true") || lower.contains("stream must be true") { return true }
-        // Some relays do not say "non-stream": they report that the site
-        // accepts streaming only and ask the client to set the JSON `stream`
-        // field. Match these explicit capability messages as well.
-        if lower.contains("only accepts streaming requests")
-            || lower.contains("only supports streaming requests")
-            || (lower.contains("please set") && lower.contains("stream") && lower.contains("true")) {
+        // Relays express the same capability in different ways, including
+        // Jarvis: "streaming mode only; set stream to true". Normalize wire
+        // punctuation (JSON quotes/escapes, '=', ':') and whitespace before
+        // matching English directives. Do not infer this from disconnected
+        // occurrences of "please set", "stream", and "true" in an error.
+        let words = lower.replacingOccurrences(
+            of: #"[^a-z0-9_]+"#, with: " ", options: .regularExpression
+        ).split(separator: " ").joined(separator: " ")
+        let onlyStreamingPhrases = [
+            "stream must be set to true", "stream must be true",
+            "only accepts streaming requests", "only supports streaming requests",
+            "only accepts streaming output", "only supports streaming output",
+            "only supports streaming mode", "streaming mode only",
+            "streaming requests only", "streaming output only"
+        ]
+        let paddedWords = " " + words + " "
+        if onlyStreamingPhrases.contains(where: { paddedWords.contains(" " + $0 + " ") }) { return true }
+        if ["只接受流式", "仅接受流式", "只支持流式", "仅支持流式"].contains(where: { lower.contains($0) }) {
             return true
         }
+        let streamTrueDirective = #"\b(?:set (?:the )?stream(?: (?:field|parameter))? (?:to )?true|stream (?:must|has to|needs to) be (?:set to )?true)\b"#
+        if words.range(of: streamTrueDirective, options: .regularExpression) != nil { return true }
         if lower.contains("11101") && lower.contains("stream") { return true }
         return false
     }

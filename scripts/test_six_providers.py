@@ -64,7 +64,11 @@ for family in ('Trae','WorkBuddy'):
     check(f'{family}CheckInSection(instance: instance)' in detail and 'guard !international else' in ui and 'intent: .manual' in ui and 'intent: .status' in ui, family + ' check-in and refresh are distinct')
 openai = src('Providers/OpenAI/OpenAIProvider')
 check('only accepts streaming requests' in openai and 'only supports streaming requests' in openai, 'stream-only wording: accepted/allowed streaming requests are recognized')
-check('lower.contains("please set") && lower.contains("stream") && lower.contains("true")' in openai, 'stream-only wording: explicit JSON stream=true request is recognized')
+check('let streamTrueDirective = #' in openai and 'words.range(of: streamTrueDirective, options: .regularExpression)' in openai and 'lower.contains("please set") && lower.contains("stream") && lower.contains("true")' not in openai, 'stream-only wording: stream=true must be an explicit directive, not disconnected words')
+check('"streaming mode only"' in openai and all(phrase in openai for phrase in ['只接受流式', '仅接受流式', '只支持流式', '仅支持流式']), 'stream-only wording: Jarvis and Chinese-only capability errors are recognized')
+check('of: #"[^a-z0-9_]+"#' in openai and 'paddedWords.contains(" " + $0 + " ")' in openai, 'stream-only wording: normalize punctuation and whitespace with whole-word phrase matching')
+check('guard statusCode == 400 || statusCode == 422 else { return false }' in openai, 'stream-only wording: authentication, rate-limit, and 5xx responses cannot learn the gate')
+check('JSONSerialization.jsonObject(with: data)' in openai and 'messageTexts.append(contentsOf: candidates.compactMap' in openai, 'stream-only wording: JSON Unicode escapes are decoded before checking error messages')
 check('NonStreamUnsupportedGate.shared.insert(nonStreamGateKey)' in openai and 'retrying over SSE' in openai and 'return try await sendMessageViaStream(' in openai, 'matched non-stream 400 retries SSE and remembers the provider/model gate')
 workbuddy_store = src('Providers/WorkBuddy/WorkBuddyCheckInStore')
 workbuddy_engine = src('Providers/WorkBuddy/WorkBuddyCheckInEngine')
@@ -105,6 +109,10 @@ with tempfile.TemporaryDirectory() as out:
                 break
     if end is None: raise SystemExit('FAIL unterminated NonStreamUnsupportedGate')
     matcher = source[start:end]
+    jarvis = (
+        '贾维斯只接受流式输出，请在客户端把 stream 设为 true 后再试。 '
+        'Jarvis answers in streaming mode only; set stream to true.'
+    )
     cases = [
         (400, 'This site only accepts streaming requests; please set "stream": true.', True),
         (400, '{"message":"This site only accepts streaming requests; please set \\\"stream\\\": true."}', True),
@@ -114,8 +122,57 @@ with tempfile.TemporaryDirectory() as out:
         (400, 'Invalid model name', False),
         (429, 'This site only accepts streaming requests', False),
         (500, 'please set stream to true', False),
+        (400, jarvis, True),
+        (400, json.dumps({'error': {'message': jarvis}}, ensure_ascii=False), True),
+        (422, json.dumps({'error': {'message': jarvis}}, ensure_ascii=True), True),
+        (400, 'Jarvis answers in streaming mode only.', True),
+        (400, '贾维斯只接受流式输出，请在客户端把 stream 设为 true 后再试。', True),
+        (422, '本站仅支持流式请求。', True),
+        (400, '接口仅接受流式输出。', True),
+        (422, '接口只支持流式请求。', True),
+        (400, json.dumps({'message': '本站仅支持流式请求。'}), True),
+        (422, json.dumps({'error': {'msg': '接口只接受流式输出。'}}), True),
+        (400, json.dumps({'error': '接口仅接受流式输出。'}), True),
+        (400, 'Set stream to true.', True),
+        (422, 'PLEASE SET "STREAM": TRUE', True),
+        (400, 'set `stream` = true', True),
+        (400, "Please set 'stream' to true.", True),
+        (422, 'Please set the stream parameter to true.', True),
+        (400, 'Set the stream field: true', True),
+        (400, 'Jarvis answers in STREAMING\n\tMODE   ONLY; set stream to true.', True),
+        (400, 'Please set “stream”: true.', True),
+        (422, 'Stream needs to be true.', True),
+        (400, 'Stream has to be set to true.', True),
+        (400, 'Use streaming output only.', True),
+        (400, 'This site only accepts streaming output.', True),
+        (422, 'This endpoint only supports streaming mode.', True),
+        (400, 'please set verbose to true; stream output is malformed', False),
+        (400, 'please set stream to false; true is invalid here', False),
+        (422, 'Invalid tool argument: true is not allowed; stream was requested', False),
+        (400, 'stream disconnected', False),
+        (400, 'Invalid stream token', False),
+        (400, 'Unknown stream parameter', False),
+        (400, 'Streaming is not supported.', False),
+        (400, 'streaming mode onlyness is invalid', False),
+        (400, 'nostreaming mode only is an invalid setting', False),
+        (400, '{"error":{"message":"Invalid model name","stream":true}}', False),
+        (400, 'The true value is invalid; please set max_tokens before opening the stream', False),
+        (400, 'set stream to true_value', False),
+        (400, 'Stream must be true_value', False),
+        (422, 'Stream must be set to true_value', False),
+        (400, 'set stream_mode to true', False),
+        (400, '{"code":11101,"message":"stream mode unsupported"}', True),
+        (400, 'error 11101: invalid model', False),
+        (422, '{"code":11101,"message":"Non-stream chat is not supported"}', True),
+        (400, '', False),
+        (422, 'No quota left', False),
     ]
-    case_rows = ',\n'.join(f'({status}, {json.dumps(body)}, {str(expected).lower()})' for status, body, expected in cases)
+    # Even the exact reported capability message cannot learn the gate when
+    # the response is authentication, throttling, a success, or a 5xx error.
+    cases.extend((status, jarvis, False) for status in [200, 401, 403, 404, 408, 409, 429, 500, 502, 503, 504, 529])
+    # Swift uses \\u{...}, not JSON's \\uXXXX, for source literals. Keep literal
+    # Unicode here; json.dumps still escapes backslashes inside JSON bodies.
+    case_rows = ',\n'.join(f'({status}, {json.dumps(body, ensure_ascii=False)}, {str(expected).lower()})' for status, body, expected in cases)
     harness = f'''import Foundation
 {matcher}
 @main struct NonStreamFallbackRegression {{
@@ -126,7 +183,20 @@ with tempfile.TemporaryDirectory() as out:
             let actual = gate.matches(statusCode: status, body: body)
             guard actual == expected else {{ fatalError("unexpected match status=\\(status), body=\\(body)") }}
         }}
-        print("PASS Swift: non-stream rejection matcher (8 cases)")
+        let key = "fixture-instance|https://relay.invalid|fixture-model"
+        let otherInstance = "other-instance|https://relay.invalid|fixture-model"
+        let otherModel = "fixture-instance|https://relay.invalid|other-model"
+        let otherBase = "fixture-instance|https://other-relay.invalid|fixture-model"
+        guard !gate.contains(key) && !gate.contains(otherInstance) && !gate.contains(otherModel) && !gate.contains(otherBase) else {{
+            fatalError("matching alone must not mutate the learned gate")
+        }}
+        gate.insert(key)
+        gate.insert(key)
+        guard gate.contains(key) && !gate.contains(otherInstance) && !gate.contains(otherModel) && !gate.contains(otherBase) else {{
+            fatalError("learned streaming gate must remain isolated per instance/base/model")
+        }}
+        print("PASS Swift: non-stream rejection matcher ({len(cases)} cases)")
+        print("PASS Swift: non-stream learned gate isolation and idempotence")
     }}
 }}
 '''

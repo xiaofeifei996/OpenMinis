@@ -69,6 +69,10 @@ check('"streaming mode only"' in openai and all(phrase in openai for phrase in [
 check('of: #"[^a-z0-9_]+"#' in openai and 'paddedWords.contains(" " + $0 + " ")' in openai, 'stream-only wording: normalize punctuation and whitespace with whole-word phrase matching')
 check('guard statusCode == 400 || statusCode == 422 else { return false }' in openai, 'stream-only wording: authentication, rate-limit, and 5xx responses cannot learn the gate')
 check('JSONSerialization.jsonObject(with: data)' in openai and 'messageTexts.append(contentsOf: candidates.compactMap' in openai, 'stream-only wording: JSON Unicode escapes are decoded before checking error messages')
+check('func matchesEdgeHTMLFailure(statusCode: Int, body: String) -> Bool' in openai and 'guard [502, 503, 504, 520, 521, 522, 523, 524].contains(statusCode) else { return false }' in openai, 'edge HTML 5xx: only gateway statuses are eligible')
+check('guard [502, 503, 504, 520, 521, 522, 523, 524].contains(statusCode) else { return false }' in openai and 'head.hasPrefix("<!doctype html") || head.hasPrefix("<html")' in openai, 'edge HTML 5xx: an HTML body is required, not a JSON relay error')
+check('if NonStreamUnsupportedGate.shared.matchesEdgeHTMLFailure(statusCode: statusCode, body: body)' in openai and '[nonstream-fallback] \\(networkTag) edge HTML \\(statusCode) for stream=false, retrying over SSE' in openai, 'edge HTML 5xx on stream=false retries the message over SSE')
+check('guard statusCode == 400 || statusCode == 422 else { return false }' in openai and 'matchesEdgeHTMLFailure' not in openai.split('func matchesEdgeHTMLFailure',1)[0].split('func matches(',1)[1], 'edge HTML 5xx: capability matcher still excludes 5xx')
 check('NonStreamUnsupportedGate.shared.insert(nonStreamGateKey)' in openai and 'retrying over SSE' in openai and 'return try await sendMessageViaStream(' in openai, 'matched non-stream 400 retries SSE and remembers the provider/model gate')
 workbuddy_store = src('Providers/WorkBuddy/WorkBuddyCheckInStore')
 workbuddy_engine = src('Providers/WorkBuddy/WorkBuddyCheckInEngine')
@@ -170,9 +174,42 @@ with tempfile.TemporaryDirectory() as out:
     # Even the exact reported capability message cannot learn the gate when
     # the response is authentication, throttling, a success, or a 5xx error.
     cases.extend((status, jarvis, False) for status in [200, 401, 403, 404, 408, 409, 429, 500, 502, 503, 504, 529])
+    # Edge/CDN HTML failure pages seen on a streaming-only relay when the
+    # non-streaming POST is refused before the model runs. Kept separate from
+    # the capability matcher: only these gateway statuses plus markup qualify.
+    cf_page = (
+        '<!DOCTYPE html><!--[if lt IE 7]> <html class="no-js ie6 oldie" lang="en-US"> <![endif]-->'
+        '<!--[if IE 7]> <html class="no-js ie7 oldie" lang="en-US"> <![endif]-->'
+        '<!--[if IE 8]> <html class="no-js ie8 oldie" lang="en-US"> <![endif]-->'
+        '<html lang="en-US"><head><title>example.com | 502: Bad gateway</title></head>'
+        '<body><h1>Bad gateway</h1><p>Error code 502</p></body></html>'
+    )
+    edge_cases = [
+        (502, cf_page, True),
+        (503, '<html><body>maintenance</body></html>', True),
+        (504, '<!doctype html><title>Gateway Timeout</title>', True),
+        (520, '<!DOCTYPE HTML><html><body>unknown error</body></html>', True),
+        (523, '<html>origin is unreachable</html>', True),
+        (502, '  \n<!DOCTYPE html><html></html>', True),
+        (502, '<HTML><head></head></HTML>', True),
+        (502, jarvis, False),
+        (502, '{"error":{"message":"bad gateway"}}', False),
+        (502, '{"error":{"message":"broken <html>"}}', False),
+        (502, 'Bad gateway', False),
+        (502, 'upstream <html> fragment without doctype start', False),
+        (502, '', False),
+        (502, '<?xml version="1.0"?><html></html>', False),
+        (400, '<!DOCTYPE html>', False),
+        (200, '<!DOCTYPE html>', False),
+        (401, '<html></html>', False),
+        (403, '<html></html>', False),
+        (429, '<html></html>', False),
+        (500, '<!DOCTYPE html>', False),
+    ]
     # Swift uses \\u{...}, not JSON's \\uXXXX, for source literals. Keep literal
     # Unicode here; json.dumps still escapes backslashes inside JSON bodies.
     case_rows = ',\n'.join(f'({status}, {json.dumps(body, ensure_ascii=False)}, {str(expected).lower()})' for status, body, expected in cases)
+    edge_rows = ',\n'.join(f'({status}, {json.dumps(body, ensure_ascii=False)}, {str(expected).lower()})' for status, body, expected in edge_cases)
     harness = f'''import Foundation
 {matcher}
 @main struct NonStreamFallbackRegression {{
@@ -196,6 +233,12 @@ with tempfile.TemporaryDirectory() as out:
             fatalError("learned streaming gate must remain isolated per instance/base/model")
         }}
         print("PASS Swift: non-stream rejection matcher ({len(cases)} cases)")
+        let edgeCases: [(Int, String, Bool)] = [{edge_rows}]
+        for (status, body, expected) in edgeCases {{
+            let actual = gate.matchesEdgeHTMLFailure(statusCode: status, body: body)
+            guard actual == expected else {{ fatalError("unexpected edge match status=\\(status), body=\\(body)") }}
+        }}
+        print("PASS Swift: edge HTML 5xx detection ({len(edge_cases)} cases)")
         print("PASS Swift: non-stream learned gate isolation and idempotence")
     }}
 }}

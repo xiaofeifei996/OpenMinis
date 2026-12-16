@@ -88,6 +88,32 @@ private final class NonStreamUnsupportedGate: @unchecked Sendable {
         if lower.contains("11101") && lower.contains("stream") { return true }
         return false
     }
+
+    /// True when a non-streaming POST was answered by a CDN/edge HTML failure
+    /// page instead of the relay itself.
+    ///
+    /// Observed on an OpenAI-compatible site whose streaming route works: the
+    /// `stream: false` POST comes back 502 carrying Cloudflare's
+    /// `<!DOCTYPE html>` error page, so the model never ran and the latency
+    /// probe showed a raw HTML blob. `matches` cannot cover this — a genuine
+    /// upstream outage also answers 5xx and must keep being reported.
+    ///
+    /// Deliberately narrow: gateway-style statuses only, body must *start* with
+    /// markup, and a relay JSON error that merely embeds HTML is excluded.
+    /// Callers use it to replay the same message over SSE once, then also
+    /// remember the gate so later non-stream callers skip the doomed POST.
+    func matchesEdgeHTMLFailure(statusCode: Int, body: String) -> Bool {
+        guard [502, 503, 504, 520, 521, 522, 523, 524].contains(statusCode) else { return false }
+        let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.hasPrefix("<") else { return false }
+        let head = trimmed.prefix(32).lowercased()
+        guard head.hasPrefix("<!doctype html") || head.hasPrefix("<html") else { return false }
+        if let data = body.data(using: .utf8),
+           (try? JSONSerialization.jsonObject(with: data)) is [String: Any] {
+            return false
+        }
+        return true
+    }
 }
 
 /// Strips a trailing "/v1" segment (with or without trailing slash) from a
@@ -829,6 +855,21 @@ final class OpenAIProvider: LLMProvider {
             if NonStreamUnsupportedGate.shared.matches(statusCode: statusCode, body: body) {
                 NonStreamUnsupportedGate.shared.insert(nonStreamGateKey)
                 logger.info("[nonstream-fallback] \(networkTag) rejected stream=false, retrying over SSE: \(body.prefix(160))")
+                return try await sendMessageViaStream(
+                    messages: messages,
+                    systemPrompt: systemPrompt,
+                    maxTokens: maxTokens,
+                    temperature: temperature
+                )
+            }
+            // [T-nonstream-edge-html-502] A relay that only serves streaming
+            // capacity can answer the non-streaming POST from its CDN with an
+            // HTML 5xx page — the edge refuses before the model runs, while the
+            // same chat over SSE works. Replay this message over SSE and
+            // remember the gate so later non-stream callers skip the POST.
+            if NonStreamUnsupportedGate.shared.matchesEdgeHTMLFailure(statusCode: statusCode, body: body) {
+                NonStreamUnsupportedGate.shared.insert(nonStreamGateKey)
+                logger.info("[nonstream-fallback] \(networkTag) edge HTML \(statusCode) for stream=false, retrying over SSE")
                 return try await sendMessageViaStream(
                     messages: messages,
                     systemPrompt: systemPrompt,

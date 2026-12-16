@@ -133,5 +133,5 @@ with tempfile.TemporaryDirectory() as out:
     harness_path = Path(out)/'NonStreamFallbackRegression.swift'
     harness_path.write_text(harness)
     matcher_exe = str(Path(out)/'nonstream-matcher')
-    subprocess.run([swiftc,'-swift-version','5',str(harness_path),'-o',matcher_exe],check=True)
+    subprocess.run([swiftc,'-swift-version','5','-parse-as-library',str(harness_path),'-o',matcher_exe],check=True)
     subprocess.run([matcher_exe],check=True,timeout=20)

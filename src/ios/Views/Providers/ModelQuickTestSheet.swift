@@ -510,7 +510,6 @@ private struct TestCard: View {
                 Spacer()
                 statusBadge
             }
-            if run.kind == .text { textTimings }
             content
         }
         .padding(12)
@@ -547,7 +546,7 @@ private struct TestCard: View {
         default:
             HStack(spacing: 4) {
                 Image(systemName: "checkmark.seal.fill").foregroundStyle(.green)
-                if run.kind != .text, run.elapsed > 0 {
+                if run.elapsed > 0 {
                     Text(String(format: "%.1fs", run.elapsed))
                         .font(.caption2).foregroundStyle(.tertiary)
                 }
@@ -555,35 +554,12 @@ private struct TestCard: View {
         }
     }
 
-    private var textTimings: some View {
-        HStack(spacing: 14) {
-            HStack(spacing: 4) {
-                Text("First text")
-                Text(verbatim: run.firstTextLatency.map { String(format: "%.2fs", $0) } ?? "—")
-            }
-            HStack(spacing: 4) {
-                Text("Total time")
-                // Not a running timer: freeze only when the test ends.
-                Text(verbatim: run.state == .running || run.elapsed == 0
-                     ? "—" : String(format: "%.2fs", run.elapsed))
-            }
-        }
-        .font(.caption2)
-        .monospacedDigit()
-        .foregroundStyle(.secondary)
-    }
-
     @ViewBuilder private var content: some View {
         switch run.state {
         case .running:
-            if run.kind == .text, !run.streamingText.isEmpty {
-                replyText(run.streamingText)
-            } else {
-                Text("Testing…").font(.caption).foregroundStyle(.secondary)
-            }
+            Text("Testing…").font(.caption).foregroundStyle(.secondary)
 
         case .cancelled:
-            if !run.streamingText.isEmpty { replyText(run.streamingText) }
             Text("Cancelled").font(.caption).foregroundStyle(.secondary)
 
         case .text(let reply):
@@ -613,14 +589,8 @@ private struct TestCard: View {
             labeled("Transcribed", heard)
 
         case .failure(let message):
-            if !run.streamingText.isEmpty { replyText(run.streamingText) }
             Text(message).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
         }
-    }
-
-    private func replyText(_ text: String) -> some View {
-        Text(text).font(.subheadline).textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func labeled(_ title: LocalizedStringKey, _ text: String) -> some View {

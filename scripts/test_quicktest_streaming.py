@@ -44,11 +44,12 @@ check(lifecycle.index('generation = UUID()') < lifecycle.index('for task in task
 check('self.generation == token' in lifecycle and 'guard generation == token else { return }' in lifecycle, 'stale progress, completion and cleanup fenced')
 check('.onDisappear { model.cancelAll() }' in source and 'model.cancelAll()\n                        dismiss()' in source, 'Done and gesture dismissal cancel requests')
 check('run.firstTextLatency = nil' in lifecycle and 'run.streamingText = ""' in lifecycle and 'run.elapsed = 0' in lifecycle, 'rerun resets text and both timings')
-check('Text("First text")' in source and 'Text("Total time")' in source, 'timing labels distinguish first text from total')
-check('case .failure(let message):\n            if !run.streamingText.isEmpty' in source, 'failure preserves partial reply')
+check('if run.elapsed > 0 {' in source and 'First text' not in source and 'Total time' not in source, 'card shows one total-seconds badge, no separate first-text row')
+check('case .failure(let message):\n            Text(message)' in source and 'replyText(' not in source, 'card renders only the final reply and error text')
 check('text.isEmpty ? AppLocalized("(empty reply)") : text' in text_impl, 'completed empty reply keeps legacy explicit placeholder')
 catalog = json.loads((IOS/'Localizable.xcstrings').read_text())['strings']
-for key in ['First text','Total time','The test stream ended without a completion event. The reply may be incomplete.']:
+assert 'First text' not in catalog and 'Total time' not in catalog, 'retired timing labels removed from the catalog'
+for key in ['The test stream ended without a completion event. The reply may be incomplete.']:
     check(all(catalog[key]['localizations'][lang]['stringUnit']['value'] for lang in ['en','zh-Hans','zh-Hant']), 'localized '+key)
 legacy = (IOS/'MinisTests/Standalone/OpenCodeSessionHeaderTests.swift').read_text()
 check('makeProvider: { try await quickTestProvider(for: entry) }' in legacy, 'legacy OpenCode structure guard updated')

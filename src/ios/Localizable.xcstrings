@@ -1,6 +1,75 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+      "First text": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "First text"
+            }
+          },
+          "zh-Hans": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "首字"
+            }
+          },
+          "zh-Hant": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "首字"
+            }
+          }
+        }
+      },
+      "Total time": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Total time"
+            }
+          },
+          "zh-Hans": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "总耗时"
+            }
+          },
+          "zh-Hant": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "總耗時"
+            }
+          }
+        }
+      },
+      "The test stream ended without a completion event. The reply may be incomplete.": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "The test stream ended without a completion event. The reply may be incomplete."
+            }
+          },
+          "zh-Hans": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "测试流未收到完成标记便已结束，回复可能不完整。"
+            }
+          },
+          "zh-Hant": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "測試串流未收到完成標記便已結束，回覆可能不完整。"
+            }
+          }
+        }
+      },
     "Default for models without an override. Off disables only the round limit." : {
       "extractionState" : "manual",
       "localizations" : {

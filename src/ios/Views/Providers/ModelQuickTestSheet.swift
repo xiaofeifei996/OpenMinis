@@ -59,7 +59,10 @@ struct ModelQuickTestSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Done") { dismiss() }
+                    Button("Done") {
+                        model.cancelAll()
+                        dismiss()
+                    }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -72,6 +75,7 @@ struct ModelQuickTestSheet: View {
             }
         }
         .onAppear { model.runAllIfNeeded() }
+        .onDisappear { model.cancelAll() }
     }
 
     private var header: some View {
@@ -109,12 +113,79 @@ struct ModelQuickTestSheet: View {
     }
 }
 
+// BEGIN QuickTestTextStream
+/// Text smoke tests use the same streaming API as chat, never a stream=false
+/// probe or an automatic replay. Both timings include provider setup and use a
+/// monotonic clock. Only non-whitespace .text deltas count as first text; this
+/// layer relies on each provider to distinguish model prose from reasoning.
+@MainActor
+enum QuickTestTextStream {
+    struct Progress {
+        var text = ""
+        var firstTextLatency: TimeInterval?
+        var elapsed: TimeInterval = 0
+        var sawFinished = false
+    }
+
+    enum Failure: LocalizedError {
+        case incomplete
+        var errorDescription: String? {
+            AppLocalized("The test stream ended without a completion event. The reply may be incomplete.")
+        }
+    }
+
+    static func perform(
+        start: TimeInterval,
+        now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        makeProvider: () async throws -> any LLMProvider,
+        onProgress: (Progress) -> Void = { _ in }
+    ) async throws -> Progress {
+        try Task.checkCancellation()
+        let provider = try await makeProvider()
+        try Task.checkCancellation()
+        let messages = [LLMMessage(
+            role: .user,
+            content: "Hi! I'm setting you up in Minis. Say hello back in one short, friendly sentence.")]
+        let stream = try await provider.streamMessage(
+            messages: messages, systemPrompt: nil, maxTokens: 128, temperature: nil)
+        try Task.checkCancellation()
+        var progress = Progress()
+        for try await chunk in stream {
+            try Task.checkCancellation()
+            switch chunk {
+            case .text(let delta):
+                guard !progress.sawFinished, !delta.isEmpty else { continue }
+                // Preserve whitespace while concatenating; never trim each delta.
+                progress.text += delta
+                if progress.firstTextLatency == nil,
+                   !delta.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    progress.firstTextLatency = max(0, now() - start)
+                }
+                onProgress(progress)
+            case .finished:
+                // nil is a valid stop reason (e.g. Chat Completions [DONE]).
+                // Keep draining to release the stream and observe late errors.
+                progress.sawFinished = true
+            case .started, .usage:
+                break
+            }
+        }
+        // Cancellation can turn an AsyncThrowingStream iterator into normal EOF.
+        try Task.checkCancellation()
+        guard progress.sawFinished else { throw Failure.incomplete }
+        progress.elapsed = max(0, now() - start)
+        return progress
+    }
+}
+// END QuickTestTextStream
+
 // MARK: - One test's lifecycle
 
 @MainActor
 final class TestRun: ObservableObject, Identifiable {
     enum State: Equatable {
         case running
+        case cancelled
         case text(String)
         case image(Data)
         case audio(Data)
@@ -126,6 +197,9 @@ final class TestRun: ObservableObject, Identifiable {
     let kind: ModelQuickTestSheet.Kind
     @Published var state: State = .running
     @Published var elapsed: Double = 0
+    @Published var firstTextLatency: Double?
+    @Published var streamingText = ""
+    var startedAt: TimeInterval?
 
     init(kind: ModelQuickTestSheet.Kind) {
         self.kind = kind
@@ -139,9 +213,10 @@ final class TestRun: ObservableObject, Identifiable {
 final class TestSession: ObservableObject {
     let entry: ModelEntry
     @Published private(set) var runs: [TestRun] = []
+    @Published private(set) var isRunning = false
     private var started = false
-
-    var isRunning: Bool { runs.contains { $0.state == .running } }
+    private var generation = UUID()
+    private var tasks: [String: Task<Void, Never>] = [:]
 
     init(entry: ModelEntry) {
         self.entry = entry
@@ -170,25 +245,73 @@ final class TestSession: ObservableObject {
     }
 
     func runAll() {
-        for run in runs { run.state = .running; run.elapsed = 0 }
+        // Invalidate before cancelling: an old stream may unwind after a rerun.
+        cancelAll()
+        let token = generation
+        for run in runs {
+            run.state = .running
+            run.elapsed = 0
+            run.firstTextLatency = nil
+            run.streamingText = ""
+            run.startedAt = nil
+        }
+        isRunning = !runs.isEmpty
         let entry = self.entry
         for run in runs {
             let kind = run.kind
             qtLog.info("[QuickTest] start model=\(entry.model.id) kind=\(kind.rawValue)")
-            Task { @MainActor in
-                let start = Date()
+            tasks[run.id] = Task { @MainActor [weak self] in
+                // Start before the provider factory: TTFT and total share a
+                // monotonic origin and include credential/provider setup.
+                let start = ProcessInfo.processInfo.systemUptime
+                // Cleanup is installed before any early return, or a cancelled
+                // task would leave its handle in `tasks` and pin isRunning.
+                defer { self?.finished(run.id, generation: token) }
+                guard self?.generation == token, !Task.isCancelled else { return }
+                run.startedAt = start
                 do {
-                    let state = try await Self.performTest(kind, entry: entry)
-                    run.elapsed = Date().timeIntervalSince(start)
+                    let state = try await Self.performTest(kind, entry: entry, start: start) { [weak self] progress in
+                        guard let self, self.generation == token, !Task.isCancelled else { return }
+                        run.streamingText = progress.text
+                        run.firstTextLatency = progress.firstTextLatency
+                    }
+                    try Task.checkCancellation()
+                    guard let self, self.generation == token else { return }
+                    run.elapsed = ProcessInfo.processInfo.systemUptime - start
                     run.state = state
                     qtLog.info("[QuickTest] OK model=\(entry.model.id) kind=\(kind.rawValue) in \(String(format: "%.1f", run.elapsed))s")
                 } catch {
-                    run.elapsed = Date().timeIntervalSince(start)
-                    run.state = .failure(error.localizedDescription)
-                    qtLog.error("[QuickTest] FAIL model=\(entry.model.id) kind=\(kind.rawValue): \(error.localizedDescription)")
+                    guard let self, self.generation == token else { return }
+                    run.elapsed = ProcessInfo.processInfo.systemUptime - start
+                    if Task.isCancelled || error is CancellationError {
+                        run.state = .cancelled
+                    } else {
+                        // Keep the received text and TTFT even if the stream fails.
+                        run.state = .failure(error.localizedDescription)
+                        qtLog.error("[QuickTest] FAIL model=\(entry.model.id) kind=\(kind.rawValue): \(error.localizedDescription)")
+                    }
                 }
             }
         }
+    }
+
+    func cancelAll() {
+        generation = UUID()
+        for task in tasks.values { task.cancel() }
+        tasks.removeAll()
+        isRunning = false
+        for run in runs where run.state == .running {
+            if let start = run.startedAt {
+                run.elapsed = max(0, ProcessInfo.processInfo.systemUptime - start)
+            }
+            run.state = .cancelled
+        }
+    }
+
+    private func finished(_ id: String, generation token: UUID) {
+        guard generation == token else { return }
+        tasks.removeValue(forKey: id)
+        isRunning = !tasks.isEmpty
     }
 
     // MARK: - Per-kind test
@@ -212,16 +335,19 @@ final class TestSession: ObservableObject {
         try await LLMProviderFactory.makeProvider(for: entry, sessionId: quickTestSessionId())
     }
 
-    private static func performTest(_ kind: ModelQuickTestSheet.Kind, entry: ModelEntry) async throws -> TestRun.State {
+    private static func performTest(
+        _ kind: ModelQuickTestSheet.Kind,
+        entry: ModelEntry,
+        start: TimeInterval = ProcessInfo.processInfo.systemUptime,
+        onTextProgress: (QuickTestTextStream.Progress) -> Void = { _ in }
+    ) async throws -> TestRun.State {
         switch kind {
         case .text:
-            let provider = try await quickTestProvider(for: entry)
-            let messages = [LLMMessage(
-                role: .user,
-                content: "Hi! I'm setting you up in Minis. Say hello back in one short, friendly sentence.")]
-            let resp = try await provider.sendMessage(
-                messages: messages, systemPrompt: nil, maxTokens: 128, temperature: nil)
-            let text = resp.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let result = try await QuickTestTextStream.perform(
+                start: start,
+                makeProvider: { try await quickTestProvider(for: entry) },
+                onProgress: onTextProgress)
+            let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
             return .text(text.isEmpty ? AppLocalized("(empty reply)") : text)
 
         case .imageGen:
@@ -384,6 +510,7 @@ private struct TestCard: View {
                 Spacer()
                 statusBadge
             }
+            if run.kind == .text { textTimings }
             content
         }
         .padding(12)
@@ -415,10 +542,12 @@ private struct TestCard: View {
             ProgressView()
         case .failure:
             Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
+        case .cancelled:
+            Image(systemName: "minus.circle").foregroundStyle(.secondary)
         default:
             HStack(spacing: 4) {
                 Image(systemName: "checkmark.seal.fill").foregroundStyle(.green)
-                if run.elapsed > 0 {
+                if run.kind != .text, run.elapsed > 0 {
                     Text(String(format: "%.1fs", run.elapsed))
                         .font(.caption2).foregroundStyle(.tertiary)
                 }
@@ -426,10 +555,36 @@ private struct TestCard: View {
         }
     }
 
+    private var textTimings: some View {
+        HStack(spacing: 14) {
+            HStack(spacing: 4) {
+                Text("First text")
+                Text(verbatim: run.firstTextLatency.map { String(format: "%.2fs", $0) } ?? "—")
+            }
+            HStack(spacing: 4) {
+                Text("Total time")
+                // Not a running timer: freeze only when the test ends.
+                Text(verbatim: run.state == .running || run.elapsed == 0
+                     ? "—" : String(format: "%.2fs", run.elapsed))
+            }
+        }
+        .font(.caption2)
+        .monospacedDigit()
+        .foregroundStyle(.secondary)
+    }
+
     @ViewBuilder private var content: some View {
         switch run.state {
         case .running:
-            Text("Testing…").font(.caption).foregroundStyle(.secondary)
+            if run.kind == .text, !run.streamingText.isEmpty {
+                replyText(run.streamingText)
+            } else {
+                Text("Testing…").font(.caption).foregroundStyle(.secondary)
+            }
+
+        case .cancelled:
+            if !run.streamingText.isEmpty { replyText(run.streamingText) }
+            Text("Cancelled").font(.caption).foregroundStyle(.secondary)
 
         case .text(let reply):
             Text(reply).font(.subheadline).textSelection(.enabled)
@@ -458,8 +613,14 @@ private struct TestCard: View {
             labeled("Transcribed", heard)
 
         case .failure(let message):
+            if !run.streamingText.isEmpty { replyText(run.streamingText) }
             Text(message).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
         }
+    }
+
+    private func replyText(_ text: String) -> some View {
+        Text(text).font(.subheadline).textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func labeled(_ title: LocalizedStringKey, _ text: String) -> some View {

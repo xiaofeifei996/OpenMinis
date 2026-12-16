@@ -65,10 +65,12 @@ jobs:
             src/ios/Providers/ProviderTypes.swift \
             src/ios/Views/Providers/AddProviderView.swift \
             src/ios/Views/Providers/ProviderInstanceDetailView.swift \
+            src/ios/Views/Providers/ModelQuickTestSheet.swift \
             src/ios/Views/Chat/AIChatView/AIChatView+TrailingMenu.swift \
             src/ios/Views/Chat/AIChatView/AIChatView.swift \
             src/ios/MinisApp.swift
           python3 scripts/test_six_providers.py --require-swift
+          python3 scripts/test_quicktest_streaming.py --require-swift --emit-dir build/quicktest-streaming
           python3 scripts/test_auto_compact_turns.py --require-swift --output-dir build/auto-compact-turns
           python3 scripts/test_auto_compact_count_budget.py --require-swift --emit-dir build/auto-compact-count-budget
           python3 scripts/test_custom_compact_rounds.py --require-swift --evidence-dir build/custom-compact-rounds

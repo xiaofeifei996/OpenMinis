@@ -259,7 +259,8 @@ check("quick test builds its provider with a fresh random session id",
       quick.contains("static func quickTestSessionId() -> String { UUID().uuidString }")
       && quick.contains("try await LLMProviderFactory.makeProvider(for: entry, sessionId: quickTestSessionId())"))
 check("both the text and the image test go through it",
-      quick.components(separatedBy: "let provider = try await quickTestProvider(for: entry)").count - 1 == 2)
+      quick.contains("makeProvider: { try await quickTestProvider(for: entry) }")
+      && quick.components(separatedBy: "let provider = try await quickTestProvider(for: entry)").count - 1 == 1)
 check("no quick test path builds a provider without a session id",
       quick.contains("LLMProviderFactory.makeProvider(for: entry)"), false)
 

@@ -157,14 +157,6 @@ jobs:
             <true/>
             <key>com.apple.security.cs.allow-jit</key>
             <true/>
-            <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
-            <true/>
-            <key>com.apple.security.cs.disable-library-validation</key>
-            <true/>
-            <key>dynamic-codesigning</key>
-            <true/>
-            <key>platform-application</key>
-            <true/>
           </dict>
           </plist>
           PLIST
@@ -186,10 +178,9 @@ jobs:
           import plistlib, subprocess, sys
           from pathlib import Path
           app, dumped = Path(sys.argv[1]), Path(sys.argv[2])
-          required = ['com.apple.security.cs.allow-jit',
-                      'com.apple.security.cs.allow-unsigned-executable-memory',
-                      'dynamic-codesigning',
-                      'get-task-allow']
+          required = ['com.apple.security.cs.allow-jit', 'get-task-allow']
+          forbidden = ['platform-application', 'dynamic-codesigning',
+                       'com.apple.security.cs.allow-unsigned-executable-memory']
           def entitlements(path):
               done = subprocess.run(['/usr/bin/codesign', '-d', '--entitlements', ':-', str(path)],
                                     capture_output=True)
@@ -205,7 +196,10 @@ jobs:
               for key in required:
                   if ent.get(key) is not True:
                       raise SystemExit(f'{bundle.name}: missing entitlement {key} (got {ent.get(key)!r})')
-              print(f'JIT ENTITLEMENTS OK {bundle.name} allow-jit=1 dynamic-codesigning=1')
+              for key in forbidden:
+                  if key in ent:
+                      raise SystemExit(f'{bundle.name}: forbidden entitlement {key} present')
+              print(f'JIT ENTITLEMENTS OK {bundle.name} allow-jit=1 minimal-set')
           for key in required:
               if plistlib.loads(dumped.read_bytes()).get(key) is not True:
                   raise SystemExit(f'app entitlements dump missing {key}')

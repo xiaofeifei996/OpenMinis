@@ -74,6 +74,7 @@ jobs:
           python3 scripts/test_auto_compact_turns.py --require-swift --output-dir build/auto-compact-turns
           python3 scripts/test_auto_compact_count_budget.py --require-swift --emit-dir build/auto-compact-count-budget
           python3 scripts/test_custom_compact_rounds.py --require-swift --evidence-dir build/custom-compact-rounds
+          python3 scripts/test_jit_entitlements.py
       - name: Upload Swift evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -154,6 +155,16 @@ jobs:
             <array><string>group.com.openminis.app</string></array>
             <key>get-task-allow</key>
             <true/>
+            <key>com.apple.security.cs.allow-jit</key>
+            <true/>
+            <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+            <true/>
+            <key>com.apple.security.cs.disable-library-validation</key>
+            <true/>
+            <key>dynamic-codesigning</key>
+            <true/>
+            <key>platform-application</key>
+            <true/>
           </dict>
           </plist>
           PLIST
@@ -170,6 +181,35 @@ jobs:
           python3 scripts/verify_embedded_code_signatures.py "$APP_PATH"
           codesign -d --entitlements :- "$APP_PATH" > "$GITHUB_WORKSPACE/build/app-entitlements.plist" 2>/dev/null
           /usr/libexec/PlistBuddy -c "Print :com.apple.security.application-groups:0" "$GITHUB_WORKSPACE/build/app-entitlements.plist" | grep -Fxq "group.com.openminis.app"
+          # JIT must actually be present in every signed bundle, not just in the plist we fed to codesign.
+          python3 - "$APP_PATH" "$GITHUB_WORKSPACE/build/app-entitlements.plist" <<'PY'
+          import plistlib, subprocess, sys
+          from pathlib import Path
+          app, dumped = Path(sys.argv[1]), Path(sys.argv[2])
+          required = ['com.apple.security.cs.allow-jit',
+                      'com.apple.security.cs.allow-unsigned-executable-memory',
+                      'dynamic-codesigning',
+                      'get-task-allow']
+          def entitlements(path):
+              done = subprocess.run(['/usr/bin/codesign', '-d', '--entitlements', ':-', str(path)],
+                                    capture_output=True)
+              for raw in (done.stdout, done.stderr):
+                  start = raw.find(b'<?xml')
+                  if start >= 0:
+                      return plistlib.loads(raw[start:])
+              return {}
+          bundles = [app] + sorted(app.rglob('*.appex'))
+          assert len(bundles) == 4, [b.name for b in bundles]
+          for bundle in bundles:
+              ent = entitlements(bundle)
+              for key in required:
+                  if ent.get(key) is not True:
+                      raise SystemExit(f'{bundle.name}: missing entitlement {key} (got {ent.get(key)!r})')
+              print(f'JIT ENTITLEMENTS OK {bundle.name} allow-jit=1 dynamic-codesigning=1')
+          for key in required:
+              if plistlib.loads(dumped.read_bytes()).get(key) is not True:
+                  raise SystemExit(f'app entitlements dump missing {key}')
+          PY
           rm -rf "$IPA_ROOT" "$IPA_PATH"
           mkdir -p "$IPA_ROOT/Payload"
           ditto "$APP_PATH" "$IPA_ROOT/Payload/Minis.app"

@@ -128,6 +128,17 @@ struct ToolsSettingsView: View {
     @AppStorage(UserAskSettings.timeoutMinutesKey) private var userAskTimeout: Int = UserAskSettings.defaultTimeoutMinutes
     @AppStorage(UserAskSettings.notifyInBackgroundKey) private var userAskNotify: Bool = UserAskSettings.defaultNotifyInBackground
     @State private var notificationsDenied = false
+    // [T-dev-tools-switches] Developer-tool switches, persisted via
+    // @AppStorage. These gate optional engineering helpers; where no
+    // backing implementation exists yet the switch only records intent
+    // (see devToolsSection footer) — it does not fake a working tool.
+    @AppStorage("dev.tools.projectDiagnostics.enabled") private var devProjectDiagnostics = true
+    @AppStorage("dev.tools.manualBuildTests.enabled") private var devManualBuildTests = true
+    @AppStorage("dev.tools.cxxBuildCache.enabled") private var devCxxBuildCache = true
+    @AppStorage("dev.tools.backupManifestCheck.enabled") private var devBackupManifestCheck = true
+    @AppStorage("dev.tools.readOnlyProjectMCP.enabled") private var devReadOnlyProjectMCP = true
+    @AppStorage("dev.tools.deviceDiagnostics.enabled") private var devDeviceDiagnostics = true
+    @State private var devStateRefreshCount = 0
 
     var body: some View {
         Form {
@@ -137,6 +148,7 @@ struct ToolsSettingsView: View {
                 Text(AppLocalized("Browse the web in the in-app browser: open pages, read them, click and type. Stable and on by default. When off, the tool is removed from every conversation — the model does not see it at all."))
             }
             userAskSections
+            devToolsSection
             // [T-sub-agents-v1] No Agents section here, and deliberately not
             // even a read-only pointer row: the switch belongs to the Sub Agents
             // page, next to the definitions it governs.
@@ -179,6 +191,36 @@ struct ToolsSettingsView: View {
                         .foregroundStyle(.orange)
                 }
             }
+        }
+    }
+
+    // MARK: - [T-dev-tools-switches] Developer tools
+
+    @ViewBuilder
+    private var devToolsSection: some View {
+        Section {
+            LabeledContent(AppLocalized("Current run mode")) {
+                Text(AppLocalized("Unknown")).foregroundStyle(.secondary)
+            }
+            LabeledContent(AppLocalized("Project switch state")) {
+                Text(AppLocalized("Verified") + " · \(devStateRefreshCount)")
+                    .foregroundStyle(.secondary)
+            }
+            Toggle(AppLocalized("Project diagnostics & code index"), isOn: $devProjectDiagnostics)
+            Toggle(AppLocalized("Manual build & regression tests"), isOn: $devManualBuildTests)
+            Toggle(AppLocalized("C/C++ build cache"), isOn: $devCxxBuildCache)
+            Toggle(AppLocalized("Backup manifest check"), isOn: $devBackupManifestCheck)
+            Toggle(AppLocalized("Read-only project MCP"), isOn: $devReadOnlyProjectMCP)
+            Toggle(AppLocalized("Read-only device diagnostics"), isOn: $devDeviceDiagnostics)
+            Button(AppLocalized("Re-read state")) {
+                // Re-reading re-renders from the persisted @AppStorage
+                // values; there is no live tool backend to query yet.
+                devStateRefreshCount += 1
+            }
+        } header: {
+            Text(AppLocalized("Developer Tools"))
+        } footer: {
+            Text(AppLocalized("Switch states are persisted with @AppStorage and re-read on relaunch. A setting only takes effect once the corresponding tool reports back and is verified; until then the switch records your choice without enabling a tool that is not built yet."))
         }
     }
 

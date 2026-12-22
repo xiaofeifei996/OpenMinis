@@ -27,6 +27,9 @@ struct ProviderInstanceDetailView: View {
     @State private var oauthRefreshTrigger = false
     @State private var editingCustomBaseURL = ""
     @State private var editingCustomUserAgent = ""
+    // [T-client-identity-presets] Selected client identity; derived from the
+    // stored customUserAgent on appear, `.custom` reveals the free-text field.
+    @State private var clientIdentityPreset: ClientIdentityPreset = .minisDefault
     // [T-sse-idle-timeout] Response idle timeout row (OpenAI-compatible only).
     @State private var responseIdleSeconds = ResponseIdleTimeoutSetting.defaultSeconds
     @State private var responseIdleIsCustom = false
@@ -712,17 +715,41 @@ struct ProviderInstanceDetailView: View {
 
     private func customUserAgentSection(_ instance: ProviderInstance) -> some View {
         Section {
-            TextField(AppLocalized("Default"), text: $editingCustomUserAgent)
-                .font(.system(.body, design: .monospaced))
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .onAppear { editingCustomUserAgent = instance.customUserAgent ?? "" }
-                .onSubmit { saveCustomUserAgent(instance) }
-                .onDisappear { saveCustomUserAgent(instance) }
+            Picker(AppLocalized("Client identity"), selection: Binding(
+                get: { clientIdentityPreset },
+                set: { picked in
+                    clientIdentityPreset = picked
+                    if picked == .custom {
+                        editingCustomUserAgent = instance.effectiveCustomUserAgent ?? ""
+                    } else {
+                        editingCustomUserAgent = picked.userAgent ?? ""
+                        saveCustomUserAgent(instance)
+                    }
+                })) {
+                ForEach(ClientIdentityPreset.allCases) { preset in
+                    Text(preset.label).tag(preset)
+                }
+            }
+            if clientIdentityPreset == .custom {
+                TextField(AppLocalized("Full User-Agent"), text: $editingCustomUserAgent)
+                    .font(.system(.body, design: .monospaced))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .onSubmit { saveCustomUserAgent(instance) }
+                    .onDisappear { saveCustomUserAgent(instance) }
+            } else if let ua = clientIdentityPreset.userAgent {
+                Text(ua)
+                    .font(.system(.footnote, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
         } header: {
             Text(AppLocalized("Custom User-Agent"))
         } footer: {
-            Text(AppLocalized("Override the User-Agent header sent to this endpoint. Leave empty to use the Minis default. Useful for relays that only accept specific clients (e.g. \"claude-cli/1.0\")."))
+            Text(AppLocalized("The User-Agent sent to this endpoint. Relays that only accept known coding clients return 403 \"client_not_allowed\" when the header does not name one of them; pick the client it expects, or choose Custom… and enter the full User-Agent. Minis default sends the app's own UA. Relays usually match only the identifier before the slash, so the version number normally does not matter."))
+        }
+        .onAppear {
+            clientIdentityPreset = ClientIdentityPreset.matching(storedUA: instance.customUserAgent)
+            editingCustomUserAgent = instance.customUserAgent ?? ""
         }
     }
 

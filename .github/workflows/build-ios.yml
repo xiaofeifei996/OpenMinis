@@ -16,7 +16,7 @@ permissions:
 jobs:
   build-ios:
     runs-on: macos-15-intel
-    timeout-minutes: 360
+    timeout-minutes: 180
     steps:
       - name: Checkout source and submodules
         uses: actions/checkout@v4
@@ -29,11 +29,19 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
 
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+
       - name: Install native build tools
         run: |
-          brew update
-          brew install ninja llvm libarchive pkg-config go
-          python3 -m pip install --user meson
+          brew install libarchive pkg-config
+          python3 -m pip install --user meson ninja
+          echo "$HOME/Library/Python/3.9/bin" >> "$GITHUB_PATH"
+          sudo mkdir -p /usr/local/opt/llvm/bin
+          sudo ln -sf /usr/bin/clang /usr/local/opt/llvm/bin/clang
+          /usr/local/opt/llvm/bin/clang --version
 
       - name: Install Metal toolchain
         run: xcodebuild -downloadComponent MetalToolchain
@@ -49,7 +57,9 @@ jobs:
         run: ./deps/build_ffmpeg.sh
 
       - name: Build iSH
-        run: ./deps/build_ish.sh
+        run: |
+          ./deps/build_ish.sh
+          test -f deps/resources/libvdso.so.elf
 
       - name: Prepare Alpine root filesystem
         run: ./deps/prepare_alpine_rootfs.sh
